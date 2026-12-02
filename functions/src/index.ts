@@ -1,0 +1,25 @@
+/**
+ * NeoSoft MR — Cloud Functions API (region asia-south1 / Mumbai).
+ *
+ * Callable endpoints (used by the Flutter app through `cloud_functions`):
+ *   resolveLogin   – username → email for sign-in with legacy NeoSoft usernames
+ *   createUser     – admin: create salesman/manager/admin login + profile
+ *   updateUser     – admin: role, areas, enable/disable
+ *   placeOrder     – create/update pending order with server-side pricing + last-5 product history
+ *   setOrderStatus – admin: pending → billed (adds outstanding) / cancelled
+ *   recordPayment  – receipt against a party (reduces outstanding)
+ *   getReport      – salesByDate | partyProduct | mrProduct | topProducts | nonBilledParties |
+ *                    doctorCommission | partyAnalysis | outstanding | visitSummary
+ *   getDashboard   – KPI tiles and 7-day trend
+ */
+
+
+import "./common"; // initialises admin SDK + global options first
+
+export { createUser, resolveLogin, updateUser } from "./users";
+export { placeOrder, recordPayment, setOrderStatus } from "./orders";
+export { getDashboard, getReport } from "./reports";
+export { getAdminDashboard } from "./admin";
+export { decidePriceAlert, savePurchase } from "./purchases";
+export { getTargets } from "./targets";
+export { deleteBookEntry, onExpenseCreated, onExpenseDeleted, postBookEntry } from "./books";

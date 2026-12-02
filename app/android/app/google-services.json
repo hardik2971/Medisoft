@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "765137036575",
+    "project_id": "neosoftmedicalinventory",
+    "storage_bucket": "neosoftmedicalinventory.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:765137036575:android:7bd2690234624ff977fc2a",
+        "android_client_info": {
+          "package_name": "com.neosoft.neosoft_mr"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB3VsdN0Fa_9P83--tM0yilTtCVh310sb4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

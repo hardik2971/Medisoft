@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --color-brand-50: #ecfdf5;
+  --color-brand-100: #d1fae5;
+  --color-brand-200: #a7f3d0;
+  --color-brand-400: #34d399;
+  --color-brand-500: #10b981;
+  --color-brand-600: #059669;
+  --color-brand-700: #047857;
+  --color-ink: #0f172a;
+  --color-muted: #64748b;
+  --color-line: #e2e8f0;
+  --color-canvas: #f4f7fb;
+  --shadow-soft: 0 1px 2px rgb(15 23 42 / 0.04), 0 8px 24px -6px rgb(15 23 42 / 0.08);
+  --shadow-lift: 0 2px 4px rgb(15 23 42 / 0.05), 0 18px 40px -12px rgb(15 23 42 / 0.18);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-canvas text-ink antialiased;
+    background-image: radial-gradient(1200px 600px at 0% -10%, rgb(16 185 129 / 0.10), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, rgb(14 165 233 / 0.10), transparent 60%),
+      radial-gradient(800px 600px at 50% 120%, rgb(139 92 246 / 0.07), transparent 60%);
+    background-attachment: fixed;
+  }
+  ::selection {
+    background: rgb(16 185 129 / 0.25);
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 transparent;
+  }
+}
+
+@utility card {
+  @apply rounded-2xl border border-white/80 bg-white/85 shadow-[var(--shadow-soft)] backdrop-blur-xl;
+}
+@utility btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50;
+}
+@utility btn-primary {
+  @apply btn bg-gradient-to-r from-brand-500 to-sky-500 text-white shadow-[0_8px_20px_-6px_rgb(16_185_129/0.6)] hover:brightness-105;
+}
+@utility btn-ghost {
+  @apply btn border border-line bg-white text-ink hover:border-brand-200 hover:bg-brand-50;
+}
+@utility btn-danger {
+  @apply btn border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100;
+}
+@utility input {
+  @apply w-full rounded-xl border border-line bg-white px-3.5 py-2.5 text-sm outline-none transition placeholder:text-slate-400 focus:border-brand-400 focus:ring-4 focus:ring-brand-100;
+}
+@utility label {
+  @apply mb-1.5 block text-xs font-semibold tracking-wide text-muted uppercase;
+}
+@utility chip {
+  @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold whitespace-nowrap;
+}
+@utility th {
+  @apply sticky top-0 z-10 cursor-pointer border-b border-line bg-slate-50/95 px-4 py-3 text-left text-[11px] font-bold tracking-wider whitespace-nowrap text-slate-500 uppercase backdrop-blur select-none;
+}
+@utility td {
+  @apply border-b border-slate-100 px-4 py-3 text-sm whitespace-nowrap;
+}
+
+.shimmer {
+  background: linear-gradient(90deg, #eef2f7 25%, #f8fafc 50%, #eef2f7 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.3s infinite linear;
+}
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}

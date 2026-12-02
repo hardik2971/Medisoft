@@ -1,0 +1,18 @@
+{
+  "projects": {
+    "default": "neosoftmedicalinventory"
+  },
+  "targets": {
+    "neosoftmedicalinventory": {
+      "hosting": {
+        "app": [
+          "neosoftmedicalinventory"
+        ],
+        "admin": [
+          "neosoftmedicalinventory-admin"
+        ]
+      }
+    }
+  },
+  "etags": {}
+}

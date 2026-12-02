@@ -1,0 +1,166 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_animate/flutter_animate.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../core/theme/app_theme.dart';
+import '../../core/utils/formatters.dart';
+import '../../core/widgets/widgets.dart';
+import '../../data/models/models.dart';
+import '../../data/providers.dart';
+
+final _doctorVisitsProvider = StreamProvider.autoDispose.family<List<Visit>, String>((ref, id) {
+  final now = DateTime.now();
+  return ref.watch(repoProvider).visits(doctorId: id, from: DateTime(now.year - 1, now.month, now.day), to: now);
+});
+
+class DoctorDetailScreen extends ConsumerWidget {
+  const DoctorDetailScreen({super.key, required this.id});
+  final String id;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final doc = ref.watch(doctorProvider(id));
+    final visits = ref.watch(_doctorVisitsProvider(id));
+    final d = doc.value;
+    final party = d == null || d.relatedPartyId.isEmpty ? null : ref.watch(partyProvider(d.relatedPartyId)).value;
+
+    return PremiumPage(
+      title: d?.name ?? 'Doctor',
+      subtitle: d == null ? null : [d.degree, d.speciality].where((e) => e.isNotEmpty).join(' · '),
+      actions: [if (d != null) IconButton(icon: const Icon(Icons.edit_rounded), onPressed: () => context.push('/doctor/$id/edit'))],
+      fab: d == null
+          ? null
+          : FloatingActionButton.extended(onPressed: () => context.push('/visit/new?doctorId=$id'), icon: const Icon(Icons.add_task_rounded), label: const Text('Add visit')),
+      slivers: [
+        if (doc.isLoading) const SliverToBoxAdapter(child: ShimmerList(count: 3, height: 120)),
+        if (d != null) ...[
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: GlassCard(
+                gradient: LinearGradient(colors: [AppColors.violet.withValues(alpha: 0.22), AppColors.accent.withValues(alpha: 0.08)]),
+                child: Row(children: [
+                  Avatar(name: d.name, size: 72, heroTag: 'doc-${d.id}'),
+                  const SizedBox(width: 18),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(d.areaName, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                      const SizedBox(height: 8),
+                      Wrap(spacing: 6, runSpacing: 6, children: [
+                        Pill('${d.visitCount} visits', icon: Icons.how_to_reg_rounded),
+                        if (d.opdCount > 0) Pill('OPD ${d.opdCount}', color: AppColors.accent),
+                        if (d.commissionPct > 0) Pill('${d.commissionPct}% comm.', color: AppColors.gold),
+                      ]),
+                    ]),
+                  ),
+                ]),
+              ).animate().fadeIn().slideY(begin: 0.1),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: GlassCard(
+                child: Column(children: [
+                  _info(Icons.phone_iphone_rounded, 'Mobile', d.mobile),
+                  _info(Icons.alternate_email_rounded, 'Email', d.email),
+                  _info(Icons.location_on_outlined, 'Address', d.address),
+                  _info(Icons.pin_drop_outlined, 'Location', d.location),
+                  _info(Icons.cake_outlined, 'Birthdate', d.birthDate == null ? '' : fmtDate(d.birthDate)),
+                  _info(Icons.favorite_outline_rounded, 'Anniversary', d.anniversaryDate == null ? '' : fmtDate(d.anniversaryDate)),
+                  _info(Icons.schedule_rounded, 'Last visit', d.lastVisitAt == null ? 'Never' : fmtDateTime(d.lastVisitAt)),
+                ]),
+              ).stagger(1),
+            ),
+          ),
+          if (party != null) ...[
+            const SliverToBoxAdapter(child: SectionHeader('Related party')),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: GlassCard(
+                  onTap: () => context.push('/party/${party.id}'),
+                  child: Row(children: [
+                    const IconBubble(icon: Icons.storefront_rounded),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(party.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                        Text(party.areaName, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                      ]),
+                    ),
+                    Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                      const Text('Outstanding', style: TextStyle(color: AppColors.textMuted, fontSize: 11)),
+                      Text(inr(party.outstanding), style: TextStyle(fontWeight: FontWeight.w800, color: party.outstanding > 0 ? AppColors.danger : AppColors.primary)),
+                    ]),
+                  ]),
+                ).stagger(2),
+              ),
+            ),
+          ],
+          SliverToBoxAdapter(child: SectionHeader('Visit history', action: 'See all', onAction: () => context.push('/visits?doctorId=$id'))),
+          AsyncSliver(
+            value: visits,
+            builder: (list) => list.isEmpty
+                ? const SliverToBoxAdapter(child: EmptyState(icon: Icons.event_busy_rounded, title: 'No visits recorded'))
+                : SliverList.builder(
+                    itemCount: list.length.clamp(0, 10),
+                    itemBuilder: (_, i) => Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 10), child: VisitTimelineTile(visit: list[i], first: i == 0).stagger(i)),
+                  ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _info(IconData icon, String label, String value) => value.isEmpty
+      ? const SizedBox.shrink()
+      : Padding(
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(icon, size: 18, color: AppColors.textMuted),
+            const SizedBox(width: 12),
+            SizedBox(width: 92, child: Text(label, style: const TextStyle(color: AppColors.textMuted))),
+            Expanded(child: Text(value, style: const TextStyle(fontWeight: FontWeight.w600))),
+          ]),
+        );
+}
+
+class VisitTimelineTile extends StatelessWidget {
+  const VisitTimelineTile({super.key, required this.visit, this.first = false, this.showDoctor = false});
+  final Visit visit;
+  final bool first;
+  final bool showDoctor;
+  @override
+  Widget build(BuildContext context) => GlassCard(
+        padding: const EdgeInsets.all(14),
+        onTap: showDoctor && visit.doctorId.isNotEmpty ? () => context.push('/doctor/${visit.doctorId}') : null,
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Column(children: [
+            Container(
+              width: 12,
+              height: 12,
+              decoration: BoxDecoration(shape: BoxShape.circle, gradient: first ? AppColors.primaryGradient : null, color: first ? null : AppColors.textMuted),
+            ),
+          ]),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Expanded(child: Text(showDoctor ? visit.doctorName : fmtDate(visit.visitAt), style: const TextStyle(fontWeight: FontWeight.w700))),
+                Text(showDoctor ? fmtDateTime(visit.visitAt) : fmtTime(visit.visitAt), style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+              ]),
+              if (showDoctor) Text(visit.areaName, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+              if (visit.note.isNotEmpty) ...[const SizedBox(height: 6), Text(visit.note)],
+              const SizedBox(height: 6),
+              Wrap(spacing: 6, runSpacing: 4, children: [
+                Pill(visit.mrName, color: AppColors.accent, icon: Icons.person_rounded),
+                if (visit.isOtherDoctor) const Pill('Other DR', color: AppColors.gold),
+                for (final p in visit.productsDetailed) Pill(p, color: AppColors.violet),
+              ]),
+            ]),
+          ),
+        ]),
+      );
+}

@@ -1,0 +1,127 @@
+rules_version = '2';
+
+// NeoSoft MR — Firestore security rules.
+// Money-moving collections (orders, payments, history, counters, users) are written ONLY by Cloud Functions.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function active() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && me().active != false; }
+    function role() { return me().role; }
+    function isAdmin() { return active() && role() in ['admin', 'superadmin']; }
+    function canSeeAll() { return active() && role() in ['admin', 'superadmin', 'manager']; }
+    function changes() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function nonEmpty(f) { return f is string && f.size() > 0 && f.size() <= 200; }
+
+    // ---------- Masters imported from the NeoSoft Excel
+    match /companies/{id}         { allow read: if active(); allow write: if isAdmin(); }
+    match /states/{id}            { allow read: if active(); allow write: if isAdmin(); }
+    match /productCategories/{id} { allow read: if active(); allow write: if isAdmin(); }
+    match /legacyUsers/{id}       { allow read, write: if isAdmin(); }
+
+    // ---------- Users (profile managed by createUser/updateUser functions)
+    match /users/{uid} {
+      allow read: if active() || (signedIn() && request.auth.uid == uid);
+      allow write: if false;
+    }
+
+    match /areas/{id} {
+      allow read: if active();
+      allow write: if isAdmin() && nonEmpty(request.resource.data.name);
+    }
+
+    match /products/{id} {
+      allow read: if active();
+      allow write: if isAdmin() && nonEmpty(request.resource.data.name)
+                   && request.resource.data.ptr is number && request.resource.data.netRate is number;
+    }
+
+    // ---------- Doctors: any active user may add/edit (MR field work), only admin hard-deletes.
+    match /doctors/{id} {
+      allow read: if active();
+      allow create: if active() && nonEmpty(request.resource.data.name) && request.resource.data.createdBy == request.auth.uid;
+      allow update: if active() && nonEmpty(request.resource.data.name);
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Visits: MR logs own visits; visible to the team (doctor visit history).
+    match /visits/{id} {
+      allow read: if active();
+      allow create: if active() && (request.resource.data.mrId == request.auth.uid || canSeeAll()) && request.resource.data.visitAt is timestamp;
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------- Tour plans: doc id = {mrId}_{yyyy-MM-dd}
+    match /tourPlans/{id} {
+      // get may target a not-yet-existing day, so check ownership via the id prefix.
+      allow get: if canSeeAll() || (active() && id.split('_')[0] == request.auth.uid);
+      allow list: if canSeeAll() || (active() && resource.data.mrId == request.auth.uid);
+      allow create, update: if active()
+        && (request.resource.data.mrId == request.auth.uid || canSeeAll())
+        && id == request.resource.data.mrId + '_' + request.resource.data.dateKey;
+      allow delete: if canSeeAll() || (active() && resource.data.mrId == request.auth.uid);
+    }
+
+    // ---------- Parties: outstanding & order stamps are server-owned; name is locked after creation (admin excepted).
+    match /parties/{id} {
+      allow read: if active();
+      // A salesman's new party (or a change to its rate type / scheme) needs admin approval.
+      allow create: if active() && nonEmpty(request.resource.data.name) && request.resource.data.outstanding == 0
+        && (isAdmin() || request.resource.data.approval == 'pending');
+      allow update: if active()
+        && !changes().hasAny(['outstanding', 'lastOrderAt', 'lastOrderTotal', 'lastPaymentAt', 'createdBy', 'createdAt'])
+        && (isAdmin() || (!changes().hasAny(['name', 'nameLower', 'approvedBy', 'approvedAt'])
+            && (!changes().hasAny(['approval', 'rateType', 'scheme']) || request.resource.data.approval == 'pending')));
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Server-owned
+    match /orders/{id} {
+      allow read: if canSeeAll() || (active() && resource.data.mrId == request.auth.uid);
+      allow write: if false;
+    }
+    match /payments/{id}            { allow read: if active(); allow write: if false; }
+    match /partyProductHistory/{id} { allow read: if active(); allow write: if false; }
+    match /counters/{id}            { allow read, write: if false; }
+    match /adminCache/{id}          { allow read: if isAdmin(); allow write: if false; }
+    match /doctorCommissions/{id}   { allow read: if active(); allow write: if isAdmin(); }
+
+    // ---------- Purchase side (admin) — batches, purchase bills and price alerts are written by functions only
+    match /suppliers/{id}   { allow read: if canSeeAll(); allow write: if isAdmin() && nonEmpty(request.resource.data.name); }
+    match /purchases/{id}   { allow read: if canSeeAll(); allow write: if false; }
+    match /priceAlerts/{id} { allow read: if canSeeAll(); allow write: if false; }
+    match /batches/{id}     { allow read: if active(); allow write: if false; }
+
+    // ---------- Monthly sales targets (admin sets; MR reads own)
+    match /targets/{id} {
+      allow read: if canSeeAll() || (active() && resource.data.mrId == request.auth.uid);
+      allow write: if isAdmin();
+    }
+
+    // ---------- Office expense: + receipt / − payment entries with categories
+    match /expenseCategories/{id} { allow read: if active(); allow write: if isAdmin() && nonEmpty(request.resource.data.name); }
+    match /expenses/{id} {
+      allow read: if canSeeAll() || (active() && resource.data.createdBy == request.auth.uid);
+      allow create: if active() && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.amount is number && request.resource.data.amount > 0
+        && request.resource.data.type in ['in', 'out'] && request.resource.data.date is timestamp;
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------- Cash Book & Bank Book (entries written by functions only)
+    match /bookEntries/{id}      { allow read: if isAdmin(); allow write: if false; }
+    match /cashBankAccounts/{id} { allow read: if isAdmin(); allow write: if isAdmin() && nonEmpty(request.resource.data.name); }
+    match /ledgers/{id}          { allow read: if isAdmin(); allow write: if isAdmin() && nonEmpty(request.resource.data.name); }
+
+    // ---------- App settings (invoice header, bank details, terms)
+    match /settings/{id} { allow read: if active(); allow write: if isAdmin(); }
+
+    // ---------- Full Excel backup (Data Explorer) — admins only, read-only
+    match /rawDatabases/{id}        { allow read: if isAdmin(); allow write: if false; }
+    match /rawTables/{id} {
+      allow read: if isAdmin(); allow write: if false;
+      match /rows/{row}             { allow read: if isAdmin(); allow write: if false; }
+    }
+  }
+}

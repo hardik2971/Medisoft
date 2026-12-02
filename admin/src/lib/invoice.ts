@@ -1,0 +1,121 @@
+import { collection, doc, getDoc, getDocs, limit, orderBy, query, where } from "firebase/firestore";
+
+import { db } from "../firebase";
+import type { Doc } from "./data";
+import { fmtDate, toDate } from "./format";
+
+const esc = (v: unknown) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+const m2 = (v: unknown) => (Number(v) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const SOLD = ["billed", "ready", "dispatched", "delivered"];
+
+function words(n: number): string {
+  const a = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
+  const b = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+  const two = (x: number) => (x < 20 ? a[x] : `${b[Math.floor(x / 10)]} ${a[x % 10]}`.trim());
+  const three = (x: number) => (x >= 100 ? `${a[Math.floor(x / 100)]} Hundred ${two(x % 100)}` : two(x)).trim();
+  n = Math.round(Math.abs(n));
+  if (!n) return "Zero";
+  const parts: string[] = [];
+  const cr = Math.floor(n / 1e7), lk = Math.floor((n % 1e7) / 1e5), th = Math.floor((n % 1e5) / 1e3), rest = n % 1e3;
+  if (cr) parts.push(`${three(cr)} Crore`);
+  if (lk) parts.push(`${two(lk)} Lakh`);
+  if (th) parts.push(`${two(th)} Thousand`);
+  if (rest) parts.push(three(rest));
+  return parts.join(" ");
+}
+
+/** Opens a print-ready TAX INVOICE (A4 landscape) for an order — modelled on the Mediport bill format. */
+export async function printInvoice(o: Doc) {
+  const win = window.open("", "_blank");
+  if (!win) throw new Error("Allow pop-ups to print the invoice.");
+  win.document.write("<p style='font-family:sans-serif;padding:24px'>Preparing invoice…</p>");
+
+  const [setS, partyS, billsS] = await Promise.all([
+    getDoc(doc(db, "settings", "invoice")),
+    getDoc(doc(db, "parties", o.partyId)),
+    getDocs(query(collection(db, "orders"), where("partyId", "==", o.partyId), orderBy("createdAt", "desc"), limit(40))),
+  ]);
+  const c = (setS.data() ?? {}) as Record<string, any>;
+  const p = (partyS.data() ?? {}) as Record<string, any>;
+  // Outstanding bills: newest billed bills until their total covers the party balance.
+  const out: { date: string; amount: number; no: string }[] = [];
+  let left = Number(p.outstanding) || 0;
+  for (const d of billsS.docs) {
+    const b = d.data();
+    if (left <= 0.5) break;
+    if (!SOLD.includes(b.status) || b.isReturn || (Number(b.total) || 0) <= 0) continue;
+    const amt = Math.min(Number(b.total) || 0, left);
+    out.push({ date: fmtDate(b.createdAt), amount: amt, no: b.billNo || `#${b.orderNo}` });
+    left -= amt;
+  }
+
+  const items = (o.items ?? []) as Doc[];
+  const isIgst = !!p.gstNo && c.stateCode && String(p.gstNo).slice(0, 2) !== String(c.stateCode);
+  const rows = items.map((it, i) => {
+    const gross = it.gross ?? (Number(it.qty) || 0) * (Number(it.rate) || 0);
+    const taxable = it.taxable ?? gross - (Number(it.discount) || 0);
+    return `<tr>
+      <td>${i + 1}</td><td class="l"><b>${esc(it.productName)}</b></td><td>${esc(it.hsn)}</td><td>${esc((it.mfg || "").split(" ")[0])}</td><td>${esc(it.packing)}</td>
+      <td>${esc(it.expiry)}</td><td>${esc(it.batchNo)}</td><td class="r">${m2(it.mrp)}</td><td class="r">${it.qty}</td><td class="r">${it.free || ""}</td>
+      <td class="r">${m2(it.rate)}</td><td class="r">${m2(gross)}</td><td class="r">${m2(it.discPct)}</td><td class="r">${m2(taxable)}</td>
+      <td class="r">${m2(it.gstPct)}</td><td class="r">${m2(it.gst)}</td><td class="r"><b>${m2(it.amount)}</b></td></tr>`;
+  }).join("");
+  const taxable = items.reduce((s, it) => s + (Number(it.taxable ?? (Number(it.gross) || 0) - (Number(it.discount) || 0)) || 0), 0);
+  const gst = Number(o.gst) || items.reduce((s, it) => s + (Number(it.gst) || 0), 0);
+  const slabs = new Map<number, { taxable: number; gst: number }>();
+  items.forEach((it) => {
+    const k = Number(it.gstPct) || 0, cur = slabs.get(k) ?? { taxable: 0, gst: 0 };
+    cur.taxable += Number(it.taxable ?? (Number(it.gross) || 0) - (Number(it.discount) || 0)) || 0;
+    cur.gst += Number(it.gst) || 0;
+    slabs.set(k, cur);
+  });
+  const total = Number(o.total) || taxable + gst;
+  const roundOff = Math.round(total) - total;
+  const date = toDate(o.billedAt ?? o.createdAt);
+  const terms = String(c.terms ?? "").split("\n").filter(Boolean);
+
+  win.document.open();
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Invoice ${esc(o.billNo || o.orderNo)} · ${esc(o.partyName)}</title>
+<style>
+@page{size:A4 landscape;margin:8mm}
+*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#0f172a;margin:0}
+.wrap{border:1.5px solid #1e3a5f;border-radius:6px;overflow:hidden}
+.top{display:grid;grid-template-columns:1.25fr 1fr;border-bottom:1.5px solid #1e3a5f}
+.co{padding:10px 12px;background:linear-gradient(135deg,#e0f2fe,#ecfdf5)}
+.co h1{margin:0;font-size:22px;letter-spacing:.5px;color:#0c4a6e}.co .tag{color:#047857;font-style:italic;font-size:11px}
+.pt{padding:10px 12px;border-left:1.5px solid #1e3a5f}.pt h2{margin:0 0 2px;font-size:14px}
+.meta{display:grid;grid-template-columns:1fr auto auto;gap:12px;padding:6px 12px;background:#1e3a5f;color:#fff;font-weight:bold}
+table{width:100%;border-collapse:collapse}th{background:#f1f5f9;font-size:10px;border-bottom:1px solid #94a3b8;padding:5px 4px}
+td{padding:4px;border-bottom:1px solid #e2e8f0;text-align:center;font-size:10.5px}td.l{text-align:left}td.r,th.r{text-align:right}
+.bottom{display:grid;grid-template-columns:1.2fr 1fr 1fr;border-top:1.5px solid #1e3a5f}
+.bottom>div{padding:8px 12px}.bottom>div+div{border-left:1px solid #cbd5e1}
+.tot td{border:none;padding:2px 4px}.grand{font-size:18px;font-weight:bold;color:#0c4a6e}
+.small{font-size:10px;color:#475569}.sign{text-align:right;margin-top:26px;font-weight:bold}
+@media screen{body{background:#e2e8f0;padding:20px}.wrap{background:#fff;max-width:1180px;margin:auto;box-shadow:0 10px 40px rgba(0,0,0,.15)}}
+</style></head><body><div class="wrap">
+<div class="top"><div class="co"><h1>${esc(c.companyName || "")}</h1><div class="tag">${esc(c.tagline || "")}</div>
+<div>${esc(c.address || "")}</div><div>${c.phone ? `Ph: ${esc(c.phone)}` : ""} ${c.email ? ` · ${esc(c.email)}` : ""}</div>
+<div><b>GSTIN:</b> ${esc(c.gstNo || "")} &nbsp; <b>DL No.:</b> ${esc(c.dlNo || "")}</div></div>
+<div class="pt"><div class="small">Bill to</div><h2>${esc(o.partyName)}</h2><div>${esc(p.address || "")}${p.areaName ? `, ${esc(p.areaName)}` : ""}</div>
+<div>${p.mobile ? `Ph: ${esc(p.mobile)}` : ""}</div><div><b>GSTIN:</b> ${esc(p.gstNo || "—")} &nbsp; <b>PAN:</b> ${esc(p.panNo || "—")}</div>
+<div><b>DL No.:</b> ${esc([p.dlNo1, p.dlNo2].filter(Boolean).join(", ") || "—")}</div></div></div>
+<div class="meta"><div>TAX INVOICE &nbsp;·&nbsp; Inv. No.: ${esc(o.billNo || "#" + o.orderNo)} / Credit &nbsp;·&nbsp; Deliver by: ${esc(o.mrName || "")}</div>
+<div>Date: ${date ? date.toLocaleDateString("en-GB") : ""}</div><div>Outstanding: ₹${m2(p.outstanding)}</div></div>
+<table><thead><tr><th>Sr</th><th style="text-align:left">Product</th><th>HSN</th><th>Mfg</th><th>Pack</th><th>Exp</th><th>Batch</th><th class="r">MRP</th><th class="r">Qty</th><th class="r">Free</th><th class="r">Rate</th><th class="r">Amount</th><th class="r">Disc%</th><th class="r">Taxable</th><th class="r">GST%</th><th class="r">GST Amt</th><th class="r">Net Amt</th></tr></thead>
+<tbody>${rows}</tbody></table>
+<div class="bottom">
+<div><b>Total items: ${items.length}</b> &nbsp; Qty: ${items.reduce((s, i) => s + (Number(i.qty) || 0), 0)} + ${items.reduce((s, i) => s + (Number(i.free) || 0), 0)} free
+<table style="margin-top:6px"><tr><th>Tax type</th><th class="r">Taxable</th><th class="r">${isIgst ? "IGST" : "CGST"}</th><th class="r">${isIgst ? "" : "SGST"}</th></tr>
+${[...slabs.entries()].map(([k, sl]) => `<tr><td>GST ${k}%</td><td class="r">${m2(sl.taxable)}</td><td class="r">${m2(isIgst ? sl.gst : sl.gst / 2)}</td><td class="r">${isIgst ? "" : m2(sl.gst / 2)}</td></tr>`).join("")}</table>
+${out.length ? `<div style="margin-top:8px"><b>Outstanding bills</b><table>${out.map((b) => `<tr><td class="l">${esc(b.date)}</td><td class="l">${esc(b.no)}</td><td class="r">${m2(b.amount)}</td></tr>`).join("")}</table></div>` : ""}</div>
+<div><b>Terms &amp; Conditions</b><ol class="small" style="padding-left:16px;margin:4px 0">${terms.map((t) => `<li>${esc(t)}</li>`).join("")}</ol>
+<div class="small" style="margin-top:6px"><b>Bank:</b> ${esc(c.bankName || "")} &nbsp; <b>A/C:</b> ${esc(c.bankAccount || "")}<br><b>IFSC:</b> ${esc(c.ifsc || "")} &nbsp; <b>Branch:</b> ${esc(c.branch || "")}</div>
+${o.remarks ? `<div class="small" style="margin-top:6px"><b>Remarks:</b> ${esc(o.remarks)}</div>` : ""}</div>
+<div><table class="tot"><tr><td>Taxable</td><td class="r">${m2(taxable)}</td></tr><tr><td>GST</td><td class="r">${m2(gst)}</td></tr>
+<tr><td>Round off</td><td class="r">${m2(roundOff)}</td></tr><tr><td class="grand">Net amount</td><td class="r grand">₹${m2(Math.round(total))}</td></tr></table>
+<div class="small" style="margin-top:4px">Rupees ${words(total)} only</div>
+<div class="sign">For, ${esc(c.companyName || "")}<br><br><span class="small">Authorised signatory</span></div></div>
+</div></div>
+<script>setTimeout(()=>window.print(),350)</script></body></html>`);
+  win.document.close();
+}

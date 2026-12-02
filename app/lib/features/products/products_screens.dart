@@ -1,0 +1,423 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_animate/flutter_animate.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../core/theme/app_theme.dart';
+import '../../core/utils/formatters.dart';
+import '../../core/widgets/business_widgets.dart';
+import '../../core/widgets/widgets.dart';
+import '../../data/models/models.dart';
+import '../../data/providers.dart';
+
+class ProductsScreen extends ConsumerStatefulWidget {
+  const ProductsScreen({super.key});
+  @override
+  ConsumerState<ProductsScreen> createState() => _ProductsScreenState();
+}
+
+class _ProductsScreenState extends ConsumerState<ProductsScreen> {
+  String _q = '';
+  String? _cat;
+
+  @override
+  Widget build(BuildContext context) {
+    final products = ref.watch(productsProvider);
+    final cats = ref.watch(categoriesProvider).value ?? const <String>[];
+    final isAdmin = ref.watch(currentUserProvider).value?.isAdmin == true;
+    return PremiumPage(
+      title: 'Products',
+      subtitle: 'Rates update live from master',
+      actions: [IconButton(tooltip: 'Near expiry', icon: const Icon(Icons.event_busy_rounded), onPressed: () => context.push('/near-expiry'))],
+      fab: isAdmin ? FloatingActionButton.extended(onPressed: () => context.push('/product/edit'), icon: const Icon(Icons.add_rounded), label: const Text('Product')) : null,
+      slivers: [
+        SliverToBoxAdapter(child: SearchBox(hint: 'Search product or company', onChanged: (v) => setState(() => _q = v.toLowerCase()))),
+        SliverToBoxAdapter(
+          child: SizedBox(
+            height: 44,
+            child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
+              Padding(padding: const EdgeInsets.only(right: 8), child: ChoiceChip(label: const Text('All'), selected: _cat == null, onSelected: (_) => setState(() => _cat = null))),
+              for (final c in cats) Padding(padding: const EdgeInsets.only(right: 8), child: ChoiceChip(label: Text(c), selected: _cat == c, onSelected: (_) => setState(() => _cat = c))),
+            ]),
+          ),
+        ),
+        AsyncSliver(
+          value: products,
+          builder: (all) {
+            final list = all.where((p) => (_cat == null || p.category == _cat) && (_q.isEmpty || '${p.name} ${p.company}'.toLowerCase().contains(_q))).toList();
+            if (list.isEmpty) return const SliverFillRemaining(hasScrollBody: false, child: EmptyState(icon: Icons.inventory_2_outlined, title: 'No products'));
+            return SliverList.builder(
+              itemCount: list.length,
+              itemBuilder: (_, i) {
+                final p = list[i];
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: GlassCard(
+                    padding: const EdgeInsets.all(14),
+                    onTap: () => showProductSheet(context, p, isAdmin: isAdmin),
+                    child: Row(children: [
+                      const IconBubble(icon: Icons.medication_rounded, gradient: AppColors.violetGradient, size: 42),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(p.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                          Text('${p.packing} · ${p.company} · ${p.category}', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                          const SizedBox(height: 6),
+                          Wrap(spacing: 6, runSpacing: 6, children: [
+                            Pill('MRP ₹${p.mrp}', color: AppColors.textMuted),
+                            Pill('PTR ₹${p.ptr}', color: AppColors.accent),
+                            if (p.pts > 0) Pill('PTS ₹${p.pts}', color: AppColors.violet),
+                            Pill('Net ₹${p.netRate}', color: AppColors.primary),
+                            if (p.batchCount > 0) Pill('${p.batchCount} batch${p.batchCount == 1 ? '' : 'es'}', color: AppColors.gold, icon: Icons.qr_code_2_rounded),
+                          ]),
+                        ]),
+                      ),
+                      Column(children: [
+                        Text('${p.stock}', style: TextStyle(fontWeight: FontWeight.w800, color: p.stock > 0 ? AppColors.text : AppColors.danger)),
+                        const Text('stock', style: TextStyle(color: AppColors.textMuted, fontSize: 11)),
+                      ]),
+                    ]),
+                  ).stagger(i),
+                );
+              },
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+/// Product detail sheet: rates, purchase info and stock batches (nearest expiry first).
+Future<void> showProductSheet(BuildContext context, Product p, {required bool isAdmin}) => showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _ProductSheet(product: p, isAdmin: isAdmin),
+    );
+
+class _ProductSheet extends ConsumerWidget {
+  const _ProductSheet({required this.product, required this.isAdmin});
+  final Product product;
+  final bool isAdmin;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = product;
+    final batches = ref.watch(productBatchesProvider(p.id));
+    return SizedBox(
+      height: MediaQuery.sizeOf(context).height * 0.82,
+      child: ListView(padding: const EdgeInsets.fromLTRB(20, 0, 20, 24), children: [
+        Row(children: [
+          const IconBubble(icon: Icons.medication_rounded, gradient: AppColors.violetGradient, size: 48),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(p.name, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+              Text([p.packing, p.company, p.category].where((e) => e.isNotEmpty).join(' · '), style: const TextStyle(color: AppColors.textMuted)),
+            ]),
+          ),
+          if (isAdmin)
+            IconButton.filledTonal(
+              tooltip: 'Edit',
+              icon: const Icon(Icons.edit_rounded),
+              onPressed: () {
+                Navigator.pop(context);
+                context.push('/product/edit', extra: p);
+              },
+            ),
+        ]).animate().fadeIn().slideY(begin: 0.1),
+        const SizedBox(height: 16),
+        GlassCard(
+          child: Column(children: [
+            Row(children: [
+              _rate('MRP', p.mrp, AppColors.textMuted),
+              _rate('PTR', p.ptr, AppColors.accent),
+              _rate('PTS', p.pts, AppColors.violet),
+              _rate('Net', p.netRate, AppColors.primary),
+            ]),
+            const Divider(height: 22),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              Pill('Sale GST ${_n(p.gstPct)}%', color: AppColors.textMuted),
+              Pill('Stock ${p.stock}', color: p.stock > 0 ? AppColors.primary : AppColors.danger, icon: Icons.inventory_2_outlined),
+              if (isAdmin && p.purchaseRate > 0) Pill('Purchase ₹${_n(p.purchaseRate)}', color: AppColors.gold),
+              if (isAdmin && p.landingCost > 0) Pill('Landing ₹${_n(p.landingCost)}', color: AppColors.gold),
+              if (p.lastPurchaseAt != null) Pill('Last purchase ${fmtDate(p.lastPurchaseAt)}', color: AppColors.textMuted),
+            ]),
+          ]),
+        ).animate().fadeIn(delay: 80.ms),
+        const SizedBox(height: 18),
+        const Text('BATCHES', style: TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1.2)),
+        const SizedBox(height: 10),
+        batches.when(
+          loading: () => const ShimmerList(count: 2, height: 64),
+          error: (e, _) => Text(friendlyError(e), style: const TextStyle(color: AppColors.danger)),
+          data: (list) => list.isEmpty
+              ? const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('No batches yet — they are added by purchase bills in the admin panel.', style: TextStyle(color: AppColors.textMuted)))
+              : Column(children: [for (final (i, b) in list.indexed) Padding(padding: const EdgeInsets.only(bottom: 10), child: BatchTile(batch: b).stagger(i))]),
+        ),
+      ]),
+    );
+  }
+
+  static String _n(double v) => v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(2);
+
+  Widget _rate(String k, double v, Color c) => Expanded(
+        child: Column(children: [
+          Text(k, style: TextStyle(color: c, fontWeight: FontWeight.w700, fontSize: 12)),
+          const SizedBox(height: 2),
+          Text(v > 0 ? '₹${_n(v)}' : '—', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+        ]),
+      );
+}
+
+class BatchTile extends StatelessWidget {
+  const BatchTile({super.key, required this.batch, this.showProduct = false});
+  final Batch batch;
+  final bool showProduct;
+  @override
+  Widget build(BuildContext context) {
+    final b = batch;
+    final level = b.expiryLevel;
+    return GlassCard(
+      padding: const EdgeInsets.all(12),
+      borderColor: level == 2 ? AppColors.danger.withValues(alpha: 0.4) : (level == 1 ? AppColors.warning.withValues(alpha: 0.4) : null),
+      child: Row(children: [
+        Container(
+          width: 46,
+          height: 46,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            color: (level == 2 ? AppColors.danger : (level == 1 ? AppColors.warning : AppColors.primary)).withValues(alpha: 0.12),
+          ),
+          child: Text(b.expiryText, textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.w800, fontSize: 10.5, color: level == 2 ? AppColors.danger : (level == 1 ? AppColors.warning : AppColors.primaryDeep))),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(showProduct ? b.productName : 'Batch ${b.batchNo}', style: const TextStyle(fontWeight: FontWeight.w700)),
+            Text(
+              [if (showProduct) 'Batch ${b.batchNo}', 'Exp ${b.expiryText}', if (b.mrp > 0) 'MRP ₹${b.mrp}', if (b.ptr > 0) 'PTR ₹${b.ptr}', if (b.supplierName.isNotEmpty) b.supplierName].join(' · '),
+              style: const TextStyle(color: AppColors.textMuted, fontSize: 12),
+            ),
+            const SizedBox(height: 6),
+            ExpiryBadge(b),
+          ]),
+        ),
+        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Text('${b.stock}', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: b.stock > 0 ? AppColors.text : AppColors.textMuted)),
+          const Text('stock', style: TextStyle(color: AppColors.textMuted, fontSize: 11)),
+          if (showProduct && b.value > 0) Text(inrCompact(b.value), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+        ]),
+      ]),
+    );
+  }
+}
+
+class ProductFormScreen extends ConsumerStatefulWidget {
+  const ProductFormScreen({super.key, this.product});
+  final Product? product;
+  @override
+  ConsumerState<ProductFormScreen> createState() => _ProductFormScreenState();
+}
+
+class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
+  static const _gstSlabs = <double>[0, 5, 12, 18, 28];
+
+  final _form = GlobalKey<FormState>();
+  late final Product? _p = widget.product;
+  late final _name = TextEditingController(text: _p?.name);
+  late final _company = TextEditingController(text: _p?.company);
+  late final _packing = TextEditingController(text: _p?.packing);
+  late final _mrp = TextEditingController(text: _n(_p?.mrp));
+  late final _retailPct = TextEditingController(text: _n(_p?.retailMarginPct ?? 23.81));
+  late final _ptr = TextEditingController(text: _n(_p?.ptr));
+  late final _wholesalePct = TextEditingController(text: _n(_p?.wholesaleMarginPct ?? 10));
+  late final _pts = TextEditingController(text: _n(_p?.pts));
+  late final _net = TextEditingController(text: _n(_p?.netRate));
+  late final _purchase = TextEditingController(text: _n(_p?.purchaseRate));
+  late final _disc = TextEditingController(text: _n(_p?.discountPct));
+  late final _landing = TextEditingController(text: _n(_p?.landingCost));
+  late double _gst = _slab(_p?.gstPct ?? 12);
+  late double _purchaseGst = _slab(_p?.purchaseGstPct ?? _p?.gstPct ?? 12);
+  late String _cat = _p?.category ?? 'Allopathic';
+  bool _busy = false;
+
+  static String _n(num? v) => v == null || v == 0 ? '' : (v == v.roundToDouble() ? '${v.toInt()}' : '${double.parse(v.toStringAsFixed(2))}');
+  static double _slab(double v) => _gstSlabs.contains(v) ? v : 12;
+  static double _v(TextEditingController c) => double.tryParse(c.text.trim()) ?? 0;
+  static double _r2(double v) => (v * 100).roundToDouble() / 100;
+  static void _put(TextEditingController c, double v) => c.text = v <= 0 ? '' : _n(_r2(v));
+
+  // PTR = MRP × (1 − retail%) ; PTS = PTR × (1 − wholesale%)
+  void _calcPtr() {
+    if (_v(_mrp) > 0) _put(_ptr, _v(_mrp) * (1 - _v(_retailPct) / 100));
+    _calcPts();
+  }
+
+  void _calcPts() {
+    if (_v(_ptr) > 0) _put(_pts, _v(_ptr) * (1 - _v(_wholesalePct) / 100));
+    setState(() {});
+  }
+
+  // Landing = purchase × (1 − disc%) × (1 + purchase GST%)
+  void _calcLanding() {
+    if (_v(_purchase) > 0) _put(_landing, _v(_purchase) * (1 - _v(_disc) / 100) * (1 + _purchaseGst / 100));
+    setState(() {});
+  }
+
+  Future<void> _save() async {
+    if (!_form.currentState!.validate()) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(repoProvider).saveProduct(Product(
+            id: _p?.id ?? '',
+            name: _name.text.trim().toUpperCase(),
+            company: _company.text.trim(),
+            packing: _packing.text.trim(),
+            category: _cat,
+            mrp: _v(_mrp),
+            retailMarginPct: _v(_retailPct),
+            ptr: _v(_ptr),
+            wholesaleMarginPct: _v(_wholesalePct),
+            pts: _v(_pts),
+            netRate: _v(_net),
+            purchaseRate: _v(_purchase),
+            discountPct: _v(_disc),
+            landingCost: _v(_landing),
+            gstPct: _gst,
+            purchaseGstPct: _purchaseGst,
+            stock: 0, // only written for new products
+          ));
+      if (!mounted) return;
+      toast(context, 'Product saved — rates are live in all apps');
+      context.pop();
+    } catch (e) {
+      if (mounted) toast(context, friendlyError(e), error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cats = ref.watch(categoriesProvider).value ?? const ['Allopathic'];
+    const dec = TextInputType.numberWithOptions(decimal: true);
+    final margin = _v(_net) > 0 && _v(_landing) > 0 ? _v(_net) - _v(_landing) : null;
+    return PremiumPage(
+      title: _p == null ? 'New product' : 'Edit product',
+      bottom: SafeArea(minimum: const EdgeInsets.fromLTRB(16, 0, 16, 12), child: GradientButton(label: 'Save product', icon: Icons.check_rounded, loading: _busy, onPressed: _save)),
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          sliver: SliverToBoxAdapter(
+            child: Form(
+              key: _form,
+              child: Column(children: [
+                _card('Product', [
+                  AppField(label: 'Product name *', controller: _name, icon: Icons.medication_outlined, validator: V.required, caps: TextCapitalization.characters),
+                  AppField(label: 'Manufacturer / company', controller: _company, icon: Icons.factory_outlined),
+                  Row(children: [
+                    Expanded(child: AppField(label: 'Packing', controller: _packing, caps: TextCapitalization.characters)),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: DropdownButtonFormField<String>(
+                          initialValue: cats.contains(_cat) ? _cat : null,
+                          decoration: const InputDecoration(labelText: 'Category'),
+                          items: [for (final c in cats) DropdownMenuItem(value: c, child: Text(c))],
+                          onChanged: (v) => setState(() => _cat = v ?? _cat),
+                        ),
+                      ),
+                    ),
+                  ]),
+                ]),
+                _card('Sale rates', [
+                  AppField(label: 'MRP', controller: _mrp, icon: Icons.currency_rupee_rounded, keyboard: dec, validator: V.number, onChanged: (_) => _calcPtr()),
+                  Row(children: [
+                    Expanded(child: AppField(label: 'Retail margin %', controller: _retailPct, keyboard: dec, validator: V.number, onChanged: (_) => _calcPtr())),
+                    const SizedBox(width: 12),
+                    Expanded(child: AppField(label: 'PTR', controller: _ptr, keyboard: dec, validator: V.number, onChanged: (_) => _calcPts(), suffix: const _AutoTag())),
+                  ]),
+                  Row(children: [
+                    Expanded(child: AppField(label: 'Wholesale margin %', controller: _wholesalePct, keyboard: dec, validator: V.number, onChanged: (_) => _calcPts())),
+                    const SizedBox(width: 12),
+                    Expanded(child: AppField(label: 'PTS', controller: _pts, keyboard: dec, validator: V.number, suffix: const _AutoTag())),
+                  ]),
+                  Row(children: [
+                    Expanded(child: AppField(label: 'Net rate', controller: _net, keyboard: dec, validator: V.number, onChanged: (_) => setState(() {}))),
+                    const SizedBox(width: 12),
+                    Expanded(child: _gstDropdown('Sale GST %', _gst, (v) => setState(() => _gst = v))),
+                  ]),
+                ]),
+                _card('Purchase', [
+                  Row(children: [
+                    Expanded(child: AppField(label: 'Purchase rate', controller: _purchase, keyboard: dec, validator: V.number, onChanged: (_) => _calcLanding())),
+                    const SizedBox(width: 12),
+                    Expanded(child: AppField(label: 'Discount %', controller: _disc, keyboard: dec, validator: V.number, onChanged: (_) => _calcLanding())),
+                  ]),
+                  Row(children: [
+                    Expanded(
+                      child: _gstDropdown('Purchase GST %', _purchaseGst, (v) {
+                        _purchaseGst = v;
+                        _calcLanding();
+                      }),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(child: AppField(label: 'Landing cost', controller: _landing, keyboard: dec, validator: V.number, onChanged: (_) => setState(() {}), suffix: const _AutoTag())),
+                  ]),
+                  if (margin != null)
+                    Row(children: [
+                      Icon(margin >= 0 ? Icons.trending_up_rounded : Icons.trending_down_rounded, size: 16, color: margin >= 0 ? AppColors.primary : AppColors.danger),
+                      const SizedBox(width: 6),
+                      Text('Net margin ₹${margin.toStringAsFixed(2)} per unit', style: TextStyle(color: margin >= 0 ? AppColors.primaryDeep : AppColors.danger, fontWeight: FontWeight.w600)),
+                    ]).animate().fadeIn(),
+                ]),
+                _card('Stock', [
+                  Row(children: [
+                    const IconBubble(icon: Icons.inventory_2_rounded, gradient: AppColors.goldGradient, size: 40),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(_p == null ? 'Starts at 0' : '${_p.stock} in stock · ${_p.batchCount} batch${_p.batchCount == 1 ? '' : 'es'}', style: const TextStyle(fontWeight: FontWeight.w800)),
+                        const Text('Stock is added batch-wise by purchase bills in the admin panel.', style: TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                      ]),
+                    ),
+                  ]),
+                ]),
+              ].asMap().entries.map((e) => e.value.stagger(e.key)).toList()),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _gstDropdown(String label, double value, ValueChanged<double> onChanged) => Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: DropdownButtonFormField<double>(
+          initialValue: value,
+          decoration: InputDecoration(labelText: label),
+          items: [for (final g in _gstSlabs) DropdownMenuItem(value: g, child: Text('${g.toInt()}%'))],
+          onChanged: (v) => onChanged(v ?? value),
+        ),
+      );
+
+  Widget _card(String title, List<Widget> children) => Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: GlassCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title.toUpperCase(), style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1.2)),
+            const SizedBox(height: 14),
+            ...children,
+          ]),
+        ),
+      );
+}
+
+class _AutoTag extends StatelessWidget {
+  const _AutoTag();
+  @override
+  Widget build(BuildContext context) => const Tooltip(message: 'Auto-calculated — you can still edit it', child: Icon(Icons.auto_awesome_rounded, size: 16, color: AppColors.violet));
+}

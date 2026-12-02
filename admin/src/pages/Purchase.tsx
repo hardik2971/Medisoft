@@ -1,0 +1,448 @@
+import clsx from "clsx";
+import { addDoc, collection, doc, getDocs, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
+import { AnimatePresence, motion } from "framer-motion";
+import { AlertTriangle, ArrowRight, BellRing, CalendarClock, Check, Download, FileUp, PackagePlus, Pencil, Plus, ShoppingBag, Trash2, Truck, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+
+import { DataTable, DateRange, type Column } from "../components/DataTable";
+import { GST_SLABS, normGstin, panFromGst, SearchSelect } from "../components/Forms";
+import { Badge, Card, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, StatCard, Toast } from "../components/ui";
+import { api, db } from "../firebase";
+import { notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
+import { downloadCsv, fmtDate, inr, num, toDate } from "../lib/format";
+
+const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+const monthStart = () => { const d = new Date(); return iso(new Date(d.getFullYear(), d.getMonth() - 2, 1)); };
+const SIX_MONTHS = 183 * 864e5;
+const expMs = (b: Doc) => toDate(b.expiry)?.getTime() ?? Infinity;
+export function expiryState(b: Doc): "expired" | "near" | "ok" {
+  const t = expMs(b);
+  return t < Date.now() ? "expired" : t <= Date.now() + SIX_MONTHS ? "near" : "ok";
+}
+export const ExpiryBadge = ({ b }: { b: Doc }) => {
+  const st = expiryState(b);
+  return <Badge color={st === "expired" ? "red" : st === "near" ? "amber" : "green"}>{b.expiryLabel || "—"}{st === "expired" ? " · expired" : st === "near" ? " · near" : ""}</Badge>;
+};
+
+// =========================================================== Batch list (product drawer)
+export function BatchList({ productId }: { productId: string }) {
+  const [rows, setRows] = useState<Doc[] | null>(null);
+  useEffect(() => {
+    getDocs(query(collection(db, "batches"), where("productId", "==", productId))).then((s) =>
+      setRows(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => expMs(a) - expMs(b))));
+  }, [productId]);
+  if (!rows) return <div className="shimmer h-32 rounded-xl" />;
+  return (
+    <div className="overflow-hidden rounded-xl border border-line">
+      <div className="border-b border-line bg-slate-50 px-4 py-2.5 text-sm font-bold">Batches ({rows.length}) · added through purchase bills</div>
+      <table className="w-full text-sm">
+        <thead><tr>{["Batch", "Expiry", "MRP", "PTR", "PTS", "Purchase", "Stock", "Supplier"].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
+        <tbody>
+          {rows.map((b) => (
+            <tr key={b.id} className={clsx(b.stock <= 0 && "opacity-50")}>
+              <td className="td font-semibold">{b.batchNo}</td><td className="td"><ExpiryBadge b={b} /></td>
+              <td className="td tabular-nums">{inr(b.mrp)}</td><td className="td tabular-nums">{inr(b.ptr)}</td><td className="td tabular-nums">{inr(b.pts)}</td>
+              <td className="td tabular-nums">{inr(b.purchaseRate)}</td><td className="td font-bold tabular-nums">{num(b.stock)}</td><td className="td text-xs">{b.supplierName || "Opening stock"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {!rows.length && <Empty title="No batches yet" message="Batches are created when a purchase bill is entered." />}
+    </div>
+  );
+}
+
+// =========================================================== Purchase bills
+export function Purchases() {
+  const [params, setParams] = useSearchParams();
+  const [from, setFrom] = useState(monthStart());
+  const [to, setTo] = useState(iso(new Date()));
+  const [open, setOpen] = useState<Doc | null>(null);
+  const [form, setForm] = useState(params.get("new") === "1");
+  useEffect(() => { if (params.get("new") === "1") setForm(true); }, [params]);
+  const [toast, setToast] = useState<string | null>(null);
+  const { data, error } = useRange("purchases", "billDate", from, to);
+  const rows = data ?? [];
+  const cols: Column<Doc>[] = [
+    { key: "billNo", label: "Bill no.", render: (p) => <span className="font-bold text-brand-700">{p.billNo}</span> },
+    { key: "billDate", label: "Date", value: (p) => toDate(p.billDate)?.getTime() ?? 0, render: (p) => fmtDate(p.billDate) },
+    { key: "supplierName", label: "Purchase party", render: (p) => <span className="font-semibold">{p.supplierName}</span> },
+    { key: "items", label: "Items", align: "center", value: (p) => p.items?.length ?? 0 },
+    { key: "gst", label: "GST", align: "right", value: (p) => Number(p.gst) || 0, render: (p) => inr(p.gst) },
+    { key: "total", label: "Amount", align: "right", value: (p) => Number(p.total) || 0, render: (p) => <b>{inr(p.total)}</b> },
+    { key: "priceAlerts", label: "Price alerts", align: "center", render: (p) => (p.priceAlerts ? <Badge color="amber">{p.priceAlerts}</Badge> : "—") },
+    { key: "source", label: "Source", render: (p) => <Badge color={String(p.source).startsWith("NeoSoft") ? "blue" : "green"}>{String(p.source).startsWith("NeoSoft") ? "Imported" : p.source}</Badge> },
+  ];
+  return (
+    <>
+      <PageHeader title="Purchase Bills" icon={ShoppingBag} tone="sky" subtitle="Supplier bills — every line adds a batch and stock; rate changes raise an alert"
+        actions={<button className="btn-primary" onClick={() => setForm(true)}><Plus className="size-4" /> New purchase</button>} />
+      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <StatCard label="Purchases in period" value={rows.reduce((s, p) => s + (Number(p.total) || 0), 0)} money icon={ShoppingBag} tone="sky" />
+        <StatCard label="Bills" value={rows.length} icon={FileUp} tone="emerald" delay={0.05} />
+        <StatCard label="GST input" value={rows.reduce((s, p) => s + (Number(p.gst) || 0), 0)} money icon={PackagePlus} tone="violet" delay={0.1} />
+        <StatCard label="Suppliers" value={new Set(rows.map((p) => p.supplierId)).size} icon={Truck} tone="amber" delay={0.15} />
+      </div>
+      {error && <ErrorBox error={error} />}
+      <DataTable rows={data} columns={cols} onRowClick={setOpen} exportName={`purchases_${from}_${to}`} initialSort={{ key: "billDate", dir: "desc" }} searchPlaceholder="Search bill no, supplier…"
+        toolbar={<DateRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />}
+        footer={(r) => <span className="font-semibold text-ink">Total {inr(r.reduce((s, o) => s + (Number(o.total) || 0), 0))}</span>} />
+      <Drawer open={!!open} onClose={() => setOpen(null)} width={860} title={open ? `Purchase ${open.billNo}` : ""} subtitle={open && `${open.supplierName} · ${fmtDate(open.billDate)}`}>
+        {open && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Taxable</div><div className="font-extrabold">{inr(open.taxable)}</div></div>
+              <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">GST</div><div className="font-extrabold">{inr(open.gst)}</div></div>
+              <div className="rounded-xl bg-gradient-to-br from-sky-500 to-indigo-500 p-3 text-white"><div className="text-xs text-white/80">Bill amount</div><div className="font-extrabold">{inr(open.total)}</div></div>
+            </div>
+            <KV label="Entered by" value={open.createdByName || open.source} />
+            <KV label="Remarks" value={open.remarks} />
+            <div className="overflow-x-auto rounded-xl border border-line">
+              <table className="w-full text-sm">
+                <thead><tr>{["Product", "Batch", "Exp", "Qty", "Free", "Rate", "MRP", "Disc%", "GST%", "Amount"].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
+                <tbody>{(open.items ?? []).map((it: Doc, i: number) => (
+                  <tr key={i}><td className="td font-semibold">{it.productName}</td><td className="td">{it.batchNo}</td><td className="td">{it.expiry}</td>
+                    <td className="td tabular-nums">{it.qty}</td><td className="td tabular-nums">{it.free || ""}</td><td className="td tabular-nums">{inr(it.rate)}</td>
+                    <td className="td tabular-nums">{inr(it.mrp)}</td><td className="td">{it.discPct || 0}</td><td className="td">{it.gstPct}</td><td className="td text-right font-bold tabular-nums">{inr(it.amount)}</td></tr>
+                ))}</tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </Drawer>
+      <Drawer open={form} onClose={() => { setForm(false); setParams({}); }} width={1100} title="New purchase bill" subtitle="Enter lines or upload the supplier bill as CSV">
+        {form && <PurchaseForm onDone={(m) => { setForm(false); setParams({}); setToast(m); }} />}
+      </Drawer>
+      <Toast message={toast} onDone={() => setToast(null)} />
+    </>
+  );
+}
+
+interface PLine { key: number; productId: string; raw?: string; batchNo: string; expiry: string; qty: number; free: number; rate: number; mrp: number; discPct: number; gstPct: number }
+let lineKey = 1;
+const CSV_HEADERS = ["product", "code", "batch", "expiry", "qty", "free", "rate", "mrp", "disc", "gst"];
+
+function parseCsv(text: string): string[][] {
+  const out: string[][] = [];
+  let row: string[] = [], cell = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c; continue; }
+    if (c === '"') q = true;
+    else if (c === "," || c === "\t") { row.push(cell); cell = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(cell); if (row.some((x) => x.trim())) out.push(row); row = []; cell = ""; }
+    else cell += c;
+  }
+  row.push(cell);
+  if (row.some((x) => x.trim())) out.push(row);
+  return out;
+}
+
+function PurchaseForm({ onDone }: { onDone: (msg: string) => void }) {
+  const suppliers = useCollection("suppliers");
+  const products = useCollection("products");
+  const [supplierId, setSupplierId] = useState("");
+  const [billNo, setBillNo] = useState("");
+  const [billDate, setBillDate] = useState(iso(new Date()));
+  const [remarks, setRemarks] = useState("");
+  const [lines, setLines] = useState<PLine[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [newSup, setNewSup] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [source, setSource] = useState("Manual");
+
+  const prods = useMemo(() => (products.data ?? []).filter((p) => p.active !== false), [products.data]);
+  const pMap = useMemo(() => new Map(prods.map((p) => [p.id, p])), [prods]);
+  const supOpts = useMemo(() => (suppliers.data ?? []).filter((s) => s.active !== false).sort((a, b) => a.name.localeCompare(b.name)).map((s) => ({ id: s.id, label: s.name, sub: [s.city, s.gstNo, s.outstanding ? `Payable ${inr(s.outstanding)}` : ""].filter(Boolean).join(" · ") })), [suppliers.data]);
+  const prodOpts = useMemo(() => prods.map((p) => ({ id: p.id, label: p.name, sub: [p.packing, p.company, `MRP ${inr(p.mrp)} · Pur ${inr(p.purchaseRate)}`].join(" · ") })), [prods]);
+
+  const blank = (productId = ""): PLine => {
+    const p = pMap.get(productId);
+    return { key: lineKey++, productId, batchNo: "", expiry: "", qty: 1, free: 0, rate: Number(p?.purchaseRate) || 0, mrp: Number(p?.mrp) || 0, discPct: Number(p?.discountPct) || 0, gstPct: Number(p?.purchaseGstPct ?? p?.gstPct) || 12 };
+  };
+  const set = (k: number, patch: Partial<PLine>) => setLines((ls) => ls.map((l) => {
+    if (l.key !== k) return l;
+    const nl = { ...l, ...patch };
+    if (patch.productId && patch.productId !== l.productId) { const b = blank(patch.productId); Object.assign(nl, { rate: nl.rate || b.rate, mrp: nl.mrp || b.mrp, gstPct: b.gstPct, discPct: nl.discPct || b.discPct }); }
+    return nl;
+  }));
+  const calc = (l: PLine) => { const g = l.qty * l.rate, t = g - (g * l.discPct) / 100; return { taxable: t, gst: (t * l.gstPct) / 100 }; };
+  const tot = lines.reduce((a, l) => { const c = calc(l); return { taxable: a.taxable + c.taxable, gst: a.gst + c.gst }; }, { taxable: 0, gst: 0 });
+  const changed = (l: PLine) => { const p = pMap.get(l.productId); return !!p && ((Number(p.mrp) > 0 && Math.abs(Number(p.mrp) - l.mrp) > 0.009) || (Number(p.purchaseRate) > 0 && Math.abs(Number(p.purchaseRate) - l.rate) > 0.009)); };
+
+  const importCsv = async (f: File) => {
+    const rows = parseCsv(await f.text());
+    if (rows.length < 2) return setErr("CSV is empty.");
+    const head = rows[0].map((h) => h.trim().toLowerCase());
+    const col = (...names: string[]) => head.findIndex((h) => names.some((n) => h === n || h.startsWith(n)));
+    const ix = { product: col("product", "item", "name", "description"), code: col("code", "product code", "item code"), batch: col("batch"), expiry: col("exp"), qty: col("qty", "quantity"),
+      free: col("free"), rate: col("rate", "purchase rate", "pur"), mrp: col("mrp"), disc: col("disc"), gst: col("gst", "tax") };
+    if (ix.product < 0 && ix.code < 0) return setErr("CSV needs a 'product' or 'code' column. Download the template for the format.");
+    const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const byName = new Map(prods.map((p) => [norm(p.name), p.id]));
+    const byCode = new Map(prods.flatMap((p) => [[norm(p.id), p.id], [norm(p.code ?? ""), p.id]]));
+    const g = (r: string[], i: number) => (i >= 0 ? String(r[i] ?? "").trim() : "");
+    const nn = (v: string) => Number(v.replace(/[^0-9.-]/g, "")) || 0;
+    const parsed = rows.slice(1).map((r) => {
+      const raw = g(r, ix.product) || g(r, ix.code);
+      const pid = byCode.get(norm(g(r, ix.code))) || byName.get(norm(g(r, ix.product))) || "";
+      const p = pMap.get(pid);
+      let exp = g(r, ix.expiry);
+      const m = /^(\d{1,2})[/-](\d{2,4})$/.exec(exp) || /^\d{4}-(\d{2})-\d{2}$/.exec(exp);
+      if (m && m.length === 3) exp = `${m[1].padStart(2, "0")}/${m[2].length === 2 ? "20" + m[2] : m[2]}`;
+      return { key: lineKey++, productId: pid, raw, batchNo: g(r, ix.batch).toUpperCase(), expiry: exp, qty: nn(g(r, ix.qty)), free: nn(g(r, ix.free)),
+        rate: nn(g(r, ix.rate)) || Number(p?.purchaseRate) || 0, mrp: nn(g(r, ix.mrp)) || Number(p?.mrp) || 0, discPct: nn(g(r, ix.disc)), gstPct: g(r, ix.gst) ? nn(g(r, ix.gst)) : Number(p?.purchaseGstPct ?? p?.gstPct) || 12 };
+    }).filter((l) => l.raw || l.batchNo);
+    setLines(parsed);
+    setSource(`CSV · ${f.name}`);
+    const unmatched = parsed.filter((l) => !l.productId).length;
+    setErr(unmatched ? `${unmatched} line(s) need a product — pick it in the red rows.` : null);
+  };
+
+  const submit = async () => {
+    if (!supplierId) return setErr("Select the purchase party.");
+    if (!billNo.trim()) return setErr("Enter the bill no.");
+    if (!lines.length) return setErr("Add at least one line.");
+    const bad = lines.findIndex((l) => !l.productId || !l.batchNo || !/^\d{2}\/\d{4}$/.test(l.expiry) || l.qty <= 0);
+    if (bad >= 0) return setErr(`Line ${bad + 1}: product, batch, expiry (MM/YYYY) and qty are required.`);
+    setBusy(true); setErr(null);
+    try {
+      const r = await api<{ total: number; priceAlerts: number }>("savePurchase", {
+        supplierId, billNo: billNo.trim(), billDate: new Date(billDate + "T12:00:00+05:30").getTime(), remarks, source,
+        items: lines.map(({ productId, batchNo, expiry, qty, free, rate, mrp, discPct, gstPct }) => ({ productId, batchNo, expiry, qty, free, rate, mrp, discPct, gstPct })),
+      });
+      notifyChanged("purchases", "products", "suppliers", "priceAlerts", "batches");
+      onDone(`Purchase saved · ${inr(r.total)}${r.priceAlerts ? ` · ${r.priceAlerts} price change alert(s)` : ""}`);
+    } catch (e: any) { setErr(e.message); setBusy(false); }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="grid gap-4 md:grid-cols-4">
+        <label className="md:col-span-2"><span className="label">Purchase party *</span>
+          <div className="flex gap-2"><div className="flex-1"><SearchSelect options={supOpts} value={supplierId} onChange={setSupplierId} placeholder="Search supplier…" /></div>
+            <button type="button" className="btn-ghost px-3" title="New purchase party" onClick={() => setNewSup(true)}><Plus className="size-4" /></button></div>
+        </label>
+        <label><span className="label">Bill no. *</span><input className="input" value={billNo} onChange={(e) => setBillNo(e.target.value)} /></label>
+        <label><span className="label">Bill date</span><input type="date" className="input" value={billDate} onChange={(e) => setBillDate(e.target.value)} /></label>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-dashed border-sky-300 bg-sky-50/60 p-3">
+        <FileUp className="size-5 text-sky-600" />
+        <div className="mr-auto text-sm"><b>Upload existing bill (CSV)</b><div className="text-xs text-muted">Columns: product / code, batch, expiry (MM/YYYY), qty, free, rate, mrp, disc, gst — products matched by code or name</div></div>
+        <input ref={fileRef} type="file" accept=".csv,.txt" hidden onChange={(e) => e.target.files?.[0] && importCsv(e.target.files[0])} />
+        <button type="button" className="btn-ghost py-2" onClick={() => downloadCsv("purchase_bill_template", [{ product: "BONEPORT CP TABS", code: "", batch: "WS1074", expiry: "10/2027", qty: 100, free: 10, rate: 120.5, mrp: 349, disc: 0, gst: 12 }], CSV_HEADERS.map((k) => ({ key: k, label: k })))}><Download className="size-4" /> Template</button>
+        <button type="button" className="btn-primary py-2" onClick={() => fileRef.current?.click()}><FileUp className="size-4" /> Choose CSV</button>
+      </div>
+
+      <div className="overflow-x-auto rounded-2xl border border-line">
+        <table className="w-full min-w-[980px] text-sm">
+          <thead><tr>{["Product", "Batch", "Expiry", "Qty", "Free", "Rate", "MRP", "Disc %", "GST %", "Amount", ""].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
+          <tbody>
+            <AnimatePresence initial={false}>
+              {lines.map((l) => {
+                const c = calc(l), p = pMap.get(l.productId), alert = changed(l);
+                const inp = (k: keyof PLine, w = "w-20", type = "number") => (
+                  <input type={type} value={(l[k] as any) ?? ""} onChange={(e) => set(l.key, { [k]: type === "number" ? Number(e.target.value) || 0 : e.target.value.toUpperCase() } as Partial<PLine>)}
+                    className={clsx("rounded-lg border border-line px-2 py-1.5 text-sm tabular-nums outline-none focus:border-brand-400", w)} />
+                );
+                return (
+                  <motion.tr key={l.key} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className={clsx(!l.productId && "bg-rose-50")}>
+                    <td className="td min-w-64 whitespace-normal">
+                      <SearchSelect options={prodOpts} value={l.productId} onChange={(v) => set(l.key, { productId: v })} placeholder={l.raw ? `Match: ${l.raw}` : "Product…"} />
+                      {alert && <div className="mt-1 flex items-center gap-1 text-[11px] font-bold text-amber-700"><AlertTriangle className="size-3" /> Price change: MRP {inr(p?.mrp)} → {inr(l.mrp)} · Rate {inr(p?.purchaseRate)} → {inr(l.rate)}</div>}
+                    </td>
+                    <td className="td">{inp("batchNo", "w-28", "text")}</td>
+                    <td className="td"><input placeholder="MM/YYYY" value={l.expiry} onChange={(e) => set(l.key, { expiry: e.target.value })} className={clsx("w-24 rounded-lg border px-2 py-1.5 text-sm outline-none", l.expiry && !/^\d{2}\/\d{4}$/.test(l.expiry) ? "border-rose-300" : "border-line")} /></td>
+                    <td className="td">{inp("qty", "w-16")}</td><td className="td">{inp("free", "w-14")}</td><td className="td">{inp("rate")}</td><td className="td">{inp("mrp")}</td><td className="td">{inp("discPct", "w-14")}</td>
+                    <td className="td"><select value={l.gstPct} onChange={(e) => set(l.key, { gstPct: Number(e.target.value) })} className="rounded-lg border border-line px-1.5 py-1.5 text-sm">{GST_SLABS.map((g) => <option key={g} value={g}>{g}</option>)}</select></td>
+                    <td className="td text-right font-bold tabular-nums">{inr(c.taxable + c.gst)}</td>
+                    <td className="td"><button type="button" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))} className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="size-4" /></button></td>
+                  </motion.tr>
+                );
+              })}
+            </AnimatePresence>
+          </tbody>
+        </table>
+        <div className="flex items-center gap-3 border-t border-line p-3">
+          <button type="button" className="btn-ghost py-2" onClick={() => setLines((ls) => [...ls, blank()])}><Plus className="size-4" /> Add line</button>
+          <span className="text-xs text-muted">Each line creates or tops up a batch. Lines with a different MRP / purchase rate raise a price-change alert for approval.</span>
+        </div>
+      </div>
+
+      <label className="block"><span className="label">Remarks</span><input className="input" value={remarks} onChange={(e) => setRemarks(e.target.value)} /></label>
+      <div className="grid grid-cols-3 gap-3">
+        <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Taxable</div><div className="font-extrabold">{inr(tot.taxable)}</div></div>
+        <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">GST</div><div className="font-extrabold">{inr(tot.gst)}</div></div>
+        <div className="rounded-xl bg-gradient-to-br from-sky-500 to-indigo-500 p-3 text-white"><div className="text-xs text-white/80">Bill total · {lines.length} lines</div><div className="font-extrabold">{inr(tot.taxable + tot.gst)}</div></div>
+      </div>
+      {err && <div className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{err}</div>}
+      <button className="btn-primary w-full" disabled={busy} onClick={submit}>{busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Check className="size-4" />} Save purchase bill</button>
+      <SupplierModal open={newSup} supplier={null} onClose={() => setNewSup(false)} onSaved={(id) => { setNewSup(false); setSupplierId(id); }} />
+    </div>
+  );
+}
+
+// =========================================================== Purchase parties (suppliers)
+function SupplierModal({ open, supplier, onClose, onSaved }: { open: boolean; supplier: Doc | null; onClose: () => void; onSaved: (id: string) => void }) {
+  const [err, setErr] = useState<string | null>(null);
+  const s: Record<string, any> = supplier ?? {};
+  const save = async (f: FormData) => {
+    const g = (k: string) => String(f.get(k) ?? "").trim();
+    if (!g("name")) return setErr("Name is required.");
+    const data = { name: g("name"), nameLower: g("name").toLowerCase(), contactPerson: g("contactPerson"), mobile: g("mobile"), email: g("email"), address: g("address"), city: g("city"),
+      gstNo: g("gstNo").toUpperCase(), panNo: g("panNo").toUpperCase(), dlNo1: g("dlNo1"), dlNo2: g("dlNo2"), dueDays: Number(g("dueDays")) || 0, active: true, updatedAt: serverTimestamp() };
+    try {
+      let id = supplier?.id;
+      if (supplier) await updateDoc(doc(db, "suppliers", supplier.id), data);
+      else id = (await addDoc(collection(db, "suppliers"), { ...data, outstanding: 0, createdAt: serverTimestamp() })).id;
+      notifyChanged("suppliers");
+      onSaved(id!);
+    } catch (e: any) { setErr(e.message); }
+  };
+  return (
+    <Modal open={open} onClose={onClose} title={supplier ? "Edit purchase party" : "New purchase party"}>
+      <form key={supplier?.id ?? "new"} onSubmit={(e) => { e.preventDefault(); save(new FormData(e.currentTarget)); }} className="grid max-h-[70vh] grid-cols-2 gap-3 overflow-y-auto pr-1">
+        {[["name", "Name *", 2], ["contactPerson", "Contact person"], ["mobile", "Mobile"], ["email", "Email"], ["city", "City"], ["address", "Address", 2], ["gstNo", "GSTIN"], ["panNo", "PAN"], ["dlNo1", "DL no. 1"], ["dlNo2", "DL no. 2"], ["dueDays", "Credit days"]].map(([k, l, span]) => (
+          <label key={k as string} className={span === 2 ? "col-span-2" : ""}><span className="label">{l}</span><input name={k as string} defaultValue={s[k as string] ?? ""} className="input"
+            onInput={k === "gstNo" ? (e) => { const el = e.currentTarget; el.value = normGstin(el.value); const pn = panFromGst(el.value); if (pn && el.form) (el.form.elements.namedItem("panNo") as HTMLInputElement).value = pn; } : undefined} /></label>
+        ))}
+        {err && <div className="col-span-2 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{err}</div>}
+        <button className="btn-primary col-span-2">Save</button>
+      </form>
+    </Modal>
+  );
+}
+
+export function Suppliers() {
+  const { data, error } = useCollection("suppliers");
+  const [edit, setEdit] = useState<Doc | null | undefined>(undefined);
+  const rows = (data ?? []).filter((s) => s.active !== false);
+  const cols: Column<Doc>[] = [
+    { key: "name", label: "Purchase party", render: (s) => <div><div className="font-semibold">{s.name}</div><div className="text-xs text-muted">{s.city}</div></div> },
+    { key: "gstNo", label: "GSTIN" }, { key: "mobile", label: "Mobile" }, { key: "dlNo1", label: "DL no." },
+    { key: "lastPurchaseAt", label: "Last purchase", value: (s) => toDate(s.lastPurchaseAt)?.getTime() ?? 0, render: (s) => fmtDate(s.lastPurchaseAt) },
+    { key: "outstanding", label: "Payable", align: "right", value: (s) => Number(s.outstanding) || 0, render: (s) => <b className={s.outstanding > 0 ? "text-rose-600" : "text-emerald-600"}>{inr(s.outstanding)}</b> },
+    { key: "edit", label: "", render: (s) => <button className="rounded-lg p-1.5 text-muted hover:bg-brand-50" onClick={(e) => { e.stopPropagation(); setEdit(s); }}><Pencil className="size-4" /></button> },
+  ];
+  return (
+    <>
+      <PageHeader title="Purchase Parties" icon={Truck} tone="amber" subtitle="Suppliers / sundry creditors — sale parties stay under Parties"
+        actions={<button className="btn-primary" onClick={() => setEdit(null)}><Plus className="size-4" /> New purchase party</button>} />
+      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-3">
+        <StatCard label="Purchase parties" value={rows.length} icon={Truck} tone="amber" />
+        <StatCard label="Total payable" value={rows.reduce((s, x) => s + Math.max(0, Number(x.outstanding) || 0), 0)} money icon={ShoppingBag} tone="rose" delay={0.05} />
+        <StatCard label="With GSTIN" value={rows.filter((x) => x.gstNo).length} icon={Check} tone="sky" delay={0.1} />
+      </div>
+      {error && <ErrorBox error={error} />}
+      <DataTable rows={data ? rows : null} columns={cols} onRowClick={setEdit} exportName="purchase_parties" initialSort={{ key: "outstanding", dir: "desc" }} searchPlaceholder="Search supplier, GSTIN, city…" />
+      <SupplierModal open={edit !== undefined} supplier={edit ?? null} onClose={() => setEdit(undefined)} onSaved={() => setEdit(undefined)} />
+    </>
+  );
+}
+
+// =========================================================== Price change alerts
+export function PriceAlerts() {
+  const { data, error } = useCollection("priceAlerts");
+  const [tab, setTab] = useState<"pending" | "done">("pending");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const rows = (data ?? []).filter((a) => (tab === "pending" ? a.status === "pending" : a.status !== "pending")).sort((a, b) => (toDate(b.createdAt)?.getTime() ?? 0) - (toDate(a.createdAt)?.getTime() ?? 0));
+  const decide = async (a: Doc, accept: boolean) => {
+    setBusy(a.id);
+    try {
+      await api("decidePriceAlert", { alertId: a.id, accept });
+      notifyChanged("priceAlerts", "products");
+      setToast(accept ? `${a.productName}: master rates updated` : "Alert ignored");
+    } catch (e: any) { setToast(e.message); } finally { setBusy(null); }
+  };
+  const Diff = ({ label, o, n }: { label: string; o: number; n: number }) => {
+    const pct = o ? ((n - o) / o) * 100 : 0;
+    return (
+      <div className="rounded-xl bg-slate-50 px-3 py-2">
+        <div className="text-[11px] text-muted">{label}</div>
+        <div className="flex items-center gap-1.5 text-sm font-bold tabular-nums">{inr(o)} <ArrowRight className="size-3 text-muted" /> <span className={n > o ? "text-rose-600" : n < o ? "text-emerald-600" : ""}>{inr(n)}</span>
+          {!!o && Math.abs(pct) > 0.01 && <span className={clsx("text-[11px]", n > o ? "text-rose-500" : "text-emerald-500")}>{pct > 0 ? "+" : ""}{pct.toFixed(1)}%</span>}</div>
+      </div>
+    );
+  };
+  return (
+    <>
+      <PageHeader title="Price Change Alerts" icon={BellRing} tone="rose" subtitle="Batch-wise rate changes found on purchase bills — accept to update the product master" />
+      <div className="mb-5 flex gap-1 rounded-xl bg-white/70 p-1 shadow-sm ring-1 ring-line sm:w-80">
+        {(["pending", "done"] as const).map((t) => <button key={t} onClick={() => setTab(t)} className={clsx("flex-1 rounded-lg py-2 text-sm font-bold", tab === t ? "bg-brand-500 text-white" : "text-muted")}>{t === "pending" ? `Pending (${(data ?? []).filter((a) => a.status === "pending").length})` : "History"}</button>)}
+      </div>
+      {error && <ErrorBox error={error} />}
+      {!data && <div className="shimmer h-40 rounded-2xl" />}
+      {data && !rows.length && <Card className="p-6"><Empty title={tab === "pending" ? "No pending price changes" : "No history yet"} message="Alerts appear when a purchase bill has a different MRP or purchase rate than the product master." icon={BellRing} /></Card>}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <AnimatePresence>
+          {rows.map((a, i) => (
+            <motion.div key={a.id} layout initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0, transition: { delay: i * 0.03 } }} exit={{ opacity: 0, scale: 0.95 }} className="card p-5">
+              <div className="mb-3 flex items-start gap-3">
+                <div className="grid size-10 place-items-center rounded-xl bg-gradient-to-br from-rose-500 to-orange-500 text-white"><BellRing className="size-5" /></div>
+                <div className="min-w-0 flex-1"><div className="font-extrabold">{a.productName}</div><div className="text-xs text-muted">Batch {a.batchNo} · Exp {a.expiry} · {a.supplierName} · bill {a.billNo} · {fmtDate(a.createdAt)}</div></div>
+                {a.status !== "pending" && <Badge color={a.status === "accepted" ? "green" : "gray"}>{a.status}</Badge>}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <Diff label="MRP" o={a.old?.mrp} n={a.new?.mrp} /><Diff label="Purchase rate" o={a.old?.purchaseRate} n={a.new?.purchaseRate} />
+                <Diff label="PTR" o={a.old?.ptr} n={a.new?.ptr} /><Diff label="PTS" o={a.old?.pts} n={a.new?.pts} />
+              </div>
+              {a.status === "pending" ? (
+                <div className="mt-4 flex gap-2">
+                  <button className="btn-primary flex-1" disabled={busy === a.id} onClick={() => decide(a, true)}><Check className="size-4" /> Accept new rates</button>
+                  <button className="btn-ghost" disabled={busy === a.id} onClick={() => decide(a, false)}><X className="size-4" /> Ignore</button>
+                </div>
+              ) : <div className="mt-3 text-xs text-muted">{a.status} by {a.decidedBy} · {fmtDate(a.decidedAt)}</div>}
+            </motion.div>
+          ))}
+        </AnimatePresence>
+      </div>
+      <Toast message={toast} onDone={() => setToast(null)} />
+    </>
+  );
+}
+
+// =========================================================== Near expiry / expired
+export function Expiry() {
+  const { data, error } = useCollection("batches");
+  const [tab, setTab] = useState<"near" | "expired" | "all">("near");
+  const stocked = useMemo(() => (data ?? []).filter((b) => Number(b.stock) > 0).sort((a, b) => expMs(a) - expMs(b)), [data]);
+  const near = stocked.filter((b) => expiryState(b) === "near"), expired = stocked.filter((b) => expiryState(b) === "expired");
+  const rows = tab === "near" ? near : tab === "expired" ? expired : stocked;
+  const val = (r: Doc[]) => r.reduce((s, b) => s + (Number(b.stock) || 0) * (Number(b.ptr) || 0), 0);
+  const days = (b: Doc) => Math.round((expMs(b) - Date.now()) / 864e5);
+  const cols: Column<Doc>[] = [
+    { key: "productName", label: "Product", render: (b) => <span className="font-semibold">{b.productName}</span> },
+    { key: "batchNo", label: "Batch" },
+    { key: "expiry", label: "Expiry", value: (b) => expMs(b), render: (b) => <ExpiryBadge b={b} /> },
+    { key: "days", label: "Days left", align: "right", value: (b) => days(b), render: (b) => <b className={days(b) < 0 ? "text-rose-600" : days(b) < 90 ? "text-amber-600" : ""}>{days(b)}</b> },
+    { key: "stock", label: "Stock", align: "right", value: (b) => Number(b.stock) || 0 },
+    { key: "mrp", label: "MRP", align: "right", value: (b) => Number(b.mrp) || 0, render: (b) => inr(b.mrp) },
+    { key: "value", label: "Value (PTR)", align: "right", value: (b) => (Number(b.stock) || 0) * (Number(b.ptr) || 0), render: (b) => <b>{inr((Number(b.stock) || 0) * (Number(b.ptr) || 0))}</b> },
+    { key: "supplierName", label: "Supplier", value: (b) => b.supplierName || "Opening stock" },
+  ];
+  return (
+    <>
+      <PageHeader title="Near Expiry & Expired" icon={CalendarClock} tone="rose" subtitle="Batches with stock expiring within 6 months — for all products" />
+      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <StatCard label="Near expiry batches" value={near.length} icon={CalendarClock} tone="amber" onClick={() => setTab("near")} />
+        <StatCard label="Near expiry value" value={val(near)} money icon={CalendarClock} tone="amber" delay={0.05} />
+        <StatCard label="Expired batches" value={expired.length} icon={AlertTriangle} tone="rose" delay={0.1} onClick={() => setTab("expired")} />
+        <StatCard label="Expired value" value={val(expired)} money icon={AlertTriangle} tone="rose" delay={0.15} />
+      </div>
+      {error && <ErrorBox error={error} />}
+      <DataTable rows={data ? rows : null} columns={cols} exportName={`expiry_${tab}`} initialSort={{ key: "expiry", dir: "asc" }} searchPlaceholder="Search product, batch…"
+        toolbar={
+          <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
+            {([["near", `Near expiry (${near.length})`], ["expired", `Expired (${expired.length})`], ["all", `All in stock (${stocked.length})`]] as const).map(([k, l]) => (
+              <button key={k} onClick={() => setTab(k)} className={clsx("rounded-lg px-3 py-1.5 text-sm font-bold", tab === k ? "bg-white shadow" : "text-muted")}>{l}</button>
+            ))}
+          </div>
+        }
+        footer={(r) => <span className="font-semibold text-ink">Value {inr(val(r))}</span>} />
+    </>
+  );
+}

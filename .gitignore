@@ -1,0 +1,8 @@
+functions/node_modules/
+functions/lib/
+tools/seed/node_modules/
+tools/seed/serviceAccount*.json
+*.local
+.firebase/
+firebase-debug.log
+secret/

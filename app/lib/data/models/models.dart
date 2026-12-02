@@ -1,0 +1,1084 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+DateTime? _ts(dynamic v) => v is Timestamp ? v.toDate() : (v is DateTime ? v : null);
+double _d(dynamic v) => v is num ? v.toDouble() : double.tryParse('${v ?? ''}') ?? 0;
+int _i(dynamic v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}') ?? 0;
+String _s(dynamic v) => v?.toString() ?? '';
+Timestamp? _toTs(DateTime? d) => d == null ? null : Timestamp.fromDate(d);
+
+enum UserRole { superAdmin, admin, manager, mr }
+
+UserRole roleFrom(String? s) => switch ((s ?? '').toLowerCase()) {
+      'superadmin' => UserRole.superAdmin,
+      'admin' => UserRole.admin,
+      'manager' => UserRole.manager,
+      _ => UserRole.mr,
+    };
+
+String roleLabel(UserRole r) => switch (r) {
+      UserRole.superAdmin => 'Super Admin',
+      UserRole.admin => 'Admin',
+      UserRole.manager => 'Manager',
+      UserRole.mr => 'Medical Rep',
+    };
+
+class AppUser {
+  final String id;
+  final String name;
+  final String username;
+  final String email;
+  final String mobile;
+  final UserRole role;
+  final List<String> areaIds;
+  final List<String> companyList;
+  final bool active;
+
+  const AppUser({
+    required this.id,
+    required this.name,
+    required this.username,
+    required this.email,
+    required this.mobile,
+    required this.role,
+    required this.areaIds,
+    required this.companyList,
+    required this.active,
+  });
+
+  bool get isAdmin => role == UserRole.admin || role == UserRole.superAdmin;
+  bool get canSeeAll => isAdmin || role == UserRole.manager;
+
+  factory AppUser.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return AppUser(
+      id: d.id,
+      name: _s(m['name']),
+      username: _s(m['username']),
+      email: _s(m['email']),
+      mobile: _s(m['mobile']),
+      role: roleFrom(m['role']),
+      areaIds: List<String>.from(m['areaIds'] ?? const []),
+      companyList: List<String>.from(m['companyList'] ?? const []),
+      active: m['active'] != false,
+    );
+  }
+}
+
+class Area {
+  final String id;
+  final String name;
+  final int targetDoctors;
+  final bool active;
+  const Area({required this.id, required this.name, this.targetDoctors = 0, this.active = true});
+
+  factory Area.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return Area(id: d.id, name: _s(m['name']), targetDoctors: _i(m['targetDoctors']), active: m['active'] != false);
+  }
+
+  Map<String, dynamic> toMap() => {
+        'name': name,
+        'nameLower': name.toLowerCase(),
+        'targetDoctors': targetDoctors,
+        'active': active,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+}
+
+class GeoPoint2 {
+  final double lat;
+  final double lng;
+  const GeoPoint2(this.lat, this.lng);
+}
+
+class Doctor {
+  final String id;
+  final String name;
+  final String mobile;
+  final String degree;
+  final String speciality;
+  final String address;
+  final String areaId;
+  final String areaName;
+  final int opdCount;
+  final DateTime? birthDate;
+  final DateTime? anniversaryDate;
+  final String location;
+  final String email;
+  final String relatedPartyId;
+  final String relatedPartyName;
+  final double commissionPct;
+  final String createdBy;
+  final bool active;
+  final DateTime? lastVisitAt;
+  final int visitCount;
+
+  const Doctor({
+    this.id = '',
+    required this.name,
+    this.mobile = '',
+    this.degree = '',
+    this.speciality = '',
+    this.address = '',
+    required this.areaId,
+    required this.areaName,
+    this.opdCount = 0,
+    this.birthDate,
+    this.anniversaryDate,
+    this.location = '',
+    this.email = '',
+    this.relatedPartyId = '',
+    this.relatedPartyName = '',
+    this.commissionPct = 0,
+    this.createdBy = '',
+    this.active = true,
+    this.lastVisitAt,
+    this.visitCount = 0,
+  });
+
+  factory Doctor.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return Doctor(
+      id: d.id,
+      name: _s(m['name']),
+      mobile: _s(m['mobile']),
+      degree: _s(m['degree']),
+      speciality: _s(m['speciality']),
+      address: _s(m['address']),
+      areaId: _s(m['areaId']),
+      areaName: _s(m['areaName']),
+      opdCount: _i(m['opdCount']),
+      birthDate: _ts(m['birthDate']),
+      anniversaryDate: _ts(m['anniversaryDate']),
+      location: _s(m['location']),
+      email: _s(m['email']),
+      relatedPartyId: _s(m['relatedPartyId']),
+      relatedPartyName: _s(m['relatedPartyName']),
+      commissionPct: _d(m['commissionPct']),
+      createdBy: _s(m['createdBy']),
+      active: m['active'] != false,
+      lastVisitAt: _ts(m['lastVisitAt']),
+      visitCount: _i(m['visitCount']),
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'name': name,
+        'nameLower': name.toLowerCase(),
+        'mobile': mobile,
+        'degree': degree,
+        'speciality': speciality,
+        'address': address,
+        'areaId': areaId,
+        'areaName': areaName,
+        'opdCount': opdCount,
+        'birthDate': _toTs(birthDate),
+        'anniversaryDate': _toTs(anniversaryDate),
+        'location': location,
+        'email': email,
+        'relatedPartyId': relatedPartyId,
+        'relatedPartyName': relatedPartyName,
+        'commissionPct': commissionPct,
+        'active': active,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+}
+
+class Visit {
+  final String id;
+  final String doctorId;
+  final String doctorName;
+  final String areaName;
+  final String mrId;
+  final String mrName;
+  final DateTime visitAt;
+  final String note;
+  final bool isOtherDoctor;
+  final List<String> productsDetailed;
+
+  const Visit({
+    this.id = '',
+    required this.doctorId,
+    required this.doctorName,
+    required this.areaName,
+    required this.mrId,
+    required this.mrName,
+    required this.visitAt,
+    this.note = '',
+    this.isOtherDoctor = false,
+    this.productsDetailed = const [],
+  });
+
+  factory Visit.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return Visit(
+      id: d.id,
+      doctorId: _s(m['doctorId']),
+      doctorName: _s(m['doctorName']),
+      areaName: _s(m['areaName']),
+      mrId: _s(m['mrId']),
+      mrName: _s(m['mrName']),
+      visitAt: _ts(m['visitAt']) ?? DateTime.now(),
+      note: _s(m['note']),
+      isOtherDoctor: m['isOtherDoctor'] == true,
+      productsDetailed: List<String>.from(m['productsDetailed'] ?? const []),
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'doctorId': doctorId,
+        'doctorName': doctorName,
+        'areaName': areaName,
+        'mrId': mrId,
+        'mrName': mrName,
+        'visitAt': Timestamp.fromDate(visitAt),
+        'note': note,
+        'isOtherDoctor': isOtherDoctor,
+        'productsDetailed': productsDetailed,
+        'createdAt': FieldValue.serverTimestamp(),
+      };
+}
+
+class TpDoctor {
+  final String doctorId;
+  final String doctorName;
+  final String areaId;
+  final String areaName;
+  final bool visited;
+  const TpDoctor({required this.doctorId, required this.doctorName, required this.areaId, required this.areaName, this.visited = false});
+
+  factory TpDoctor.fromMap(Map<String, dynamic> m) => TpDoctor(
+        doctorId: _s(m['doctorId']),
+        doctorName: _s(m['doctorName']),
+        areaId: _s(m['areaId']),
+        areaName: _s(m['areaName']),
+        visited: m['visited'] == true,
+      );
+
+  Map<String, dynamic> toMap() => {'doctorId': doctorId, 'doctorName': doctorName, 'areaId': areaId, 'areaName': areaName, 'visited': visited};
+}
+
+/// One document per MR per day: `tourPlans/{mrId}_{yyyy-MM-dd}`.
+class TourPlanDay {
+  final String id;
+  final String mrId;
+  final String mrName;
+  final String dateKey;
+  final String monthKey;
+  final DateTime date;
+  final List<String> areaIds;
+  final List<String> areaNames;
+  final List<TpDoctor> doctors;
+  final String note;
+
+  const TourPlanDay({
+    this.id = '',
+    required this.mrId,
+    required this.mrName,
+    required this.dateKey,
+    required this.monthKey,
+    required this.date,
+    required this.areaIds,
+    required this.areaNames,
+    required this.doctors,
+    this.note = '',
+  });
+
+  factory TourPlanDay.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return TourPlanDay(
+      id: d.id,
+      mrId: _s(m['mrId']),
+      mrName: _s(m['mrName']),
+      dateKey: _s(m['dateKey']),
+      monthKey: _s(m['monthKey']),
+      date: _ts(m['date']) ?? DateTime.now(),
+      areaIds: List<String>.from(m['areaIds'] ?? const []),
+      areaNames: List<String>.from(m['areaNames'] ?? const []),
+      doctors: ((m['doctors'] as List?) ?? const []).map((e) => TpDoctor.fromMap(Map<String, dynamic>.from(e))).toList(),
+      note: _s(m['note']),
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'mrId': mrId,
+        'mrName': mrName,
+        'dateKey': dateKey,
+        'monthKey': monthKey,
+        'date': Timestamp.fromDate(date),
+        'areaIds': areaIds,
+        'areaNames': areaNames,
+        'doctorIds': doctors.map((e) => e.doctorId).toList(),
+        'doctors': doctors.map((e) => e.toMap()).toList(),
+        'note': note,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+}
+
+/// Party / order rate type. Firestore values: "net", "retail" (shown as PTR), "pts".
+enum RateType { net, retail, pts }
+
+RateType rateTypeFrom(dynamic v) => switch ('${v ?? ''}'.toLowerCase()) {
+      'retail' || 'ptr' => RateType.retail,
+      'pts' => RateType.pts,
+      _ => RateType.net,
+    };
+
+extension RateTypeX on RateType {
+  /// Short label: Net / PTR / PTS.
+  String get short => switch (this) { RateType.net => 'Net', RateType.retail => 'PTR', RateType.pts => 'PTS' };
+  String get label => switch (this) { RateType.net => 'Net rate', RateType.retail => 'PTR', RateType.pts => 'PTS' };
+}
+
+/// Parses a scheme like "10+1" → (buy: 10, free: 1). Returns null when empty/invalid.
+({int buy, int free})? parseScheme(String s) {
+  final m = RegExp(r'^\s*(\d+)\s*\+\s*(\d+)\s*$').firstMatch(s);
+  if (m == null) return null;
+  final buy = int.parse(m.group(1)!), free = int.parse(m.group(2)!);
+  return buy > 0 ? (buy: buy, free: free) : null;
+}
+
+/// Free qty the scheme gives for [qty] (same formula as the server).
+int schemeFreeFor(String scheme, int qty) {
+  final s = parseScheme(scheme);
+  return s == null ? 0 : (qty ~/ s.buy) * s.free;
+}
+
+class Party {
+  final String id;
+  final String name;
+  final String contactPerson;
+  final String mobile;
+  final String address;
+  final String areaId;
+  final String areaName;
+  final double discountPct;
+  final String gstNo;
+  final String panNo;
+  final String dlNo1;
+  final String dlNo2;
+  final RateType rateType;
+  final String scheme; // e.g. "10+1", empty = none
+  final String approval; // pending / approved / rejected (missing = approved)
+  final String partyType; // medical / doctor / hospital
+  final String relatedDoctorId;
+  final String relatedDoctorName;
+  final String mrId;
+  final String mrName;
+  final double outstanding;
+  final DateTime? lastOrderAt;
+  final bool active;
+
+  const Party({
+    this.id = '',
+    required this.name,
+    this.contactPerson = '',
+    this.mobile = '',
+    this.address = '',
+    this.areaId = '',
+    this.areaName = '',
+    this.discountPct = 0,
+    this.gstNo = '',
+    this.panNo = '',
+    this.dlNo1 = '',
+    this.dlNo2 = '',
+    this.rateType = RateType.net,
+    this.scheme = '',
+    this.approval = 'approved',
+    this.partyType = 'Medical',
+    this.relatedDoctorId = '',
+    this.relatedDoctorName = '',
+    this.mrId = '',
+    this.mrName = '',
+    this.outstanding = 0,
+    this.lastOrderAt,
+    this.active = true,
+  });
+
+  bool get isPending => approval == 'pending';
+  bool get isRejected => approval == 'rejected';
+  bool get canOrder => !isPending && !isRejected;
+
+  factory Party.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    final appr = _s(m['approval']);
+    return Party(
+      id: d.id,
+      name: _s(m['name']),
+      contactPerson: _s(m['contactPerson']),
+      mobile: _s(m['mobile']),
+      address: _s(m['address']),
+      areaId: _s(m['areaId']),
+      areaName: _s(m['areaName']),
+      discountPct: _d(m['discountPct']),
+      gstNo: _s(m['gstNo']),
+      panNo: _s(m['panNo']),
+      dlNo1: _s(m['dlNo1']),
+      dlNo2: _s(m['dlNo2']),
+      rateType: rateTypeFrom(m['rateType']),
+      scheme: _s(m['scheme']).trim(),
+      approval: appr == 'pending' || appr == 'rejected' ? appr : 'approved',
+      partyType: _s(m['partyType']).isEmpty ? 'Medical' : _s(m['partyType']),
+      relatedDoctorId: _s(m['relatedDoctorId']),
+      relatedDoctorName: _s(m['relatedDoctorName']),
+      mrId: _s(m['mrId']),
+      mrName: _s(m['mrName']),
+      outstanding: _d(m['outstanding']),
+      lastOrderAt: _ts(m['lastOrderAt']),
+      active: m['active'] != false,
+    );
+  }
+
+  /// Fields an MR may change. `name` is intentionally excluded on edit (per spec: "Edit party – not party name").
+  /// `approval` is decided by the repository (see [Repo.saveParty]).
+  Map<String, dynamic> toMap({bool includeName = true}) => {
+        if (includeName) 'name': name,
+        if (includeName) 'nameLower': name.toLowerCase(),
+        'contactPerson': contactPerson,
+        'mobile': mobile,
+        'address': address,
+        'areaId': areaId,
+        'areaName': areaName,
+        'discountPct': discountPct,
+        'gstNo': gstNo.toUpperCase(),
+        'panNo': panNo.toUpperCase(),
+        'dlNo1': dlNo1,
+        'dlNo2': dlNo2,
+        'rateType': rateType.name,
+        'scheme': scheme,
+        'partyType': partyType,
+        'relatedDoctorId': relatedDoctorId,
+        'relatedDoctorName': relatedDoctorName,
+        'mrId': mrId,
+        'mrName': mrName,
+        'active': active,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+}
+
+class Product {
+  final String id;
+  final String name;
+  final String category;
+  final String company;
+  final String packing;
+  final String hsn;
+  final double mrp;
+  final double ptr; // price to retailer
+  final double pts; // price to stockist
+  final double netRate;
+  final double gstPct; // sale GST
+  final double purchaseRate;
+  final double purchaseGstPct;
+  final double retailMarginPct;
+  final double wholesaleMarginPct;
+  final double landingCost;
+  final double discountPct;
+  final int batchCount;
+  final DateTime? lastPurchaseAt;
+  final int stock;
+  final bool active;
+
+  const Product({
+    this.id = '',
+    required this.name,
+    this.category = 'Allopathic',
+    this.company = '',
+    this.packing = '',
+    this.hsn = '',
+    this.mrp = 0,
+    this.ptr = 0,
+    this.pts = 0,
+    this.netRate = 0,
+    this.gstPct = 12,
+    this.purchaseRate = 0,
+    this.purchaseGstPct = 12,
+    this.retailMarginPct = 23.81,
+    this.wholesaleMarginPct = 10,
+    this.landingCost = 0,
+    this.discountPct = 0,
+    this.batchCount = 0,
+    this.lastPurchaseAt,
+    this.stock = 0,
+    this.active = true,
+  });
+
+  double rateFor(RateType t) => switch (t) { RateType.net => netRate, RateType.retail => ptr, RateType.pts => pts };
+
+  factory Product.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return Product(
+      id: d.id,
+      name: _s(m['name']),
+      category: _s(m['category']),
+      company: _s(m['company']),
+      packing: _s(m['packing']),
+      hsn: _s(m['hsn']),
+      mrp: _d(m['mrp']),
+      ptr: _d(m['ptr']),
+      pts: _d(m['pts']),
+      netRate: _d(m['netRate']),
+      gstPct: _d(m['gstPct']),
+      purchaseRate: _d(m['purchaseRate']),
+      purchaseGstPct: m['purchaseGstPct'] == null ? _d(m['gstPct']) : _d(m['purchaseGstPct']),
+      retailMarginPct: m['retailMarginPct'] == null ? 23.81 : _d(m['retailMarginPct']),
+      wholesaleMarginPct: m['wholesaleMarginPct'] == null ? 10 : _d(m['wholesaleMarginPct']),
+      landingCost: _d(m['landingCost']),
+      discountPct: _d(m['discountPct']),
+      batchCount: _i(m['batchCount']),
+      lastPurchaseAt: _ts(m['lastPurchaseAt']),
+      stock: _i(m['stock']),
+      active: m['active'] != false,
+    );
+  }
+
+  /// Stock is only written for new products (always 0) — afterwards purchase bills own it.
+  Map<String, dynamic> toMap({bool includeStock = false}) => {
+        'name': name,
+        'nameLower': name.toLowerCase(),
+        'category': category,
+        'company': company,
+        'packing': packing,
+        'mrp': mrp,
+        'ptr': ptr,
+        'pts': pts,
+        'netRate': netRate,
+        'gstPct': gstPct,
+        'purchaseRate': purchaseRate,
+        'purchaseGstPct': purchaseGstPct,
+        'retailMarginPct': retailMarginPct,
+        'wholesaleMarginPct': wholesaleMarginPct,
+        'landingCost': landingCost,
+        'discountPct': discountPct,
+        if (includeStock) 'stock': stock,
+        'active': active,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+}
+
+/// Stock batch written by purchase bills (admin panel): `batches/{productId}__{batchNo}`. Read-only in the app.
+class Batch {
+  final String id;
+  final String productId;
+  final String productName;
+  final String batchNo;
+  final DateTime? expiry;
+  final String expiryLabel;
+  final double mrp;
+  final double ptr;
+  final double pts;
+  final double purchaseRate;
+  final int stock;
+  final String supplierName;
+
+  const Batch({
+    required this.id,
+    required this.productId,
+    required this.productName,
+    required this.batchNo,
+    this.expiry,
+    this.expiryLabel = '',
+    this.mrp = 0,
+    this.ptr = 0,
+    this.pts = 0,
+    this.purchaseRate = 0,
+    this.stock = 0,
+    this.supplierName = '',
+  });
+
+  /// 2 = expired, 1 = near expiry (≤ 6 months), 0 = OK.
+  int get expiryLevel {
+    final e = expiry;
+    if (e == null) return 0;
+    final now = DateTime.now();
+    if (e.isBefore(now)) return 2;
+    if (e.isBefore(DateTime(now.year, now.month + 6, now.day))) return 1;
+    return 0;
+  }
+
+  String get expiryText => expiryLabel.isNotEmpty ? expiryLabel : (expiry == null ? '-' : '${expiry!.month.toString().padLeft(2, '0')}/${expiry!.year}');
+  double get value => stock * ptr;
+
+  factory Batch.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return Batch(
+      id: d.id,
+      productId: _s(m['productId']),
+      productName: _s(m['productName']),
+      batchNo: _s(m['batchNo']),
+      expiry: _ts(m['expiry']),
+      expiryLabel: _s(m['expiryLabel']),
+      mrp: _d(m['mrp']),
+      ptr: _d(m['ptr']),
+      pts: _d(m['pts']),
+      purchaseRate: _d(m['purchaseRate']),
+      stock: _i(m['stock']),
+      supplierName: _s(m['supplierName']),
+    );
+  }
+}
+
+int compareExpiry(Batch a, Batch b) => (a.expiry ?? DateTime(9999)).compareTo(b.expiry ?? DateTime(9999));
+
+class OrderItem {
+  final String productId;
+  final String productName;
+  final String packing;
+  final int qty;
+  final int free;
+  final double rate;
+  final double discPct;
+  final double gstPct;
+  // Filled server-side when the order is billed.
+  final String batchNo;
+  final String expiry; // "MM/YYYY"
+  final double mrp;
+  final String hsn;
+  final String mfg;
+  final int shortQty;
+
+  const OrderItem({
+    required this.productId,
+    required this.productName,
+    this.packing = '',
+    required this.qty,
+    this.free = 0,
+    required this.rate,
+    this.discPct = 0,
+    this.gstPct = 0,
+    this.batchNo = '',
+    this.expiry = '',
+    this.mrp = 0,
+    this.hsn = '',
+    this.mfg = '',
+    this.shortQty = 0,
+  });
+
+  double get gross => qty * rate;
+  double get discount => gross * discPct / 100;
+  double get taxable => gross - discount;
+  double get gst => taxable * gstPct / 100;
+  double get amount => taxable + gst;
+
+  OrderItem copyWith({int? qty, int? free, double? rate, double? discPct}) => OrderItem(
+        productId: productId,
+        productName: productName,
+        packing: packing,
+        qty: qty ?? this.qty,
+        free: free ?? this.free,
+        rate: rate ?? this.rate,
+        discPct: discPct ?? this.discPct,
+        gstPct: gstPct,
+        batchNo: batchNo,
+        expiry: expiry,
+        mrp: mrp,
+        hsn: hsn,
+        mfg: mfg,
+        shortQty: shortQty,
+      );
+
+  factory OrderItem.fromMap(Map<String, dynamic> m) => OrderItem(
+        productId: _s(m['productId']),
+        productName: _s(m['productName']),
+        packing: _s(m['packing']),
+        qty: _i(m['qty']),
+        free: _i(m['free']),
+        rate: _d(m['rate']),
+        discPct: _d(m['discPct']),
+        gstPct: _d(m['gstPct']),
+        batchNo: _s(m['batchNo']),
+        expiry: _s(m['expiry']),
+        mrp: _d(m['mrp']),
+        hsn: _s(m['hsn']),
+        mfg: _s(m['mfg']),
+        shortQty: _i(m['shortQty']),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'productId': productId,
+        'productName': productName,
+        'packing': packing,
+        'qty': qty,
+        'free': free,
+        'rate': rate,
+        'discPct': discPct,
+        'gstPct': gstPct,
+        'amount': amount,
+      };
+}
+
+/// Order flow: pending → billed → ready → dispatched → delivered, plus cancelled.
+enum OrderStatus { pending, billed, ready, dispatched, delivered, cancelled }
+
+const kOrderFlow = [OrderStatus.pending, OrderStatus.billed, OrderStatus.ready, OrderStatus.dispatched, OrderStatus.delivered];
+
+extension OrderStatusX on OrderStatus {
+  String get label => switch (this) {
+        OrderStatus.pending => 'Pending',
+        OrderStatus.billed => 'Billed',
+        OrderStatus.ready => 'Product ready',
+        OrderStatus.dispatched => 'Dispatched',
+        OrderStatus.delivered => 'Delivered',
+        OrderStatus.cancelled => 'Cancelled',
+      };
+
+  /// Billed or later (counts as a sale / has an invoice).
+  bool get isSold => this == OrderStatus.billed || this == OrderStatus.ready || this == OrderStatus.dispatched || this == OrderStatus.delivered;
+
+  OrderStatus? get next {
+    final i = kOrderFlow.indexOf(this);
+    return i < 0 || i >= kOrderFlow.length - 1 ? null : kOrderFlow[i + 1];
+  }
+}
+
+class OrderEvent {
+  final OrderStatus status;
+  final DateTime? at;
+  final String by;
+  final String note;
+  const OrderEvent({required this.status, this.at, this.by = '', this.note = ''});
+
+  factory OrderEvent.fromMap(Map<String, dynamic> m) => OrderEvent(
+        status: OrderStatus.values.firstWhere((s) => s.name == m['status'], orElse: () => OrderStatus.pending),
+        at: _ts(m['at']),
+        by: _s(m['by']),
+        note: _s(m['note']),
+      );
+}
+
+class SalesOrder {
+  final String id;
+  final int orderNo;
+  final String billNo;
+  final String partyId;
+  final String partyName;
+  final String areaName;
+  final String mrId;
+  final String mrName;
+  final RateType rateType;
+  final List<OrderItem> items;
+  final double subTotal;
+  final double discount;
+  final double gst;
+  final double total;
+  final OrderStatus status;
+  final String remarks;
+  final String scheme;
+  final List<OrderEvent> timeline;
+  final String transport;
+  final String lrNo;
+  final DateTime? billedAt;
+  final DateTime? dispatchedAt;
+  final DateTime? deliveredAt;
+  final DateTime createdAt;
+
+  const SalesOrder({
+    required this.id,
+    required this.orderNo,
+    this.billNo = '',
+    required this.partyId,
+    required this.partyName,
+    required this.areaName,
+    required this.mrId,
+    required this.mrName,
+    required this.rateType,
+    required this.items,
+    required this.subTotal,
+    required this.discount,
+    required this.gst,
+    required this.total,
+    required this.status,
+    required this.remarks,
+    this.scheme = '',
+    this.timeline = const [],
+    this.transport = '',
+    this.lrNo = '',
+    this.billedAt,
+    this.dispatchedAt,
+    this.deliveredAt,
+    required this.createdAt,
+  });
+
+  /// Last time the order reached [s] according to the timeline (with sensible fallbacks).
+  DateTime? reachedAt(OrderStatus s) {
+    for (final e in timeline.reversed) {
+      if (e.status == s) return e.at;
+    }
+    return switch (s) {
+      OrderStatus.pending => createdAt,
+      OrderStatus.billed => billedAt,
+      OrderStatus.dispatched => dispatchedAt,
+      OrderStatus.delivered => deliveredAt,
+      _ => null,
+    };
+  }
+
+  String get invoiceNo => billNo.isNotEmpty ? billNo : '#$orderNo';
+
+  factory SalesOrder.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return SalesOrder(
+      id: d.id,
+      orderNo: _i(m['orderNo']),
+      billNo: _s(m['billNo']),
+      partyId: _s(m['partyId']),
+      partyName: _s(m['partyName']),
+      areaName: _s(m['areaName']),
+      mrId: _s(m['mrId']),
+      mrName: _s(m['mrName']),
+      rateType: rateTypeFrom(m['rateType']),
+      items: ((m['items'] as List?) ?? const []).map((e) => OrderItem.fromMap(Map<String, dynamic>.from(e))).toList(),
+      subTotal: _d(m['subTotal']),
+      discount: _d(m['discount']),
+      gst: _d(m['gst']),
+      total: _d(m['total']),
+      status: OrderStatus.values.firstWhere((s) => s.name == m['status'], orElse: () => OrderStatus.pending),
+      remarks: _s(m['remarks']),
+      scheme: _s(m['scheme']),
+      timeline: ((m['timeline'] as List?) ?? const []).whereType<Map>().map((e) => OrderEvent.fromMap(Map<String, dynamic>.from(e))).toList(),
+      transport: _s(m['transport']),
+      lrNo: _s(m['lrNo']),
+      billedAt: _ts(m['billedAt']),
+      dispatchedAt: _ts(m['dispatchedAt']),
+      deliveredAt: _ts(m['deliveredAt']),
+      createdAt: _ts(m['createdAt']) ?? DateTime.now(),
+    );
+  }
+}
+
+class ProductHistoryEntry {
+  final String orderId;
+  final int orderNo;
+  final DateTime date;
+  final int qty;
+  final int free;
+  final double rate;
+  const ProductHistoryEntry({required this.orderId, required this.orderNo, required this.date, required this.qty, required this.free, required this.rate});
+
+  factory ProductHistoryEntry.fromMap(Map<String, dynamic> m) => ProductHistoryEntry(
+        orderId: _s(m['orderId']),
+        orderNo: _i(m['orderNo']),
+        date: _ts(m['date']) ?? DateTime.now(),
+        qty: _i(m['qty']),
+        free: _i(m['free']),
+        rate: _d(m['rate']),
+      );
+}
+
+class Payment {
+  final String id;
+  final String partyId;
+  final String partyName;
+  final double amount;
+  final String mode;
+  final String reference;
+  final DateTime date;
+  final String mrId;
+  const Payment({required this.id, required this.partyId, required this.partyName, required this.amount, required this.mode, required this.reference, required this.date, required this.mrId});
+
+  factory Payment.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return Payment(
+      id: d.id,
+      partyId: _s(m['partyId']),
+      partyName: _s(m['partyName']),
+      amount: _d(m['amount']),
+      mode: _s(m['mode']),
+      reference: _s(m['reference']),
+      date: _ts(m['date']) ?? DateTime.now(),
+      mrId: _s(m['mrId']),
+    );
+  }
+}
+
+class Company {
+  final String id;
+  final String name;
+  final String address;
+  final String city;
+  final String state;
+  final String gstin;
+  final String phone;
+  final String email;
+  final String dl1;
+  final String dl2;
+  final DateTime? fromDate;
+  final DateTime? toDate;
+  const Company({required this.id, required this.name, this.address = '', this.city = '', this.state = '', this.gstin = '', this.phone = '', this.email = '', this.dl1 = '', this.dl2 = '', this.fromDate, this.toDate});
+
+  factory Company.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return Company(
+      id: d.id,
+      name: _s(m['name']),
+      address: _s(m['address']),
+      city: _s(m['city']),
+      state: _s(m['state']),
+      gstin: _s(m['gstin']),
+      phone: _s(m['phone']),
+      email: _s(m['email']),
+      dl1: _s(m['dlNo1']),
+      dl2: _s(m['dlNo2']),
+      fromDate: _ts(m['fromDate']),
+      toDate: _ts(m['toDate']),
+    );
+  }
+}
+
+// ============================================================ Office expense
+class ExpenseCategory {
+  final String id;
+  final String name;
+  final int order;
+  final bool active;
+  const ExpenseCategory({required this.id, required this.name, this.order = 99, this.active = true});
+
+  factory ExpenseCategory.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return ExpenseCategory(id: d.id, name: _s(m['name']), order: m['order'] == null ? 99 : _i(m['order']), active: m['active'] != false);
+  }
+}
+
+/// `expenses/{auto}` — type "in" = receipt (+), "out" = payment (−).
+class Expense {
+  final String id;
+  final String type;
+  final double amount;
+  final String categoryId;
+  final String categoryName;
+  final DateTime date;
+  final String monthKey;
+  final String mode;
+  final String note;
+  final String paidTo;
+  final String createdBy;
+  final String createdByName;
+  final DateTime? createdAt;
+
+  const Expense({
+    this.id = '',
+    required this.type,
+    required this.amount,
+    required this.categoryId,
+    required this.categoryName,
+    required this.date,
+    required this.monthKey,
+    this.mode = 'Cash',
+    this.note = '',
+    this.paidTo = '',
+    required this.createdBy,
+    this.createdByName = '',
+    this.createdAt,
+  });
+
+  bool get isIn => type == 'in';
+
+  factory Expense.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return Expense(
+      id: d.id,
+      type: _s(m['type']) == 'in' ? 'in' : 'out',
+      amount: _d(m['amount']),
+      categoryId: _s(m['categoryId']),
+      categoryName: _s(m['categoryName']),
+      date: _ts(m['date']) ?? DateTime.now(),
+      monthKey: _s(m['monthKey']),
+      mode: _s(m['mode']),
+      note: _s(m['note']),
+      paidTo: _s(m['paidTo']),
+      createdBy: _s(m['createdBy']),
+      createdByName: _s(m['createdByName']),
+      createdAt: _ts(m['createdAt']),
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'type': type,
+        'amount': amount,
+        'categoryId': categoryId,
+        'categoryName': categoryName,
+        'date': Timestamp.fromDate(date),
+        'monthKey': monthKey,
+        'mode': mode,
+        'note': note,
+        'paidTo': paidTo,
+        'createdBy': createdBy,
+        'createdByName': createdByName,
+        'createdAt': FieldValue.serverTimestamp(),
+      };
+}
+
+// ============================================================ Invoice settings (settings/invoice)
+class InvoiceSettings {
+  final String companyName;
+  final String tagline;
+  final String address;
+  final String phone;
+  final String email;
+  final String gstNo;
+  final String stateCode;
+  final String dlNo;
+  final String bankName;
+  final String bankAccount;
+  final String ifsc;
+  final String branch;
+  final String jurisdiction;
+  final double interestPct;
+  final List<String> terms;
+
+  const InvoiceSettings({
+    this.companyName = '',
+    this.tagline = '',
+    this.address = '',
+    this.phone = '',
+    this.email = '',
+    this.gstNo = '',
+    this.stateCode = '',
+    this.dlNo = '',
+    this.bankName = '',
+    this.bankAccount = '',
+    this.ifsc = '',
+    this.branch = '',
+    this.jurisdiction = '',
+    this.interestPct = 0,
+    this.terms = const [],
+  });
+
+  factory InvoiceSettings.fromMap(Map<String, dynamic> m) => InvoiceSettings(
+        companyName: _s(m['companyName']),
+        tagline: _s(m['tagline']),
+        address: _s(m['address']),
+        phone: _s(m['phone']),
+        email: _s(m['email']),
+        gstNo: _s(m['gstNo']),
+        stateCode: _s(m['stateCode']),
+        dlNo: _s(m['dlNo']),
+        bankName: _s(m['bankName']),
+        bankAccount: _s(m['bankAccount']),
+        ifsc: _s(m['ifsc']),
+        branch: _s(m['branch']),
+        jurisdiction: _s(m['jurisdiction']),
+        interestPct: _d(m['interestPct']),
+        terms: _s(m['terms']).split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList(),
+      );
+}
+
+// ============================================================ Sales targets
+class TargetRow {
+  final String mrId;
+  final String mrName;
+  final double target;
+  final double achieved;
+  final int bills;
+  final double pct;
+  const TargetRow({required this.mrId, required this.mrName, required this.target, required this.achieved, required this.bills, required this.pct});
+
+  factory TargetRow.fromMap(Map m) => TargetRow(
+        mrId: _s(m['mrId']),
+        mrName: _s(m['mrName']),
+        target: _d(m['target']),
+        achieved: _d(m['achieved']),
+        bills: _i(m['bills']),
+        pct: _d(m['pct']),
+      );
+}

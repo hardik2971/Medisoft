@@ -1,0 +1,102 @@
+import { motion } from "framer-motion";
+import { lazy, Suspense } from "react";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+
+import { AuthProvider, isAdminRole, useAuth } from "./auth";
+import { FormsProvider } from "./components/Forms";
+import Layout, { Brand } from "./components/Layout";
+import { Skeleton } from "./components/ui";
+import Login from "./pages/Login";
+
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Reports = lazy(() => import("./pages/Reports"));
+const Sales = import("./pages/Sales");
+const Masters = import("./pages/Masters");
+const Explorer = import("./pages/Explorer");
+const Invoices = lazy(() => Sales.then((m) => ({ default: m.Invoices })));
+const Receipts = lazy(() => Sales.then((m) => ({ default: m.Receipts })));
+const Outstanding = lazy(() => Sales.then((m) => ({ default: m.Outstanding })));
+const Parties = lazy(() => Masters.then((m) => ({ default: m.Parties })));
+const Products = lazy(() => Masters.then((m) => ({ default: m.Products })));
+const Doctors = lazy(() => Masters.then((m) => ({ default: m.Doctors })));
+const Commission = lazy(() => Masters.then((m) => ({ default: m.Commission })));
+const Team = lazy(() => Masters.then((m) => ({ default: m.Team })));
+const Areas = lazy(() => Masters.then((m) => ({ default: m.Areas })));
+const Companies = lazy(() => Masters.then((m) => ({ default: m.Companies })));
+const Visits = lazy(() => import("./pages/Visits"));
+const PurchaseP = import("./pages/Purchase");
+const AccountsP = import("./pages/Accounts");
+const Purchases = lazy(() => PurchaseP.then((m) => ({ default: m.Purchases })));
+const Suppliers = lazy(() => PurchaseP.then((m) => ({ default: m.Suppliers })));
+const PriceAlerts = lazy(() => PurchaseP.then((m) => ({ default: m.PriceAlerts })));
+const Expiry = lazy(() => PurchaseP.then((m) => ({ default: m.Expiry })));
+const Expenses = lazy(() => AccountsP.then((m) => ({ default: m.Expenses })));
+const Targets = lazy(() => AccountsP.then((m) => ({ default: m.Targets })));
+const Settings = lazy(() => AccountsP.then((m) => ({ default: m.Settings })));
+const BooksP = import("./pages/Books");
+const CashBook = lazy(() => BooksP.then((m) => ({ default: m.CashBook })));
+const BankBook = lazy(() => BooksP.then((m) => ({ default: m.BankBook })));
+const DataExplorer = lazy(() => Explorer.then((m) => ({ default: m.Explorer })));
+const TableView = lazy(() => Explorer.then((m) => ({ default: m.TableView })));
+
+function Splash() {
+  return (
+    <div className="grid h-full place-items-center">
+      <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} className="flex flex-col items-center gap-5">
+        <Brand />
+        <div className="h-1 w-40 overflow-hidden rounded-full bg-slate-200">
+          <motion.div className="h-full w-1/3 rounded-full bg-gradient-to-r from-emerald-500 to-sky-500" animate={{ x: ["-100%", "300%"] }} transition={{ repeat: Infinity, duration: 1.1, ease: "easeInOut" }} />
+        </div>
+      </motion.div>
+    </div>
+  );
+}
+
+function Guard() {
+  const { ready, user, profile } = useAuth();
+  if (!ready) return <Splash />;
+  if (!user || !isAdminRole(profile?.role)) return <Navigate to="/login" replace />;
+  return <FormsProvider><Layout /></FormsProvider>;
+}
+
+const page = (el: React.ReactNode) => <Suspense fallback={<div className="space-y-4"><Skeleton className="h-14 w-72" /><Skeleton className="h-40" /><Skeleton className="h-96" /></div>}>{el}</Suspense>;
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route element={<Guard />}>
+            <Route index element={page(<Dashboard />)} />
+            <Route path="invoices" element={page(<Invoices />)} />
+            <Route path="receipts" element={page(<Receipts />)} />
+            <Route path="outstanding" element={page(<Outstanding />)} />
+            <Route path="reports" element={page(<Reports />)} />
+            <Route path="parties" element={page(<Parties />)} />
+            <Route path="products" element={page(<Products />)} />
+            <Route path="doctors" element={page(<Doctors />)} />
+            <Route path="commission" element={page(<Commission />)} />
+            <Route path="team" element={page(<Team />)} />
+            <Route path="areas" element={page(<Areas />)} />
+            <Route path="companies" element={page(<Companies />)} />
+            <Route path="visits" element={page(<Visits />)} />
+            <Route path="purchases" element={page(<Purchases />)} />
+            <Route path="suppliers" element={page(<Suppliers />)} />
+            <Route path="price-alerts" element={page(<PriceAlerts />)} />
+            <Route path="expiry" element={page(<Expiry />)} />
+            <Route path="cash-book" element={page(<CashBook />)} />
+            <Route path="bank-book" element={page(<BankBook />)} />
+            <Route path="expenses" element={page(<Expenses />)} />
+            <Route path="targets" element={page(<Targets />)} />
+            <Route path="settings" element={page(<Settings />)} />
+            <Route path="data" element={page(<DataExplorer />)} />
+            <Route path="data/:dbId" element={page(<DataExplorer />)} />
+            <Route path="data/:dbId/:table" element={page(<TableView />)} />
+          </Route>
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </BrowserRouter>
+    </AuthProvider>
+  );
+}

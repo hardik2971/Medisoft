@@ -1,0 +1,115 @@
+import 'dart:async';
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../data/models/models.dart';
+import '../../features/auth/login_screen.dart';
+import '../../features/auth/splash_screen.dart';
+import '../../features/dashboard/dashboard_screen.dart';
+import '../../features/doctors/doctor_detail_screen.dart';
+import '../../features/doctors/doctor_form_screen.dart';
+import '../../features/doctors/doctors_screen.dart';
+import '../../features/expenses/expenses_screen.dart';
+import '../../features/inventory/near_expiry_screen.dart';
+import '../../features/masters/masters_screens.dart';
+import '../../features/more/more_screen.dart';
+import '../../features/orders/order_detail_screen.dart';
+import '../../features/orders/orders_screen.dart';
+import '../../features/orders/place_order_screen.dart';
+import '../../features/outstanding/outstanding_screen.dart';
+import '../../features/parties/parties_screen.dart';
+import '../../features/parties/party_detail_screen.dart';
+import '../../features/parties/party_form_screen.dart';
+import '../../features/products/products_screens.dart';
+import '../../features/reports/reports_screens.dart';
+import '../../features/shell/home_shell.dart';
+import '../../features/targets/targets_screen.dart';
+import '../../features/tour_plan/tour_plan_screen.dart';
+import '../../features/visits/visit_screens.dart';
+import 'transitions.dart';
+
+class _AuthRefresh extends ChangeNotifier {
+  _AuthRefresh() {
+    _sub = FirebaseAuth.instance.authStateChanges().listen((_) => notifyListeners());
+  }
+  late final StreamSubscription _sub;
+  @override
+  void dispose() {
+    _sub.cancel();
+    super.dispose();
+  }
+}
+
+final _rootKey = GlobalKey<NavigatorState>();
+
+final routerProvider = Provider<GoRouter>((ref) {
+  final refresh = _AuthRefresh();
+  ref.onDispose(refresh.dispose);
+
+  return GoRouter(
+    navigatorKey: _rootKey,
+    initialLocation: '/splash',
+    refreshListenable: refresh,
+    redirect: (context, state) {
+      final loggedIn = FirebaseAuth.instance.currentUser != null;
+      final loc = state.matchedLocation;
+      if (loc == '/splash') return null; // splash decides itself after its intro animation
+      if (!loggedIn && loc != '/login') return '/login';
+      if (loggedIn && loc == '/login') return '/home';
+      return null;
+    },
+    routes: [
+      GoRoute(path: '/splash', pageBuilder: (c, s) => fadeThroughPage(s, const SplashScreen())),
+      GoRoute(path: '/login', pageBuilder: (c, s) => fadeThroughPage(s, const LoginScreen())),
+
+      // ---------------- Bottom-tab shell (state kept per tab)
+      StatefulShellRoute.indexedStack(
+        builder: (c, s, shell) => HomeShell(shell: shell),
+        branches: [
+          StatefulShellBranch(routes: [GoRoute(path: '/home', pageBuilder: (c, s) => fadeThroughPage(s, const DashboardScreen()))]),
+          StatefulShellBranch(routes: [GoRoute(path: '/doctors', pageBuilder: (c, s) => fadeThroughPage(s, const DoctorsScreen()))]),
+          StatefulShellBranch(routes: [GoRoute(path: '/orders', pageBuilder: (c, s) => fadeThroughPage(s, const OrdersScreen()))]),
+          StatefulShellBranch(routes: [GoRoute(path: '/parties', pageBuilder: (c, s) => fadeThroughPage(s, const PartiesScreen()))]),
+          StatefulShellBranch(routes: [GoRoute(path: '/more', pageBuilder: (c, s) => fadeThroughPage(s, const MoreScreen()))]),
+        ],
+      ),
+
+      // ---------------- Doctors & visits
+      GoRoute(parentNavigatorKey: _rootKey, path: '/doctor/new', pageBuilder: (c, s) => slideUpPage(s, const DoctorFormScreen())),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/doctor/:id', pageBuilder: (c, s) => sharedAxisPage(s, DoctorDetailScreen(id: s.pathParameters['id']!))),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/doctor/:id/edit', pageBuilder: (c, s) => slideUpPage(s, DoctorFormScreen(id: s.pathParameters['id']))),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/visit/new', pageBuilder: (c, s) => slideUpPage(s, VisitFormScreen(doctorId: s.uri.queryParameters['doctorId']))),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/visits', pageBuilder: (c, s) => sharedAxisPage(s, VisitHistoryScreen(doctorId: s.uri.queryParameters['doctorId']))),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/tour-plan', pageBuilder: (c, s) => sharedAxisPage(s, const TourPlanScreen())),
+
+      // ---------------- Parties & orders
+      GoRoute(parentNavigatorKey: _rootKey, path: '/party/new', pageBuilder: (c, s) => slideUpPage(s, const PartyFormScreen())),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/party/:id', pageBuilder: (c, s) => sharedAxisPage(s, PartyDetailScreen(id: s.pathParameters['id']!))),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/party/:id/edit', pageBuilder: (c, s) => slideUpPage(s, PartyFormScreen(id: s.pathParameters['id']))),
+      GoRoute(
+        parentNavigatorKey: _rootKey,
+        path: '/order/new',
+        pageBuilder: (c, s) => slideUpPage(s, PlaceOrderScreen(partyId: s.uri.queryParameters['partyId'], productId: s.uri.queryParameters['productId'], editOrder: s.extra is SalesOrder ? s.extra as SalesOrder : null)),
+      ),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/order/:id', pageBuilder: (c, s) => zoomPage(s, OrderDetailScreen(id: s.pathParameters['id']!))),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/outstanding', pageBuilder: (c, s) => sharedAxisPage(s, const OutstandingScreen())),
+
+      // ---------------- Products, reports, masters
+      GoRoute(parentNavigatorKey: _rootKey, path: '/products', pageBuilder: (c, s) => sharedAxisPage(s, const ProductsScreen())),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/product/edit', pageBuilder: (c, s) => slideUpPage(s, ProductFormScreen(product: s.extra as Product?))),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/reports', pageBuilder: (c, s) => sharedAxisPage(s, const ReportsHubScreen())),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/reports/:type', pageBuilder: (c, s) => zoomPage(s, ReportViewScreen(type: s.pathParameters['type']!))),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/areas', pageBuilder: (c, s) => sharedAxisPage(s, const AreasScreen())),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/users', pageBuilder: (c, s) => sharedAxisPage(s, const UsersScreen())),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/companies', pageBuilder: (c, s) => sharedAxisPage(s, const CompaniesScreen())),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/near-expiry', pageBuilder: (c, s) => sharedAxisPage(s, const NearExpiryScreen())),
+
+      // ---------------- Targets       GoRoute(parentNavigatorKey: _rootKey, path: '/companies', pageBuilder: (c, s) => sharedAxisPage(s, const CompaniesScreen())), office expense
+      GoRoute(parentNavigatorKey: _rootKey, path: '/targets', pageBuilder: (c, s) => sharedAxisPage(s, const TargetsScreen())),
+      GoRoute(parentNavigatorKey: _rootKey, path: '/expenses', pageBuilder: (c, s) => sharedAxisPage(s, const ExpensesScreen())),
+    ],
+  );
+});

@@ -1,0 +1,149 @@
+import clsx from "clsx";
+import { motion } from "framer-motion";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Download, Search } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
+
+import { downloadCsv } from "../lib/format";
+import { Empty, Skeleton } from "./ui";
+
+export interface Column<T> {
+  key: string;
+  label: string;
+  render?: (row: T) => ReactNode;
+  /** value used for sorting, search and CSV (defaults to row[key]) */
+  value?: (row: T) => unknown;
+  align?: "right" | "center";
+  width?: number;
+}
+
+interface Props<T> {
+  rows: T[] | null;
+  columns: Column<T>[];
+  onRowClick?: (row: T) => void;
+  pageSize?: number;
+  searchPlaceholder?: string;
+  exportName?: string;
+  toolbar?: ReactNode;
+  initialSort?: { key: string; dir: "asc" | "desc" };
+  footer?: (rows: T[]) => ReactNode;
+}
+
+/** Client-side table: instant search across all columns, sort, paging, CSV export. */
+export function DataTable<T extends Record<string, any>>({ rows, columns, onRowClick, pageSize = 25, searchPlaceholder = "Search…", exportName, toolbar, initialSort, footer }: Props<T>) {
+  const [q, setQ] = useState("");
+  const [sort, setSort] = useState(initialSort ?? null);
+  const [page, setPage] = useState(0);
+  const val = (c: Column<T>, r: T) => (c.value ? c.value(r) : r[c.key]);
+
+  const filtered = useMemo(() => {
+    if (!rows) return [];
+    const needle = q.trim().toLowerCase();
+    let out = needle ? rows.filter((r) => columns.some((c) => String(val(c, r) ?? "").toLowerCase().includes(needle))) : rows.slice();
+    if (sort) {
+      const c = columns.find((x) => x.key === sort.key);
+      if (c) {
+        out = out.sort((a, b) => {
+          const x = val(c, a), y = val(c, b);
+          const r = typeof x === "number" && typeof y === "number" ? x - y : String(x ?? "").localeCompare(String(y ?? ""), "en", { numeric: true });
+          return sort.dir === "asc" ? r : -r;
+        });
+      }
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, q, sort, columns]);
+
+  const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const p = Math.min(page, pages - 1);
+  const slice = filtered.slice(p * pageSize, p * pageSize + pageSize);
+
+  return (
+    <div className="card overflow-hidden">
+      <div className="flex flex-wrap items-center gap-3 border-b border-line p-4">
+        <div className="relative min-w-56 flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
+          <input className="input pl-9" placeholder={searchPlaceholder} value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} />
+        </div>
+        {toolbar}
+        {exportName && (
+          <button className="btn-ghost" disabled={!filtered.length}
+            onClick={() => downloadCsv(exportName, filtered.map((r) => Object.fromEntries(columns.map((c) => [c.key, val(c, r)]))), columns.map((c) => ({ key: c.key, label: c.label })))}>
+            <Download className="size-4" /> Export
+          </button>
+        )}
+      </div>
+      <div className="max-h-[calc(100vh-300px)] min-h-64 overflow-auto">
+        <table className="w-full border-separate border-spacing-0">
+          <thead>
+            <tr>
+              {columns.map((c) => (
+                <th key={c.key} className={clsx("th", c.align === "right" && "text-right", c.align === "center" && "text-center")} style={{ width: c.width }}
+                  onClick={() => setSort((s) => (s?.key === c.key ? { key: c.key, dir: s.dir === "asc" ? "desc" : "asc" } : { key: c.key, dir: "asc" }))}>
+                  <span className="inline-flex items-center gap-1">
+                    {c.label}
+                    {sort?.key === c.key && (sort.dir === "asc" ? <ArrowUp className="size-3" /> : <ArrowDown className="size-3" />)}
+                  </span>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {!rows &&
+              Array.from({ length: 8 }).map((_, i) => (
+                <tr key={i}>{columns.map((c) => <td key={c.key} className="td"><Skeleton className="h-4 w-full max-w-40" /></td>)}</tr>
+              ))}
+            {slice.map((r, i) => (
+              <motion.tr key={(r.id as string) ?? i} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, delay: Math.min(i, 15) * 0.015 }}
+                onClick={() => onRowClick?.(r)} className={clsx("transition-colors hover:bg-brand-50/60", onRowClick && "cursor-pointer")}>
+                {columns.map((c) => (
+                  <td key={c.key} className={clsx("td", c.align === "right" && "text-right tabular-nums", c.align === "center" && "text-center")}>
+                    {c.render ? c.render(r) : String(r[c.key] ?? "—")}
+                  </td>
+                ))}
+              </motion.tr>
+            ))}
+          </tbody>
+        </table>
+        {rows && !filtered.length && <Empty title="No matching records" message={q ? `Nothing matches “${q}”.` : undefined} />}
+      </div>
+      <div className="flex flex-wrap items-center gap-3 border-t border-line px-4 py-3 text-sm text-muted">
+        <span>
+          {filtered.length ? `${p * pageSize + 1}–${Math.min(filtered.length, (p + 1) * pageSize)} of ` : ""}
+          <b className="text-ink">{filtered.length.toLocaleString("en-IN")}</b> records
+        </span>
+        {footer && rows && <div className="flex-1">{footer(filtered)}</div>}
+        <div className="ml-auto flex items-center gap-1">
+          <button className="btn-ghost px-2.5 py-1.5" disabled={p === 0} onClick={() => setPage(p - 1)}><ChevronLeft className="size-4" /></button>
+          <span className="px-2">Page {p + 1} / {pages}</span>
+          <button className="btn-ghost px-2.5 py-1.5" disabled={p >= pages - 1} onClick={() => setPage(p + 1)}><ChevronRight className="size-4" /></button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function DateRange({ from, to, onChange }: { from: string; to: string; onChange: (f: string, t: string) => void }) {
+  const today = new Date();
+  const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  const fy = today.getMonth() >= 3 ? today.getFullYear() : today.getFullYear() - 1;
+  const presets: [string, string, string][] = [
+    ["Today", iso(today), iso(today)],
+    ["This month", iso(new Date(today.getFullYear(), today.getMonth(), 1)), iso(today)],
+    ["Last month", iso(new Date(today.getFullYear(), today.getMonth() - 1, 1)), iso(new Date(today.getFullYear(), today.getMonth(), 0))],
+    ["This FY", `${fy}-04-01`, iso(today)],
+  ];
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="flex items-center gap-1 rounded-xl border border-line bg-white p-1">
+        {presets.map(([l, f, t]) => (
+          <button key={l} onClick={() => onChange(f, t)} className={clsx("rounded-lg px-3 py-1.5 text-xs font-semibold transition", from === f && to === t ? "bg-brand-500 text-white shadow" : "text-muted hover:bg-slate-100")}>
+            {l}
+          </button>
+        ))}
+      </div>
+      <input type="date" className="input w-auto py-2" value={from} max={to} onChange={(e) => onChange(e.target.value, to)} />
+      <span className="text-muted">→</span>
+      <input type="date" className="input w-auto py-2" value={to} min={from} onChange={(e) => onChange(from, e.target.value)} />
+    </div>
+  );
+}

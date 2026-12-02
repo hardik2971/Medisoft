@@ -1,0 +1,12 @@
+{
+  "name": "neosoft-mr-seed",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "seed": "node seed.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.5.1",
+    "xlsx": "^0.18.5"
+  }
+}
