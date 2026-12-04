@@ -41,7 +41,7 @@ const builders: Record<string, (from: Date, to: Date, mrId?: string) => Promise<
     return {
       columns: [{ key: "date", label: "Date", type: "date" }, { key: "mr", label: "Salesman" }, { key: "orders", label: "Orders", type: "num" }, { key: "total", label: "Sales", type: "money" }],
       rows,
-      chart: [...byDate.entries()].sort().slice(-12).map(([label, value]) => ({ label: label.slice(5), value: round2(value) })),
+      chart: [...byDate.entries()].sort().slice(-12).map(([label, value]) => ({ label: `${label.slice(8, 10)}/${label.slice(5, 7)}/${label.slice(2, 4)}`, value: round2(value) })),
       summary: [{ label: "Total sales", value: sum(rows, "total"), type: "money" }, { label: "Orders", value: orders.length }],
     };
   },
@@ -138,7 +138,10 @@ const builders: Record<string, (from: Date, to: Date, mrId?: string) => Promise<
     ]);
     const doctors = new Map(docsSnap.docs.map((d) => [d.id, d.data()]));
     const byParty = new Map<string, string>();
-    doctors.forEach((d, id) => d.relatedPartyId && byParty.set(d.relatedPartyId, id));
+    doctors.forEach((d, id) => {
+      if (d.relatedPartyId) byParty.set(d.relatedPartyId, id);
+      for (const pid of (d.relatedPartyIds ?? []) as string[]) if (pid) byParty.set(pid, id);
+    });
     const rules = new Map(rulesSnap.docs.map((d) => { const r = d.data(); return [`${r.drCode}|${r.partyId}|${r.productId}`, num(r.pct)]; }));
 
     const acc = new Map<string, { sales: number; commission: number; parties: Set<string> }>();
@@ -271,7 +274,7 @@ export const getDashboard = onCall(async (req) => {
   const trend = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(weekStart.getTime() + i * 864e5 + 6 * 3600e3);
     const k = istDayKey(d);
-    return { label: k.slice(8) + "/" + k.slice(5, 7), total: round2(orders.filter((o) => o.dateKey === k).reduce((s, o) => s + num(o.total), 0)) };
+    return { label: `${k.slice(8, 10)}/${k.slice(5, 7)}/${k.slice(2, 4)}`, total: round2(orders.filter((o) => o.dateKey === k).reduce((s, o) => s + num(o.total), 0)) };
   });
 
   // Monthly target (set by admin) vs billed sales this month.

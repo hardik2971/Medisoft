@@ -1,5 +1,5 @@
 import {
-  Banknote, BarChart3, BellRing, Landmark, Building2, CalendarClock, MapPinCheck, Settings2, ShoppingBag, Target, Truck, Wallet as WalletIcon, Database, FileSpreadsheet, HandCoins, LayoutDashboard, MapPinned, Package, Percent, Receipt, Stethoscope, Store, UserCog, Wallet, type LucideIcon,
+  BarChart3, BellRing, Building2, CalendarClock, MapPinCheck, Settings2, ShoppingBag, Target, Truck, Wallet as WalletIcon, Database, FileSpreadsheet, HandCoins, LayoutDashboard, MapPinned, Package, Percent, Receipt, Stethoscope, Store, UserCog, Wallet, type LucideIcon,
 } from "lucide-react";
 
 export interface NavItem {
@@ -31,10 +31,12 @@ export const NAV: { group: string; items: NavItem[] }[] = [
       { to: "/expiry", label: "Near Expiry", icon: CalendarClock, desc: "Expired and 6-month expiry batches" },
     ],
   },
-  { group: "Accounts", items: [
-      { to: "/cash-book", label: "Cash Book", icon: Banknote, desc: "Cash receipts & payments, cash in hand" },
-      { to: "/bank-book", label: "Bank Book", icon: Landmark, desc: "Bank receipts & payments, bank balance" },
-      { to: "/expenses", label: "Office Expense", icon: WalletIcon, desc: "+ receipts / − payments by category" }] },
+  {
+    group: "Accounts",
+    items: [
+      { to: "/expenses", label: "Expense", icon: WalletIcon, desc: "Cash & bank receipts, expenses, transfers and balances" },
+    ],
+  },
   {
     group: "Masters",
     items: [

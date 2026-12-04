@@ -226,7 +226,13 @@ class _HeroCard extends StatelessWidget {
         Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('Sales this month · ${fmtMonth(DateTime.now())}', style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
-          loading ? const SizedBox(height: 40, child: Align(alignment: Alignment.centerLeft, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))) : AnimatedCounter(value: month, currency: true, style: const TextStyle(fontSize: 36, fontWeight: FontWeight.w800, color: Colors.white, letterSpacing: -1)),
+          loading
+              ? const SizedBox(height: 40, child: Align(alignment: Alignment.centerLeft, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)))
+              : FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: AnimatedCounter(value: month, currency: true, style: const TextStyle(fontSize: 36, fontWeight: FontWeight.w800, color: Colors.white, letterSpacing: -1)),
+                ),
           const SizedBox(height: 16),
           Row(children: [
             _chip(Icons.today_rounded, 'Today ${inrCompact(today)}'),

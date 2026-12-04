@@ -57,7 +57,7 @@ class _PartiesScreenState extends ConsumerState<PartiesScreen> {
               if (scope != null && p.mrId.isNotEmpty && p.mrId != scope) return false;
               if (_dueOnly && p.outstanding <= 0) return false;
               if (_pendingOnly && !p.isPending) return false;
-              return _q.isEmpty || '${p.name} ${p.areaName} ${p.gstNo} ${p.mobile}'.toLowerCase().contains(_q);
+              return _q.isEmpty || '${p.name} ${p.relatedDoctorName} ${p.areaName} ${p.gstNo} ${p.mobile}'.toLowerCase().contains(_q);
             }).toList();
             if (list.isEmpty) {
               return SliverFillRemaining(
@@ -85,7 +85,7 @@ class _PartiesScreenState extends ConsumerState<PartiesScreen> {
                       Expanded(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Text(p.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-                          Text([p.areaName, p.partyType].where((e) => e.isNotEmpty).join(' · '), style: const TextStyle(color: AppColors.textMuted, fontSize: 12.5)),
+                          Text([p.areaName, p.partyType, if (p.relatedDoctorName.isNotEmpty) p.relatedDoctorName].where((e) => e.isNotEmpty).join(' · '), style: const TextStyle(color: AppColors.textMuted, fontSize: 12.5)),
                           const SizedBox(height: 6),
                           Wrap(spacing: 6, runSpacing: 6, children: [
                             Pill(p.rateType.label, color: AppColors.accent),

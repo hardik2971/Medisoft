@@ -19,7 +19,7 @@ export function expiryToDate(label: string): Date | null {
 }
 const expiryLabel = (label: string) => {
   const d = expiryToDate(label);
-  return d ? `${String(d.getUTCMonth() + 1).padStart(2, "0")}/${d.getUTCFullYear()}` : "";
+  return d ? `${String(d.getUTCMonth() + 1).padStart(2, "0")}/${String(d.getUTCFullYear()).slice(-2)}` : "";
 };
 export const batchDocId = (productId: string, batchNo: string) => `${productId}__${batchNo.replace(/[^A-Za-z0-9._-]/g, "_")}`;
 
@@ -54,7 +54,7 @@ export const savePurchase = onCall(async (req) => {
   for (const [i, it] of items.entries()) {
     if (!str(it.productId)) throw new HttpsError("invalid-argument", `Line ${i + 1}: product missing.`);
     if (!str(it.batchNo)) throw new HttpsError("invalid-argument", `Line ${i + 1}: batch no. missing.`);
-    if (!expiryToDate(it.expiry)) throw new HttpsError("invalid-argument", `Line ${i + 1}: expiry must be MM/YYYY.`);
+    if (!expiryToDate(it.expiry)) throw new HttpsError("invalid-argument", `Line ${i + 1}: expiry must be MM/YY.`);
     if (num(it.qty) <= 0) throw new HttpsError("invalid-argument", `Line ${i + 1}: quantity must be positive.`);
   }
   const dup = await db.collection("purchases").where("supplierId", "==", supplierId).where("billNo", "==", billNo).limit(1).get();

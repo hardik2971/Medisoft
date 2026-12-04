@@ -116,18 +116,21 @@ class _VisitFormScreenState extends ConsumerState<VisitFormScreen> {
               child: Column(children: [
                 Row(children: [
                   Expanded(
-                    child: PickerField(
+                    flex: 3,
+                    child: DateField(
                       label: 'Date',
                       icon: Icons.event_rounded,
-                      value: fmtDate(_at),
-                      onTap: () async {
-                        final d = await pickDate(context, initial: _at, first: DateTime.now().subtract(const Duration(days: 60)), last: DateTime.now());
+                      value: _at,
+                      firstDate: DateTime.now().subtract(const Duration(days: 60)),
+                      lastDate: DateTime.now(),
+                      onChanged: (d) {
                         if (d != null) setState(() => _at = DateTime(d.year, d.month, d.day, _at.hour, _at.minute));
                       },
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
+                    flex: 2,
                     child: PickerField(
                       label: 'Time',
                       icon: Icons.schedule_rounded,

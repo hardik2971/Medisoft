@@ -9,7 +9,7 @@ import { RATE_LABEL, useForms } from "../components/Forms";
 import { OrderFlow } from "../components/OrderFlow";
 import { Avatar, Badge, Card, Drawer, ErrorBox, FLOW_LABEL, KV, ORDER_FLOW, PageHeader, StatCard, statusColor, Toast } from "../components/ui";
 import { useCollection, useRange, type Doc } from "../lib/data";
-import { fmtDate, fmtDateTime, inr, inrShort, num, toDate } from "../lib/format";
+import { fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, num, toDate } from "../lib/format";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const monthStart = () => { const d = new Date(); return iso(new Date(d.getFullYear(), d.getMonth(), 1)); };
@@ -63,7 +63,7 @@ export function Invoices() {
         }
         footer={(r) => <span className="font-semibold text-ink">Total {inr(r.reduce((s, o) => s + (Number(o.total) || 0), 0))}</span>} />
 
-      <Drawer open={!!open} onClose={() => setOpen(null)} width={720} title={open ? `${open.isReturn ? "Sales return" : "Invoice"} ${open.billNo || "#" + open.orderNo}` : ""} subtitle={open && `${open.partyName} · ${fmtDateTime(open.createdAt)}`}>
+      <Drawer open={!!open} onClose={() => setOpen(null)} width={880} title={open ? `${open.isReturn ? "Sales return" : "Invoice"} ${open.billNo || "#" + open.orderNo}` : ""} subtitle={open && `${open.partyName} · ${fmtDateTime(open.createdAt)}`}>
         {open && (
           <div className="space-y-5">
             <div className="grid grid-cols-3 gap-3">
@@ -80,7 +80,7 @@ export function Invoices() {
               <KV label="Status" value={<Badge color={statusColor(open.status)}>{FLOW_LABEL[open.status] ?? open.status}</Badge>} />
               <KV label="Remarks" value={open.remarks} />
             </div>
-            <div className="overflow-hidden rounded-xl border border-line">
+            <div className="overflow-x-auto rounded-xl border border-line">
               <table className="w-full text-sm">
                 <thead><tr>{["#", "Product", "Batch / Exp", "MRP", "Qty", "Free", "Rate", "Disc %", "GST %", "Amount"].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
                 <tbody>
@@ -88,7 +88,7 @@ export function Invoices() {
                     <tr key={i}>
                       <td className="td text-muted">{i + 1}</td>
                       <td className="td"><div className="font-semibold">{it.productName}</div><div className="text-xs text-muted">{it.packing}</div></td>
-                      <td className="td text-xs">{it.batchNo || "—"}{it.expiry && <div className="text-muted">Exp {it.expiry}</div>}{it.shortQty > 0 && <div className="font-bold text-rose-600">Short {it.shortQty}</div>}</td>
+                      <td className="td text-xs">{it.batchNo || "—"}{it.expiry && <div className="text-muted">Exp {fmtExpiry(it.expiry)}</div>}{it.shortQty > 0 && <div className="font-bold text-rose-600">Short {it.shortQty}</div>}</td>
                       <td className="td tabular-nums">{it.mrp ? inr(it.mrp) : "—"}</td>
                       <td className="td tabular-nums">{num(it.qty)}</td>
                       <td className="td tabular-nums">{num(it.free)}</td>
@@ -189,7 +189,7 @@ export function Outstanding() {
           <ResponsiveContainer width="100%" height={260}>
             <BarChart data={groups}>
               <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} interval={0} angle={-20} textAnchor="end" height={50} />
-              <YAxis tickFormatter={(v) => inrShort(v)} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={64} />
+              <YAxis tickFormatter={(v) => inrShort(v)} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={88} />
               <Tooltip formatter={(v) => inr(v as number)} contentStyle={{ borderRadius: 12 }} />
               <Bar dataKey="total" name="Outstanding" radius={[8, 8, 0, 0]} onClick={(g: any) => setMr(mr === g.name ? null : g.name)} className="cursor-pointer" animationDuration={1200}>
                 {groups.map((g) => <Cell key={g.name} fill={!mr || mr === g.name ? "#f43f5e" : "#fecdd3"} />)}

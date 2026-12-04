@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Download, Search } from 
 import { useMemo, useState, type ReactNode } from "react";
 
 import { downloadCsv } from "../lib/format";
+import { DateInput } from "./DateInput";
 import { Empty, Skeleton } from "./ui";
 
 export interface Column<T> {
@@ -97,7 +98,7 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
                 onClick={() => onRowClick?.(r)} className={clsx("transition-colors hover:bg-brand-50/60", onRowClick && "cursor-pointer")}>
                 {columns.map((c) => (
                   <td key={c.key} className={clsx("td", c.align === "right" && "text-right tabular-nums", c.align === "center" && "text-center")}>
-                    {c.render ? c.render(r) : String(r[c.key] ?? "—")}
+                    {c.render ? c.render(r) : String(val(c, r) ?? "—")}
                   </td>
                 ))}
               </motion.tr>
@@ -141,9 +142,9 @@ export function DateRange({ from, to, onChange }: { from: string; to: string; on
           </button>
         ))}
       </div>
-      <input type="date" className="input w-auto py-2" value={from} max={to} onChange={(e) => onChange(e.target.value, to)} />
+      <DateInput className="w-auto py-2" value={from} onChange={(f) => f && onChange(f, f > to ? f : to)} required />
       <span className="text-muted">→</span>
-      <input type="date" className="input w-auto py-2" value={to} min={from} onChange={(e) => onChange(from, e.target.value)} />
+      <DateInput className="w-auto py-2" value={to} onChange={(t) => t && onChange(t < from ? t : from, t)} required />
     </div>
   );
 }

@@ -392,10 +392,14 @@ class StatTile extends StatelessWidget {
       children: [
         IconBubble(icon: icon, gradient: gradient, size: 40),
         const SizedBox(height: 14),
-        AnimatedCounter(
-          value: value,
-          currency: currency,
-          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, letterSpacing: -0.5),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: AnimatedCounter(
+            value: value,
+            currency: currency,
+            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, letterSpacing: -0.5),
+          ),
         ),
         const SizedBox(height: 2),
         Text(
@@ -499,7 +503,176 @@ class SearchBox extends StatelessWidget {
 }
 
 Future<DateTime?> pickDate(BuildContext context, {DateTime? initial, DateTime? first, DateTime? last}) =>
-    showDatePicker(context: context, initialDate: initial ?? DateTime.now(), firstDate: first ?? DateTime(1940), lastDate: last ?? DateTime(2100));
+    showDatePicker(context: context, initialDate: initial ?? DateTime.now(), firstDate: first ?? DateTime(1940), lastDate: last ?? DateTime(2100), fieldHintText: 'dd/mm/yy', errorFormatText: 'Use DD/MM/YY');
+
+/// Universal DD/MM/YY date field supporting typing (e.g. "12022026" → "12/02/26") and calendar picker.
+class DateField extends StatefulWidget {
+  const DateField({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.onChanged,
+    this.firstDate,
+    this.lastDate,
+    this.icon,
+    this.clearable = false,
+    this.dense = false,
+    this.bottomPadding = 14,
+  });
+  final String label;
+  final DateTime? value;
+  final ValueChanged<DateTime?> onChanged;
+  final DateTime? firstDate;
+  final DateTime? lastDate;
+  final IconData? icon;
+  final bool clearable;
+  final bool dense;
+  final double bottomPadding;
+
+  @override
+  State<DateField> createState() => _DateFieldState();
+}
+
+class _DateFieldState extends State<DateField> {
+  late final TextEditingController _c = TextEditingController(text: _display(widget.value));
+  late final FocusNode _focus = FocusNode()..addListener(_onFocus);
+  bool _invalid = false;
+
+  static String _display(DateTime? d) => d == null ? '' : fmtDate(d);
+
+  @override
+  void initState() {
+    super.initState();
+  }
+
+  @override
+  void didUpdateWidget(covariant DateField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.value != oldWidget.value && !_focus.hasFocus) {
+      _c.text = _display(widget.value);
+      _invalid = false;
+    } else if (widget.value != oldWidget.value && widget.value != null) {
+      final expected = _display(widget.value);
+      if (_c.text != expected) {
+        _c.value = TextEditingValue(text: expected, selection: TextSelection.collapsed(offset: expected.length));
+        _invalid = false;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    _c.dispose();
+    super.dispose();
+  }
+
+  bool _inBounds(DateTime d) {
+    final day = startOfDay(d);
+    if (widget.firstDate != null && day.isBefore(startOfDay(widget.firstDate!))) return false;
+    if (widget.lastDate != null && day.isAfter(startOfDay(widget.lastDate!))) return false;
+    return true;
+  }
+
+  void _onChanged(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      setState(() => _invalid = false);
+      if (widget.clearable) widget.onChanged(null);
+      return;
+    }
+    final isFull = RegExp(r'^\d{8}$').hasMatch(trimmed) ||
+        RegExp(r'^\d{1,2}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{4}$').hasMatch(trimmed) ||
+        RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(trimmed);
+    if (!isFull) {
+      if (_invalid) setState(() => _invalid = false);
+      return;
+    }
+    final dt = parseSmartDate(trimmed);
+    if (dt != null && _inBounds(dt)) {
+      final formatted = fmtDate(dt);
+      _c.value = TextEditingValue(text: formatted, selection: TextSelection.collapsed(offset: formatted.length));
+      setState(() => _invalid = false);
+      widget.onChanged(dt);
+    } else {
+      setState(() => _invalid = true);
+    }
+  }
+
+  void _commit() {
+    final trimmed = _c.text.trim();
+    if (trimmed.isEmpty) {
+      if (!widget.clearable && widget.value != null) {
+        _c.text = _display(widget.value);
+      } else if (widget.clearable && widget.value != null) {
+        widget.onChanged(null);
+      }
+      setState(() => _invalid = false);
+      return;
+    }
+    final dt = parseSmartDate(trimmed, allowSixDigits: true);
+    if (dt != null && _inBounds(dt)) {
+      final formatted = fmtDate(dt);
+      _c.value = TextEditingValue(text: formatted, selection: TextSelection.collapsed(offset: formatted.length));
+      setState(() => _invalid = false);
+      widget.onChanged(dt);
+    } else {
+      setState(() => _invalid = true);
+    }
+  }
+
+  void _onFocus() {
+    if (!_focus.hasFocus) _commit();
+  }
+
+  Future<void> _openPicker() async {
+    final p = await pickDate(context, initial: widget.value ?? DateTime.now(), first: widget.firstDate, last: widget.lastDate);
+    if (p != null) {
+      final formatted = fmtDate(p);
+      _c.value = TextEditingValue(text: formatted, selection: TextSelection.collapsed(offset: formatted.length));
+      setState(() => _invalid = false);
+      widget.onChanged(p);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(bottom: widget.bottomPadding),
+      child: TextFormField(
+        controller: _c,
+        focusNode: _focus,
+        keyboardType: TextInputType.datetime,
+        inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9/.-]')), LengthLimitingTextInputFormatter(10)],
+        onChanged: _onChanged,
+        onFieldSubmitted: (_) => _commit(),
+        style: widget.dense ? const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5) : null,
+        decoration: InputDecoration(
+          labelText: widget.label,
+          hintText: 'DD/MM/YY',
+          isDense: widget.dense,
+          errorText: _invalid ? 'Invalid date' : null,
+          prefixIcon: widget.icon == null ? null : Icon(widget.icon, size: 20),
+          suffixIcon: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.clearable && widget.value != null)
+                IconButton(
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  onPressed: () {
+                    _c.clear();
+                    setState(() => _invalid = false);
+                    widget.onChanged(null);
+                  },
+                ),
+              IconButton(icon: const Icon(Icons.calendar_today_rounded, size: 18), onPressed: _openPicker),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// Generic searchable bottom-sheet picker.
 Future<T?> showPickerSheet<T>(BuildContext context, {required String title, required List<T> items, required String Function(T) label, String Function(T)? subtitle}) {
@@ -680,12 +853,39 @@ class DateRangeBar extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: GlassCard(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             child: Row(
               children: [
-                Expanded(child: _dateBtn(context, 'From', from, (d) => onChanged(d, d.isAfter(to) ? d : to))),
-                const Icon(Icons.arrow_forward_rounded, size: 16, color: AppColors.textMuted),
-                Expanded(child: _dateBtn(context, 'To', to, (d) => onChanged(d.isBefore(from) ? d : from, d))),
+                Expanded(
+                  child: DateField(
+                    label: 'From',
+                    value: from,
+                    dense: true,
+                    bottomPadding: 0,
+                    firstDate: DateTime(2020),
+                    lastDate: DateTime.now().add(const Duration(days: 365)),
+                    onChanged: (d) {
+                      if (d != null) onChanged(d, d.isAfter(to) ? d : to);
+                    },
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 8),
+                  child: Icon(Icons.arrow_forward_rounded, size: 16, color: AppColors.textMuted),
+                ),
+                Expanded(
+                  child: DateField(
+                    label: 'To',
+                    value: to,
+                    dense: true,
+                    bottomPadding: 0,
+                    firstDate: DateTime(2020),
+                    lastDate: DateTime.now().add(const Duration(days: 365)),
+                    onChanged: (d) {
+                      if (d != null) onChanged(d.isBefore(from) ? d : from, d);
+                    },
+                  ),
+                ),
               ],
             ),
           ),
@@ -707,20 +907,4 @@ class DateRangeBar extends StatelessWidget {
       ],
     );
   }
-
-  Widget _dateBtn(BuildContext context, String label, DateTime d, ValueChanged<DateTime> cb) => TextButton(
-    onPressed: () async {
-      final p = await pickDate(context, initial: d, first: DateTime(2020), last: DateTime.now().add(const Duration(days: 365)));
-      if (p != null) cb(p);
-    },
-    child: Column(
-      children: [
-        Text(label, style: const TextStyle(fontSize: 11, color: AppColors.textMuted)),
-        Text(
-          fmtDate(d),
-          style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.text),
-        ),
-      ],
-    ),
-  );
 }

@@ -105,7 +105,7 @@ export default function Reports() {
                   <defs><linearGradient id="rb" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#10b981" /><stop offset="100%" stopColor="#0ea5e9" /></linearGradient></defs>
                   <CartesianGrid strokeDasharray="4 4" stroke="#eef2f7" vertical={false} />
                   <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#64748b" }} interval={0} angle={-25} textAnchor="end" height={70} axisLine={false} tickLine={false} />
-                  <YAxis tickFormatter={(v) => (type === "visitSummary" ? num(v) : inrShort(v))} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={70} />
+                  <YAxis tickFormatter={(v) => (type === "visitSummary" ? num(v) : inrShort(v))} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={90} />
                   <Tooltip formatter={(v) => (type === "visitSummary" ? num(v as number) : inr(v as number))} contentStyle={{ borderRadius: 12 }} />
                   <Bar dataKey="value" radius={[8, 8, 0, 0]} animationDuration={1200}>
                     {rep.chart.slice(0, 15).map((_, i) => <Cell key={i} fill="url(#rb)" />)}

@@ -29,7 +29,8 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
   final _email = TextEditingController();
   final _commission = TextEditingController();
   Area? _area;
-  Party? _party;
+  List<Party> _parties = [];
+  List<String> _origPartyIds = [];
   DateTime? _birth;
   DateTime? _anniv;
   bool _loaded = false;
@@ -48,7 +49,14 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
     _birth = d.birthDate;
     _anniv = d.anniversaryDate;
     _area = areas.where((a) => a.id == d.areaId).firstOrNull ?? (d.areaId.isEmpty ? null : Area(id: d.areaId, name: d.areaName));
-    _party = parties.where((p) => p.id == d.relatedPartyId).firstOrNull;
+    final ids = <String>{
+      ...d.relatedPartyIds,
+      if (d.relatedPartyId.isNotEmpty) d.relatedPartyId,
+      for (final p in parties)
+        if (p.relatedDoctorId == d.id) p.id,
+    };
+    _origPartyIds = ids.toList();
+    _parties = [for (final id in ids) ...parties.where((p) => p.id == id)];
     _loaded = true;
   }
 
@@ -58,28 +66,35 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
       toast(context, 'Please select an area', error: true);
       return;
     }
+    final isAdmin = ref.read(currentUserProvider).value?.isAdmin == true;
     setState(() => _busy = true);
     try {
-      final id = await ref.read(repoProvider).saveDoctor(Doctor(
-            id: widget.id ?? '',
-            name: _name.text.trim(),
-            mobile: _mobile.text.trim(),
-            degree: _degree.text.trim(),
-            speciality: _spec.text.trim(),
-            address: _address.text.trim(),
-            areaId: _area!.id,
-            areaName: _area!.name,
-            opdCount: int.tryParse(_opd.text) ?? 0,
-            birthDate: _birth,
-            anniversaryDate: _anniv,
-            location: _location.text.trim(),
-            email: _email.text.trim(),
-            relatedPartyId: _party?.id ?? '',
-            relatedPartyName: _party?.name ?? '',
-            commissionPct: double.tryParse(_commission.text) ?? 0,
-          ));
+      final id = await ref.read(repoProvider).saveDoctor(
+            Doctor(
+              id: widget.id ?? '',
+              name: _name.text.trim(),
+              mobile: _mobile.text.trim(),
+              degree: _degree.text.trim(),
+              speciality: _spec.text.trim(),
+              address: _address.text.trim(),
+              areaId: _area!.id,
+              areaName: _area!.name,
+              opdCount: int.tryParse(_opd.text) ?? 0,
+              birthDate: _birth,
+              anniversaryDate: _anniv,
+              location: _location.text.trim(),
+              email: _email.text.trim(),
+              relatedPartyId: _parties.isNotEmpty ? _parties.first.id : '',
+              relatedPartyName: _parties.isNotEmpty ? _parties.first.name : '',
+              relatedPartyIds: _parties.map((p) => p.id).toList(),
+              relatedPartyNames: _parties.map((p) => p.name).toList(),
+              commissionPct: double.tryParse(_commission.text) ?? 0,
+            ),
+            isAdmin: isAdmin,
+            prevPartyIds: _origPartyIds,
+          );
       if (!mounted) return;
-      toast(context, widget.id == null ? 'Doctor added' : 'Doctor updated');
+      toast(context, widget.id == null ? 'Doctor & SELF party added' : 'Doctor updated');
       widget.id == null ? context.pushReplacement('/doctor/$id') : context.pop();
     } catch (e) {
       if (mounted) toast(context, friendlyError(e), error: true);
@@ -135,43 +150,59 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
                 _section('Important dates', [
                   Row(children: [
                     Expanded(
-                      child: PickerField(
+                      child: DateField(
                         label: 'Birthdate',
                         icon: Icons.cake_outlined,
-                        value: _birth == null ? null : fmtDate(_birth),
-                        onClear: () => setState(() => _birth = null),
-                        onTap: () async {
-                          final d = await pickDate(context, initial: _birth ?? DateTime(1980), last: DateTime.now());
-                          if (d != null) setState(() => _birth = d);
-                        },
+                        value: _birth,
+                        clearable: true,
+                        lastDate: DateTime.now(),
+                        onChanged: (d) => setState(() => _birth = d),
                       ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: PickerField(
+                      child: DateField(
                         label: 'Anniversary',
                         icon: Icons.favorite_outline_rounded,
-                        value: _anniv == null ? null : fmtDate(_anniv),
-                        onClear: () => setState(() => _anniv = null),
-                        onTap: () async {
-                          final d = await pickDate(context, initial: _anniv ?? DateTime(2005), last: DateTime.now());
-                          if (d != null) setState(() => _anniv = d);
-                        },
+                        value: _anniv,
+                        clearable: true,
+                        lastDate: DateTime.now(),
+                        onChanged: (d) => setState(() => _anniv = d),
                       ),
                     ),
                   ]),
                 ]),
                 _section('Business link', [
                   PickerField(
-                    label: 'Related party (medical / own dispensary)',
+                    label: 'Add related party (multiple allowed)',
                     icon: Icons.storefront_outlined,
-                    value: _party?.name,
-                    onClear: () => setState(() => _party = null),
+                    value: null,
                     onTap: () async {
-                      final p = await showPickerSheet<Party>(context, title: 'Related party', items: parties, label: (p) => p.name, subtitle: (p) => p.areaName);
-                      if (p != null) setState(() => _party = p);
+                      final avail = parties.where((p) => !_parties.any((x) => x.id == p.id)).toList();
+                      final p = await showPickerSheet<Party>(context, title: 'Link party', items: avail, label: (p) => p.name, subtitle: (p) => p.areaName);
+                      if (p != null) setState(() => _parties = [..._parties, p]);
                     },
                   ),
+                  if (_parties.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final p in _parties)
+                            InputChip(
+                              label: Text(p.name),
+                              onDeleted: () => setState(() => _parties = _parties.where((x) => x.id != p.id).toList()),
+                            ),
+                        ],
+                      ),
+                    ),
+                  if (widget.id == null)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 14),
+                      child: Text('A default "<Dr. name> - SELF" party will be created automatically.', style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                    ),
                   AppField(label: 'Commission %', controller: _commission, icon: Icons.percent_rounded, keyboard: const TextInputType.numberWithOptions(decimal: true), validator: V.number),
                 ]),
               ].asMap().entries.map((e) => e.value.stagger(e.key)).toList()),

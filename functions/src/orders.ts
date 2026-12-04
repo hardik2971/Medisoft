@@ -4,7 +4,7 @@ import { onCall } from "firebase-functions/v2/https";
 import { caller, db, HttpsError, istDayKey, istMonthKey, num, requireAdmin, round2, str, Timestamp } from "./common";
 import { bookAccount, entryBase } from "./books";
 
-interface InItem { productId: string; qty: number; free: number; discPct: number }
+interface InItem { productId: string; batchId?: string; qty: number; free: number; discPct: number; rate?: number; customRate?: boolean }
 
 /**
  * placeOrder — create or update (pending only) a sales order.
@@ -16,8 +16,8 @@ export const placeOrder = onCall(async (req) => {
   const me = await caller(req);
   const d = (req.data ?? {}) as Record<string, unknown>;
   const partyId = str(d.partyId);
-  // "net" = net rate, "retail" = PTR, "pts" = PTS (price to stockist)
-  const rateType = d.rateType === "retail" || d.rateType === "ptr" ? "retail" : d.rateType === "pts" ? "pts" : "net";
+  // "net" = net rate, "retail" = PTR, "pts" = PTS (price to stockist), "custom" = Prev rate (last party rate / MRP / custom)
+  const rateType = d.rateType === "retail" || d.rateType === "ptr" ? "retail" : d.rateType === "pts" ? "pts" : d.rateType === "custom" ? "custom" : "net";
   const orderId = str(d.orderId);
   const items = (Array.isArray(d.items) ? d.items : []) as InItem[];
   if (!partyId) throw new HttpsError("invalid-argument", "Party is required.");
@@ -43,6 +43,7 @@ export const placeOrder = onCall(async (req) => {
 
   const partyRef = db.doc(`parties/${partyId}`);
   const productRefs = [...new Set(items.map((i) => str(i.productId)))].map((id) => db.doc(`products/${id}`));
+  const batchRefs = [...new Set(items.map((i) => str(i.batchId)).filter(Boolean))].map((id) => db.doc(`batches/${id}`));
 
   const result = await db.runTransaction(async (tx) => {
     const partySnap = await tx.get(partyRef);
@@ -55,6 +56,8 @@ export const placeOrder = onCall(async (req) => {
     const schemeBuy = sm ? Number(sm[1]) : 0, schemeFree = sm ? Number(sm[2]) : 0;
     const prodSnaps = await tx.getAll(...productRefs);
     const prods = new Map(prodSnaps.filter((s) => s.exists).map((s) => [s.id, s.data()!]));
+    const batchSnaps = batchRefs.length ? await tx.getAll(...batchRefs) : [];
+    const batches = new Map(batchSnaps.filter((s) => s.exists).map((s) => [s.id, s.data()!]));
 
     let existing: FirebaseFirestore.DocumentData | undefined;
     const orderRef = orderId ? db.doc(`orders/${orderId}`) : db.collection("orders").doc();
@@ -73,21 +76,49 @@ export const placeOrder = onCall(async (req) => {
     const counterRef = db.doc("counters/orders");
     const counterSnap = orderId ? null : await tx.get(counterRef);
 
+    const histByProd = new Map(histIds.map((id, idx) => [id, histSnaps[idx]?.data()]));
+
     const lines = items.map((it) => {
-      const p = prods.get(str(it.productId));
+      const pid = str(it.productId);
+      const p = prods.get(pid);
       if (!p) throw new HttpsError("not-found", `Product ${it.productId} not found.`);
       if (p.active === false) throw new HttpsError("failed-precondition", `${p.name} is discontinued.`);
+      const bid = str(it.batchId);
+      const b = bid ? batches.get(bid) : undefined;
+      const validBatch = b && str(b.productId) === pid ? b : undefined;
       const qty = Math.max(1, Math.floor(num(it.qty, 1)));
       const free = Math.max(0, Math.floor(num(it.free)), schemeBuy > 0 ? Math.floor(qty / schemeBuy) * schemeFree : 0);
       const discPct = Math.min(100, Math.max(0, num(it.discPct)));
-      const rate = num(rateType === "net" ? p.netRate : rateType === "pts" ? p.pts : p.ptr);
+      const useCustom = rateType === "custom" || it.customRate === true;
+      let rate: number;
+      if (useCustom) {
+        const typed = num(it.rate);
+        if (typed > 0) {
+          rate = round2(typed);
+        } else {
+          const lastRate = num(((histByProd.get(pid)?.entries as Array<Record<string, unknown>> | undefined)?.[0])?.rate);
+          const mrp = validBatch ? (num(validBatch.mrp) || num(p.mrp)) : num(p.mrp);
+          rate = lastRate > 0 ? round2(lastRate) : round2(mrp);
+        }
+      } else {
+        rate = validBatch
+          ? num(rateType === "net" ? (num(validBatch.netRate) || p.netRate) : rateType === "pts" ? (num(validBatch.pts) || p.pts) : (num(validBatch.ptr) || p.ptr))
+          : num(rateType === "net" ? p.netRate : rateType === "pts" ? p.pts : p.ptr);
+      }
       const gstPct = num(p.gstPct);
       const gross = qty * rate;
       const disc = (gross * discPct) / 100;
       const taxable = gross - disc;
       const gst = (taxable * gstPct) / 100;
       return {
-        productId: str(it.productId), productName: str(p.name), packing: str(p.packing),
+        productId: pid, productName: str(p.name), packing: str(p.packing),
+        ...(validBatch ? {
+          batchId: bid,
+          batchNo: str(validBatch.batchNo),
+          expiry: str(validBatch.expiryLabel),
+          mrp: num(validBatch.mrp) || num(p.mrp),
+        } : {}),
+        ...(useCustom ? { customRate: true } : {}),
         qty, free, rate, discPct, gstPct,
         gross: round2(gross), discount: round2(disc), gst: round2(gst), amount: round2(taxable + gst),
       };
@@ -208,7 +239,12 @@ export const setOrderStatus = onCall(async (req) => {
         const p = prods.get(str(it.productId)) ?? {};
         let need = num(it.qty) + num(it.free);
         const alloc: Array<Record<string, any>> = [];
-        for (const b of pool.get(str(it.productId)) ?? []) {
+        const allBatches = pool.get(str(it.productId)) ?? [];
+        const prefId = str(it.batchId);
+        const ordered = prefId
+          ? [...allBatches.filter((b) => b.id === prefId), ...allBatches.filter((b) => b.id !== prefId)]
+          : allBatches;
+        for (const b of ordered) {
           if (need <= 0) break;
           const avail = num(b.stock) - (taken.get(b.id) ?? 0);
           if (avail <= 0) continue;

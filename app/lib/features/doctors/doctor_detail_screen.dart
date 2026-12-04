@@ -23,7 +23,14 @@ class DoctorDetailScreen extends ConsumerWidget {
     final doc = ref.watch(doctorProvider(id));
     final visits = ref.watch(_doctorVisitsProvider(id));
     final d = doc.value;
-    final party = d == null || d.relatedPartyId.isEmpty ? null : ref.watch(partyProvider(d.relatedPartyId)).value;
+    final allParties = ref.watch(partiesProvider).value ?? const <Party>[];
+    final linkedIds = <String>{
+      if (d != null) ...d.relatedPartyIds,
+      if (d != null && d.relatedPartyId.isNotEmpty) d.relatedPartyId,
+    };
+    final linkedParties = d == null
+        ? const <Party>[]
+        : allParties.where((p) => linkedIds.contains(p.id) || p.relatedDoctorId == d.id).toList();
 
     return PremiumPage(
       title: d?.name ?? 'Doctor',
@@ -74,30 +81,31 @@ class DoctorDetailScreen extends ConsumerWidget {
               ).stagger(1),
             ),
           ),
-          if (party != null) ...[
-            const SliverToBoxAdapter(child: SectionHeader('Related party')),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: GlassCard(
-                  onTap: () => context.push('/party/${party.id}'),
-                  child: Row(children: [
-                    const IconBubble(icon: Icons.storefront_rounded),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(party.name, style: const TextStyle(fontWeight: FontWeight.w700)),
-                        Text(party.areaName, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+          if (linkedParties.isNotEmpty) ...[
+            SliverToBoxAdapter(child: SectionHeader('Related ${linkedParties.length == 1 ? 'party' : 'parties (${linkedParties.length})'}')),
+            for (final (i, party) in linkedParties.indexed)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: GlassCard(
+                    onTap: () => context.push('/party/${party.id}'),
+                    child: Row(children: [
+                      const IconBubble(icon: Icons.storefront_rounded),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(party.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                          Text(party.areaName, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                        ]),
+                      ),
+                      Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                        const Text('Outstanding', style: TextStyle(color: AppColors.textMuted, fontSize: 11)),
+                        Text(inr(party.outstanding), style: TextStyle(fontWeight: FontWeight.w800, color: party.outstanding > 0 ? AppColors.danger : AppColors.primary)),
                       ]),
-                    ),
-                    Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                      const Text('Outstanding', style: TextStyle(color: AppColors.textMuted, fontSize: 11)),
-                      Text(inr(party.outstanding), style: TextStyle(fontWeight: FontWeight.w800, color: party.outstanding > 0 ? AppColors.danger : AppColors.primary)),
                     ]),
-                  ]),
-                ).stagger(2),
+                  ).stagger(2 + i),
+                ),
               ),
-            ),
           ],
           SliverToBoxAdapter(child: SectionHeader('Visit history', action: 'See all', onAction: () => context.push('/visits?doctorId=$id'))),
           AsyncSliver(

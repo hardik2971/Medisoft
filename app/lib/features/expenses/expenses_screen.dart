@@ -332,12 +332,13 @@ class _EntrySheetState extends ConsumerState<_EntrySheet> {
               ),
             ),
             const SizedBox(height: 14),
-            PickerField(
+            DateField(
               label: 'Date',
               icon: Icons.event_rounded,
-              value: fmtDate(_date),
-              onTap: () async {
-                final d = await pickDate(context, initial: _date, first: DateTime(2020), last: DateTime.now().add(const Duration(days: 31)));
+              value: _date,
+              firstDate: DateTime(2020),
+              lastDate: DateTime.now().add(const Duration(days: 31)),
+              onChanged: (d) {
                 if (d != null) setState(() => _date = d);
               },
             ),

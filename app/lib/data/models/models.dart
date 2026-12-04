@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../../core/utils/formatters.dart';
+
 DateTime? _ts(dynamic v) => v is Timestamp ? v.toDate() : (v is DateTime ? v : null);
 double _d(dynamic v) => v is num ? v.toDouble() : double.tryParse('${v ?? ''}') ?? 0;
 int _i(dynamic v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}') ?? 0;
@@ -107,6 +109,8 @@ class Doctor {
   final String email;
   final String relatedPartyId;
   final String relatedPartyName;
+  final List<String> relatedPartyIds;
+  final List<String> relatedPartyNames;
   final double commissionPct;
   final String createdBy;
   final bool active;
@@ -129,6 +133,8 @@ class Doctor {
     this.email = '',
     this.relatedPartyId = '',
     this.relatedPartyName = '',
+    this.relatedPartyIds = const [],
+    this.relatedPartyNames = const [],
     this.commissionPct = 0,
     this.createdBy = '',
     this.active = true,
@@ -154,6 +160,8 @@ class Doctor {
       email: _s(m['email']),
       relatedPartyId: _s(m['relatedPartyId']),
       relatedPartyName: _s(m['relatedPartyName']),
+      relatedPartyIds: List<String>.from(m['relatedPartyIds'] ?? const []),
+      relatedPartyNames: List<String>.from(m['relatedPartyNames'] ?? const []),
       commissionPct: _d(m['commissionPct']),
       createdBy: _s(m['createdBy']),
       active: m['active'] != false,
@@ -178,6 +186,8 @@ class Doctor {
         'email': email,
         'relatedPartyId': relatedPartyId,
         'relatedPartyName': relatedPartyName,
+        'relatedPartyIds': relatedPartyIds,
+        'relatedPartyNames': relatedPartyNames,
         'commissionPct': commissionPct,
         'active': active,
         'updatedAt': FieldValue.serverTimestamp(),
@@ -315,19 +325,30 @@ class TourPlanDay {
       };
 }
 
-/// Party / order rate type. Firestore values: "net", "retail" (shown as PTR), "pts".
-enum RateType { net, retail, pts }
+/// Party / order rate type. Firestore values: "net", "retail" (shown as PTR), "pts", "custom" (shown as Prev rate).
+enum RateType { net, retail, pts, custom }
 
 RateType rateTypeFrom(dynamic v) => switch ('${v ?? ''}'.toLowerCase()) {
       'retail' || 'ptr' => RateType.retail,
       'pts' => RateType.pts,
+      'custom' || 'new' || 'new rate' || 'prev' || 'prev rate' => RateType.custom,
       _ => RateType.net,
     };
 
 extension RateTypeX on RateType {
-  /// Short label: Net / PTR / PTS.
-  String get short => switch (this) { RateType.net => 'Net', RateType.retail => 'PTR', RateType.pts => 'PTS' };
-  String get label => switch (this) { RateType.net => 'Net rate', RateType.retail => 'PTR', RateType.pts => 'PTS' };
+  /// Short label: Net / PTR / PTS / Prev rate.
+  String get short => switch (this) {
+        RateType.net => 'Net',
+        RateType.retail => 'PTR',
+        RateType.pts => 'PTS',
+        RateType.custom => 'Prev rate',
+      };
+  String get label => switch (this) {
+        RateType.net => 'Net rate',
+        RateType.retail => 'PTR',
+        RateType.pts => 'PTS',
+        RateType.custom => 'Prev rate',
+      };
 }
 
 /// Parses a scheme like "10+1" → (buy: 10, free: 1). Returns null when empty/invalid.
@@ -503,7 +524,7 @@ class Product {
     this.active = true,
   });
 
-  double rateFor(RateType t) => switch (t) { RateType.net => netRate, RateType.retail => ptr, RateType.pts => pts };
+  double rateFor(RateType t) => switch (t) { RateType.net => netRate, RateType.retail => ptr, RateType.pts => pts, RateType.custom => mrp };
 
   factory Product.fromDoc(DocumentSnapshot d) {
     final m = (d.data() as Map<String, dynamic>?) ?? {};
@@ -567,6 +588,7 @@ class Batch {
   final double mrp;
   final double ptr;
   final double pts;
+  final double netRate;
   final double purchaseRate;
   final int stock;
   final String supplierName;
@@ -581,14 +603,37 @@ class Batch {
     this.mrp = 0,
     this.ptr = 0,
     this.pts = 0,
+    this.netRate = 0,
     this.purchaseRate = 0,
     this.stock = 0,
     this.supplierName = '',
   });
 
+  double rateFor(RateType t, Product p) {
+    final v = switch (t) {
+      RateType.net => netRate,
+      RateType.retail => ptr,
+      RateType.pts => pts,
+      RateType.custom => mrp > 0 ? mrp : p.mrp,
+    };
+    return v > 0 ? v : p.rateFor(t);
+  }
+
+  DateTime? get effectiveExpiry {
+    if (expiry != null) return DateTime(expiry!.year, expiry!.month + 1, 0, 23, 59, 59);
+    final m = RegExp(r'^(\d{1,2})\s*[/-]\s*(\d{2,4})$').firstMatch(expiryLabel.trim());
+    if (m != null) {
+      final mo = int.tryParse(m.group(1)!) ?? 0;
+      var yr = int.tryParse(m.group(2)!) ?? 0;
+      if (yr < 100) yr += 2000;
+      if (mo >= 1 && mo <= 12) return DateTime(yr, mo + 1, 0, 23, 59, 59);
+    }
+    return null;
+  }
+
   /// 2 = expired, 1 = near expiry (≤ 6 months), 0 = OK.
   int get expiryLevel {
-    final e = expiry;
+    final e = effectiveExpiry;
     if (e == null) return 0;
     final now = DateTime.now();
     if (e.isBefore(now)) return 2;
@@ -596,7 +641,7 @@ class Batch {
     return 0;
   }
 
-  String get expiryText => expiryLabel.isNotEmpty ? expiryLabel : (expiry == null ? '-' : '${expiry!.month.toString().padLeft(2, '0')}/${expiry!.year}');
+  String get expiryText => fmtExpiry(expiryLabel, expiry);
   double get value => stock * ptr;
 
   factory Batch.fromDoc(DocumentSnapshot d) {
@@ -611,6 +656,7 @@ class Batch {
       mrp: _d(m['mrp']),
       ptr: _d(m['ptr']),
       pts: _d(m['pts']),
+      netRate: _d(m['netRate']),
       purchaseRate: _d(m['purchaseRate']),
       stock: _i(m['stock']),
       supplierName: _s(m['supplierName']),
@@ -618,7 +664,7 @@ class Batch {
   }
 }
 
-int compareExpiry(Batch a, Batch b) => (a.expiry ?? DateTime(9999)).compareTo(b.expiry ?? DateTime(9999));
+int compareExpiry(Batch a, Batch b) => (a.effectiveExpiry ?? DateTime(9999)).compareTo(b.effectiveExpiry ?? DateTime(9999));
 
 class OrderItem {
   final String productId;
@@ -627,11 +673,13 @@ class OrderItem {
   final int qty;
   final int free;
   final double rate;
+  final bool customRate;
   final double discPct;
   final double gstPct;
-  // Filled server-side when the order is billed.
+  // Filled server-side when the order is billed (or pre-selected by batch).
+  final String batchId;
   final String batchNo;
-  final String expiry; // "MM/YYYY"
+  final String expiry; // "MM/YY"
   final double mrp;
   final String hsn;
   final String mfg;
@@ -644,8 +692,10 @@ class OrderItem {
     required this.qty,
     this.free = 0,
     required this.rate,
+    this.customRate = false,
     this.discPct = 0,
     this.gstPct = 0,
+    this.batchId = '',
     this.batchNo = '',
     this.expiry = '',
     this.mrp = 0,
@@ -660,18 +710,20 @@ class OrderItem {
   double get gst => taxable * gstPct / 100;
   double get amount => taxable + gst;
 
-  OrderItem copyWith({int? qty, int? free, double? rate, double? discPct}) => OrderItem(
+  OrderItem copyWith({int? qty, int? free, double? rate, bool? customRate, double? discPct, String? batchId, String? batchNo, String? expiry, double? mrp}) => OrderItem(
         productId: productId,
         productName: productName,
         packing: packing,
         qty: qty ?? this.qty,
         free: free ?? this.free,
         rate: rate ?? this.rate,
+        customRate: customRate ?? this.customRate,
         discPct: discPct ?? this.discPct,
         gstPct: gstPct,
-        batchNo: batchNo,
-        expiry: expiry,
-        mrp: mrp,
+        batchId: batchId ?? this.batchId,
+        batchNo: batchNo ?? this.batchNo,
+        expiry: expiry ?? this.expiry,
+        mrp: mrp ?? this.mrp,
         hsn: hsn,
         mfg: mfg,
         shortQty: shortQty,
@@ -684,8 +736,10 @@ class OrderItem {
         qty: _i(m['qty']),
         free: _i(m['free']),
         rate: _d(m['rate']),
+        customRate: m['customRate'] == true,
         discPct: _d(m['discPct']),
         gstPct: _d(m['gstPct']),
+        batchId: _s(m['batchId']),
         batchNo: _s(m['batchNo']),
         expiry: _s(m['expiry']),
         mrp: _d(m['mrp']),
@@ -698,9 +752,11 @@ class OrderItem {
         'productId': productId,
         'productName': productName,
         'packing': packing,
+        if (batchId.isNotEmpty) 'batchId': batchId,
         'qty': qty,
         'free': free,
         'rate': rate,
+        if (customRate) 'customRate': true,
         'discPct': discPct,
         'gstPct': gstPct,
         'amount': amount,

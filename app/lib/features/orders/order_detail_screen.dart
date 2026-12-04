@@ -136,7 +136,7 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
                           const SizedBox(height: 6),
                           Wrap(spacing: 6, runSpacing: 4, children: [
                             if (it.batchNo.isNotEmpty) Pill('Batch ${it.batchNo}', color: AppColors.accent, icon: Icons.qr_code_2_rounded),
-                            if (it.expiry.isNotEmpty) Pill('Exp ${it.expiry}', color: AppColors.violet, icon: Icons.event_rounded),
+                            if (it.expiry.isNotEmpty) Pill('Exp ${fmtExpiry(it.expiry)}', color: AppColors.violet, icon: Icons.event_rounded),
                             if (it.mrp > 0) Pill('MRP ₹${it.mrp}', color: AppColors.textMuted),
                             if (it.shortQty > 0) Pill('Short ${it.shortQty}', color: AppColors.danger, icon: Icons.warning_amber_rounded),
                           ]),

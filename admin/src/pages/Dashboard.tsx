@@ -10,7 +10,7 @@ import {
 
 import { Badge, Card, ChartCard, ErrorBox, Skeleton, StatCard, statusColor } from "../components/ui";
 import { api } from "../firebase";
-import { fmtDateTime, inr, inrShort, monthLabel, num } from "../lib/format";
+import { fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, monthLabel, num } from "../lib/format";
 import { ALL_NAV } from "../nav";
 
 type NV = { name: string; value: number };
@@ -65,7 +65,7 @@ export default function Dashboard() {
         <motion.div className="absolute -bottom-32 left-1/3 size-72 rounded-full bg-white/10" animate={{ scale: [1, 1.12, 1] }} transition={{ duration: 10, repeat: Infinity }} />
         <div className="relative flex flex-wrap items-end gap-6">
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold text-white/80">{greet} 👋 · {new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</div>
+            <div className="text-sm font-semibold text-white/80">{greet} 👋 · {new Date().toLocaleDateString("en-IN", { weekday: "long" })} · {fmtDate(new Date())}</div>
             <div className="mt-3 text-sm text-white/80">Sales this financial year</div>
             <div className="text-4xl font-extrabold tracking-tight lg:text-5xl">{d ? inrShort(k.fySales) : "—"}</div>
             <div className="mt-4 flex flex-wrap gap-2 text-xs font-semibold">
@@ -158,7 +158,7 @@ export default function Dashboard() {
           <div className="mb-3 flex items-center justify-between"><div className="font-bold">Expiring soonest</div><Link to="/expiry" className="text-xs font-bold text-brand-700">All near-expiry →</Link></div>
           <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
             {d.expiryList.map((b) => (
-              <div key={b.name + b.batch} className="rounded-xl border border-amber-100 bg-amber-50/50 px-3 py-2.5"><div className="truncate text-sm font-bold">{b.name}</div><div className="text-xs text-muted">Batch {b.batch} · <b className="text-amber-700">Exp {b.expiry}</b> · {num(b.stock)} units</div></div>
+              <div key={b.name + b.batch} className="rounded-xl border border-amber-100 bg-amber-50/50 px-3 py-2.5"><div className="truncate text-sm font-bold">{b.name}</div><div className="text-xs text-muted">Batch {b.batch} · <b className="text-amber-700">Exp {fmtExpiry(b.expiry)}</b> · {num(b.stock)} units</div></div>
             ))}
           </div>
         </Card>
@@ -176,7 +176,7 @@ export default function Dashboard() {
                   </defs>
                   <CartesianGrid strokeDasharray="4 4" stroke="#eef2f7" vertical={false} />
                   <XAxis dataKey="label" tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
-                  <YAxis tickFormatter={money} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={70} />
+                  <YAxis tickFormatter={money} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={90} />
                   <Tooltip {...tip} formatter={(v) => inr(v as number)} />
                   <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
                   <Area type="monotone" name="Sales" dataKey="sales" stroke="#10b981" strokeWidth={3} fill="url(#gs)" animationDuration={1400} />
@@ -210,11 +210,11 @@ export default function Dashboard() {
 
           <ChartCard title="Daily sales" subtitle="Last 30 billing days" delay={0.1}>
             <ResponsiveContainer width="100%" height={220}>
-              <BarChart data={d.daily.map((x) => ({ ...x, label: x.day.slice(8) + "/" + x.day.slice(5, 7) }))}>
+              <BarChart data={d.daily.map((x) => ({ ...x, label: fmtDate(x.day) }))}>
                 <defs><linearGradient id="gd" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#10b981" /><stop offset="100%" stopColor="#0ea5e9" /></linearGradient></defs>
                 <CartesianGrid strokeDasharray="4 4" stroke="#eef2f7" vertical={false} />
                 <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
-                <YAxis tickFormatter={money} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={70} />
+                <YAxis tickFormatter={money} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={90} />
                 <Tooltip {...tip} formatter={(v) => inr(v as number)} />
                 <Bar dataKey="sales" name="Sales" fill="url(#gd)" radius={[8, 8, 0, 0]} animationDuration={1200} />
               </BarChart>
@@ -275,7 +275,7 @@ export default function Dashboard() {
                 <BarChart data={d.weekday}>
                   <CartesianGrid strokeDasharray="4 4" stroke="#eef2f7" vertical={false} />
                   <XAxis dataKey="name" tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
-                  <YAxis tickFormatter={money} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={64} />
+                  <YAxis tickFormatter={money} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={88} />
                   <Tooltip {...tip} formatter={(v) => inr(v as number)} />
                   <Bar dataKey="value" name="Sales" radius={[8, 8, 0, 0]} animationDuration={1200}>
                     {d.weekday.map((_, i) => <Cell key={i} fill={PALETTE[(i + 2) % PALETTE.length]} />)}
@@ -331,7 +331,7 @@ export default function Dashboard() {
                   {d.recent.map((r, i) => (
                     <motion.tr key={r.id} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.2 + i * 0.04 }} className="hover:bg-brand-50/50">
                       <td className="td font-bold text-brand-700">{r.no}</td>
-                      <td className="td"><div className="font-semibold">{r.party}</div><div className="text-xs text-muted">{r.mr} · {r.date}</div></td>
+                      <td className="td"><div className="font-semibold">{r.party}</div><div className="text-xs text-muted">{r.mr} · {fmtDate(r.date)}</div></td>
                       <td className="td"><Badge color={statusColor(r.status)}>{r.status}</Badge></td>
                       <td className="td text-right font-bold tabular-nums">{inr(r.total)}</td>
                     </motion.tr>

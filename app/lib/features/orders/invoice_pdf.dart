@@ -5,6 +5,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
+import '../../core/utils/formatters.dart';
 import '../../data/models/models.dart';
 import '../../data/repository.dart';
 
@@ -60,7 +61,7 @@ class InvoicePdf {
   static final _money = NumberFormat('#,##,##0.00', 'en_IN');
   static String _m(num v) => _money.format(v);
   static String _q(num v) => v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(2);
-  static String _date(DateTime? d) => d == null ? '-' : DateFormat('dd/MM/yyyy').format(d);
+  static String _date(DateTime? d) => d == null ? '-' : DateFormat('dd/MM/yy').format(d);
 
   /// The built-in Helvetica only covers Latin-1 — map/strip everything else.
   static String _clean(String s) => s
@@ -127,7 +128,7 @@ class InvoicePdf {
           cell(it.hsn, 2),
           cell(it.mfg, 3),
           cell(it.packing, 4),
-          cell(it.expiry, 5),
+          cell(fmtExpiry(it.expiry), 5),
           cell(it.batchNo, 6),
           cell(it.mrp > 0 ? _m(it.mrp) : '', 7),
           cell(_q(it.qty), 8),

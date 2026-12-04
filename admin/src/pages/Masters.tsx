@@ -10,7 +10,7 @@ import { Avatar, Badge, Card, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, St
 import { api, db } from "../firebase";
 import { byId, invalidate, notifyChanged, useCollection, type Doc } from "../lib/data";
 import { useAuth } from "../auth";
-import { fmtDate, inr, inrShort, num } from "../lib/format";
+import { fmtDate, fmtExpiry, inr, inrShort, num } from "../lib/format";
 
 const rateLabel = (r?: string) => RATE_LABEL[r ?? "net"] ?? "Net";
 const approvalOf = (p: Doc) => (p.approval ?? "approved") as string;
@@ -18,16 +18,26 @@ const approvalOf = (p: Doc) => (p.approval ?? "approved") as string;
 // =========================================================== Parties
 export function Parties() {
   const { data, error } = useCollection("parties");
+  const doctors = useCollection("doctors");
   const { open: openForm } = useForms();
   const [open, setOpen] = useState<Doc | null>(null);
   const [params] = useSearchParams();
   const [type, setType] = useState("all");
   const [appr, setAppr] = useState(params.get("approval") ?? "all");
+  const drByParty = useMemo(() => {
+    const m = new Map<string, string>();
+    (doctors.data ?? []).forEach((d) => {
+      if (d.active !== false && d.relatedPartyId && !m.has(d.relatedPartyId)) m.set(d.relatedPartyId, d.name);
+    });
+    return m;
+  }, [doctors.data]);
+  const drName = (p: Doc) => String(p.relatedDoctorName || drByParty.get(p.id) || "");
   const rows = useMemo(() => (data ?? []).filter((p) => p.active !== false && (type === "all" || p.partyType === type) && (appr === "all" || approvalOf(p) === appr)), [data, type, appr]);
   const pendingCount = (data ?? []).filter((p) => approvalOf(p) === "pending").length;
   const cols: Column<Doc>[] = [
     { key: "name", label: "Party", render: (p) => <div className="flex items-center gap-3"><Avatar name={p.name} size={32} /><div><div className="font-semibold">{p.name}</div><div className="flex items-center gap-1 text-xs text-muted">{p.code}{approvalOf(p) !== "approved" && <Badge color={statusColor(approvalOf(p))}>{approvalOf(p) === "pending" ? "awaiting approval" : "rejected"}</Badge>}</div></div></div> },
     { key: "partyType", label: "Type", render: (p) => <Badge color={p.partyType === "Doctor" ? "violet" : p.partyType === "Hospital" ? "blue" : "gray"}>{p.partyType}</Badge> },
+    { key: "relatedDoctorName", label: "Doctor", value: (p) => drName(p), render: (p) => (drName(p) ? <span className="font-medium text-violet-700">{drName(p)}</span> : "—") },
     { key: "areaName", label: "Area" },
     { key: "mrName", label: "Salesman" },
     { key: "mobile", label: "Mobile" },
@@ -50,7 +60,7 @@ export function Parties() {
         <StatCard label="Awaiting approval" value={pendingCount} icon={ShieldCheck} tone="amber" delay={0.15} onClick={() => setAppr("pending")} />
       </div>
       {error && <ErrorBox error={error} />}
-      <DataTable rows={data ? rows : null} columns={cols} onRowClick={setOpen} exportName="parties" initialSort={{ key: "name", dir: "asc" }} searchPlaceholder="Search name, area, GSTIN, mobile…"
+      <DataTable rows={data ? rows : null} columns={cols} onRowClick={setOpen} exportName="parties" initialSort={{ key: "name", dir: "asc" }} searchPlaceholder="Search name, doctor, area, GSTIN, mobile…"
         toolbar={
           <div className="flex flex-wrap gap-2">
           <select className="input w-auto py-2" value={appr} onChange={(e) => setAppr(e.target.value)}>
@@ -61,12 +71,12 @@ export function Parties() {
           </select>
           </div>
         } />
-      <PartyDrawer party={open} onClose={() => setOpen(null)} />
+      <PartyDrawer party={open} drName={open ? drName(open) : ""} onClose={() => setOpen(null)} />
     </>
   );
 }
 
-function PartyDrawer({ party, onClose }: { party: Doc | null; onClose: () => void }) {
+function PartyDrawer({ party, drName, onClose }: { party: Doc | null; drName: string; onClose: () => void }) {
   const [tab, setTab] = useState<"info" | "bills" | "history" | "receipts">("info");
   const [extra, setExtra] = useState<{ bills: Doc[]; history: Doc[]; receipts: Doc[] } | null>(null);
   useEffect(() => {
@@ -134,14 +144,14 @@ function PartyDrawer({ party, onClose }: { party: Doc | null; onClose: () => voi
               <KV label="Discount" value={p.discountPct ? `${p.discountPct}%` : ""} />
               <KV label="Credit limit" value={p.creditLimit ? inr(p.creditLimit) : ""} />
               <KV label="Due days" value={p.dueDays || ""} />
-              <KV label="Related doctor" value={p.relatedDoctorName} />
+              <KV label="Related doctor" value={drName} />
               <KV label="Bill stop" value={p.billStop ? <Badge color="red">Stopped</Badge> : ""} />
             </div>
           )}
           {tab !== "info" && !extra && <div className="py-10 text-center text-muted">Loading…</div>}
           {tab === "bills" && extra && (extra.bills.length ? extra.bills.map((o) => (
             <div key={o.id} className="flex items-center justify-between border-b border-slate-100 py-2.5 text-sm">
-              <div><b className="text-brand-700">{o.billNo || "#" + o.orderNo}</b> <span className="text-muted">· {o.dateKey} · {o.items?.length} items</span></div>
+              <div><b className="text-brand-700">{o.billNo || "#" + o.orderNo}</b> <span className="text-muted">· {fmtDate(o.dateKey)} · {o.items?.length} items</span></div>
               <div className="flex items-center gap-2">{o.isReturn ? <Badge color="violet">return</Badge> : <Badge color={statusColor(o.status)}>{o.status}</Badge>}<b>{inr(o.total)}</b></div>
             </div>
           )) : <Empty title="No bills" />)}
@@ -188,7 +198,7 @@ export function Products() {
     { key: "purchaseRate", label: "Purchase", align: "right", value: (p) => Number(p.purchaseRate) || 0, render: (p) => inr(p.purchaseRate) },
     { key: "landingCost", label: "Landing", align: "right", value: (p) => Number(p.landingCost) || 0, render: (p) => inr(p.landingCost) },
     { key: "gstPct", label: "GST S/P", align: "right", value: (p) => Number(p.gstPct) || 0, render: (p) => `${p.gstPct ?? 0} / ${p.purchaseGstPct ?? p.gstPct ?? 0}` },
-    { key: "batchNo", label: "Batch / Exp", render: (p) => <span className="text-xs">{p.batchNo || "—"}<br /><span className="text-muted">{p.expiry}</span></span> },
+    { key: "batchNo", label: "Batch / Exp", render: (p) => <span className="text-xs">{p.batchNo || "—"}<br /><span className="text-muted">{p.expiry ? fmtExpiry(p.expiry) : ""}</span></span> },
     { key: "stock", label: "Stock", align: "right", value: (p) => Number(p.stock) || 0, render: (p) => <Badge color={p.stock <= 0 ? "red" : p.stock <= 50 ? "amber" : "green"}>{num(p.stock)}</Badge> },
     { key: "edit", label: "", render: (p) => <button className="rounded-lg p-1.5 text-muted hover:bg-brand-50 hover:text-brand-700" onClick={(e) => { e.stopPropagation(); openForm("product", p); }}><Pencil className="size-4" /></button> },
   ];
@@ -257,17 +267,42 @@ export function Doctors() {
     (rules.data ?? []).forEach((r) => m.set(r.drCode, (m.get(r.drCode) ?? 0) + 1));
     return m;
   }, [rules.data]);
+  const pMap = byId(products.data), ptMap = byId(parties.data);
+  const linkedParties = (d: Doc) => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const add = (name?: string) => { const n = String(name ?? "").trim(); if (n && !seen.has(n)) { seen.add(n); out.push(n); } };
+    (parties.data ?? []).filter((p) => p.active !== false && p.relatedDoctorId === d.id).forEach((p) => add(p.name));
+    if (Array.isArray(d.relatedPartyIds)) d.relatedPartyIds.forEach((id: string) => add(ptMap.get(id)?.name));
+    if (Array.isArray(d.relatedPartyNames)) d.relatedPartyNames.forEach((n: string) => add(n));
+    if (d.relatedPartyId) add(ptMap.get(d.relatedPartyId)?.name);
+    add(d.relatedPartyName);
+    return out;
+  };
   const rows = (data ?? []).filter((d) => d.active !== false);
   const cols: Column<Doc>[] = [
     { key: "name", label: "Doctor", render: (d) => <div className="flex items-center gap-3"><Avatar name={d.name} size={32} /><div><div className="font-semibold">{d.name}</div><div className="text-xs text-muted">{d.code || d.degree}</div></div></div> },
     { key: "areaName", label: "Area" },
-    { key: "relatedPartyName", label: "Linked party" },
+    {
+      key: "relatedPartyName",
+      label: "Linked parties",
+      value: (d) => linkedParties(d).join(", "),
+      render: (d) => {
+        const list = linkedParties(d);
+        if (!list.length) return "—";
+        return (
+          <div className="flex max-w-72 flex-wrap gap-1">
+            {list.slice(0, 3).map((n) => <Badge key={n} color="blue">{n}</Badge>)}
+            {list.length > 3 && <Badge>+{list.length - 3}</Badge>}
+          </div>
+        );
+      },
+    },
     { key: "commissionPct", label: "Default %", align: "right", render: (d) => (d.commissionPct ? <Badge color="violet">{d.commissionPct}%</Badge> : "—") },
     { key: "rules", label: "Product rules", align: "right", value: (d) => ruleCount.get(d.id) ?? 0 },
     { key: "visitCount", label: "Visits", align: "right", value: (d) => Number(d.visitCount) || 0 },
     { key: "lastVisitAt", label: "Last visit", value: (d) => d.lastVisitAt?.seconds ?? 0, render: (d) => fmtDate(d.lastVisitAt) },
   ];
-  const pMap = byId(products.data), ptMap = byId(parties.data);
   const myRules = (rules.data ?? []).filter((r) => r.drCode === open?.id);
   return (
     <>
@@ -286,12 +321,12 @@ export function Doctors() {
               <KV label="Doctor code" value={open.code} />
               <KV label="Degree" value={open.degree} />
               <KV label="Mobile" value={open.mobile} />
-              <KV label="Linked party" value={open.relatedPartyName} />
+              <KV label="Linked parties" value={linkedParties(open).length ? <div className="flex flex-wrap gap-1.5">{linkedParties(open).map((n) => <Badge key={n} color="blue">{n}</Badge>)}</div> : ""} />
               <KV label="Default commission" value={open.commissionPct ? `${open.commissionPct}%` : ""} />
               <KV label="Birthdate" value={open.birthDate ? fmtDate(open.birthDate) : ""} />
               <KV label="Anniversary" value={open.anniversaryDate ? fmtDate(open.anniversaryDate) : ""} />
             </div>
-            <div className="overflow-hidden rounded-xl border border-line">
+            <div className="overflow-x-auto rounded-xl border border-line">
               <table className="w-full text-sm">
                 <thead><tr><th className="th cursor-default">Party</th><th className="th cursor-default">Product</th><th className="th cursor-default text-right">%</th></tr></thead>
                 <tbody>

@@ -6,6 +6,7 @@ import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { DateRange } from "../components/DataTable";
+import { DateInput } from "../components/DateInput";
 import { SearchSelect } from "../components/Forms";
 import { Badge, Card, ChartCard, Empty, ErrorBox, Modal, PageHeader, StatCard, Toast } from "../components/ui";
 import { api } from "../firebase";
@@ -50,7 +51,7 @@ function BookPage({ book }: { book: Book }) {
     let bal = opening;
     const ledger: Doc[] = inRange.map((e) => { bal += sign(e); return { ...e, balance: bal } as Doc; });
     const byDay = new Map<string, { day: string; receipts: number; payments: number }>();
-    inRange.forEach((e) => { const d = byDay.get(e.dateKey) ?? { day: e.dateKey.slice(8) + "/" + e.dateKey.slice(5, 7), receipts: 0, payments: 0 }; d[e.type === "receipt" ? "receipts" : "payments"] += Number(e.amount) || 0; byDay.set(e.dateKey, d); });
+    inRange.forEach((e) => { const d = byDay.get(e.dateKey) ?? { day: fmtDate(e.dateKey), receipts: 0, payments: 0 }; d[e.type === "receipt" ? "receipts" : "payments"] += Number(e.amount) || 0; byDay.set(e.dateKey, d); });
     return { opening, receipts, payments, rTot, pTot, closing: opening + rTot - pTot, ledger: needle ? ledger.filter((e) => shown.includes(e)) : ledger, chart: [...byDay.entries()].sort().map(([, v]) => v) };
   }, [data, acc, from, to, q]);
 
@@ -158,7 +159,7 @@ function BookPage({ book }: { book: Book }) {
             <BarChart data={calc.chart}>
               <CartesianGrid strokeDasharray="4 4" stroke="#eef2f7" vertical={false} />
               <XAxis dataKey="day" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
-              <YAxis tickFormatter={(v) => inrShort(v)} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={60} />
+              <YAxis tickFormatter={(v) => inrShort(v)} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={84} />
               <Tooltip formatter={(v) => inr(v as number)} contentStyle={{ borderRadius: 12 }} /><Legend />
               <Bar dataKey="receipts" name="Receipts" fill="#10b981" radius={[5, 5, 0, 0]} />
               <Bar dataKey="payments" name="Payments" fill="#f43f5e" radius={[5, 5, 0, 0]} />
@@ -232,7 +233,7 @@ function EntryForm({ book, accId, kind, onDone }: { book: Book; accId?: string; 
         </>
       )}
       <label><span className="label">Amount ₹ *</span><input name="amount" type="number" step="0.01" min={0.01} required className="input text-lg font-bold" autoFocus /></label>
-      <label><span className="label">Date</span><input name="date" type="date" defaultValue={iso(new Date())} className="input" /></label>
+      <label><span className="label">Date</span><DateInput name="date" defaultValue={iso(new Date())} required /></label>
       {book === "bank" && kind !== "contra" && (
         <>
           <label><span className="label">Mode</span><select name="mode" className="input">{["NEFT", "RTGS", "IMPS", "UPI", "Cheque", "Bank"].map((m) => <option key={m}>{m}</option>)}</select></label>

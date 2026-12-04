@@ -57,14 +57,99 @@ class Repo {
   Stream<List<Doctor>> doctors() => _doctors.where('active', isEqualTo: true).orderBy('nameLower').snapshots().map((s) => s.docs.map(Doctor.fromDoc).toList());
   Stream<Doctor?> doctor(String id) => _doctors.doc(id).snapshots().map((d) => d.exists ? Doctor.fromDoc(d) : null);
 
-  Future<String> saveDoctor(Doctor d) async {
-    final map = d.toMap();
+  Future<String> saveDoctor(Doctor d, {bool isAdmin = false, List<String> prevPartyIds = const []}) async {
+    final uid = auth.currentUser?.uid;
+    final docRef = d.id.isEmpty ? _doctors.doc() : _doctors.doc(d.id);
+    final ids = [...d.relatedPartyIds];
+    final names = [...d.relatedPartyNames];
+    var selfCreatedId = '';
+
     if (d.id.isEmpty) {
-      final ref = await _doctors.add({...map, 'createdBy': auth.currentUser?.uid, 'createdAt': FieldValue.serverTimestamp(), 'visitCount': 0});
-      return ref.id;
+      final selfName = '${d.name.trim()} - SELF';
+      final existing = await _parties.where('nameLower', isEqualTo: selfName.toLowerCase()).limit(1).get();
+      if (existing.docs.isNotEmpty) {
+        final ex = existing.docs.first;
+        if (!ids.contains(ex.id)) {
+          ids.insert(0, ex.id);
+          names.insert(0, (ex.data()['name'] as String?) ?? selfName);
+        }
+      } else {
+        final selfRef = _parties.doc();
+        selfCreatedId = selfRef.id;
+        await selfRef.set({
+          'name': selfName,
+          'nameLower': selfName.toLowerCase(),
+          'contactPerson': d.name.trim(),
+          'mobile': d.mobile,
+          'email': d.email,
+          'address': d.address,
+          'areaId': d.areaId,
+          'areaName': d.areaName,
+          'discountPct': 0,
+          'gstNo': '',
+          'panNo': '',
+          'dlNo1': '',
+          'dlNo2': '',
+          'rateType': 'net',
+          'scheme': '',
+          'partyType': 'Doctor',
+          'relatedDoctorId': docRef.id,
+          'relatedDoctorName': d.name.trim(),
+          'mrId': uid ?? '',
+          'mrName': '',
+          'active': true,
+          'outstanding': 0,
+          'approval': isAdmin ? 'approved' : 'pending',
+          if (isAdmin) 'approvedBy': uid,
+          if (isAdmin) 'approvedAt': FieldValue.serverTimestamp(),
+          'createdBy': uid,
+          'createdAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        ids.insert(0, selfRef.id);
+        names.insert(0, selfName);
+      }
     }
-    await _doctors.doc(d.id).set(map, SetOptions(merge: true));
-    return d.id;
+
+    final map = Doctor(
+      id: docRef.id,
+      name: d.name,
+      mobile: d.mobile,
+      degree: d.degree,
+      speciality: d.speciality,
+      address: d.address,
+      areaId: d.areaId,
+      areaName: d.areaName,
+      opdCount: d.opdCount,
+      birthDate: d.birthDate,
+      anniversaryDate: d.anniversaryDate,
+      location: d.location,
+      email: d.email,
+      relatedPartyId: ids.isNotEmpty ? ids.first : '',
+      relatedPartyName: names.isNotEmpty ? names.first : '',
+      relatedPartyIds: ids,
+      relatedPartyNames: names,
+      commissionPct: d.commissionPct,
+      active: d.active,
+    ).toMap();
+
+    final batch = db.batch();
+    if (d.id.isEmpty) {
+      batch.set(docRef, {...map, 'createdBy': uid, 'createdAt': FieldValue.serverTimestamp(), 'visitCount': 0});
+    } else {
+      batch.set(docRef, map, SetOptions(merge: true));
+    }
+    for (final pid in ids) {
+      if (pid == selfCreatedId) continue;
+      batch.update(_parties.doc(pid), {'relatedDoctorId': docRef.id, 'relatedDoctorName': d.name.trim(), 'updatedAt': FieldValue.serverTimestamp()});
+    }
+    for (final oldPid in prevPartyIds) {
+      if (!ids.contains(oldPid)) {
+        batch.update(_parties.doc(oldPid), {'relatedDoctorId': '', 'relatedDoctorName': '', 'updatedAt': FieldValue.serverTimestamp()});
+      }
+    }
+    await batch.commit();
+    return docRef.id;
   }
 
   // ---------------------------------------------------------------- Visits
@@ -170,11 +255,21 @@ class Repo {
 
   Stream<SalesOrder?> order(String id) => _orders.doc(id).snapshots().map((d) => d.exists ? SalesOrder.fromDoc(d) : null);
 
-  /// Last 5 purchases of a product by a party — maintained server-side by `placeOrder`.
-  Future<List<ProductHistoryEntry>> productHistory(String partyId, String productId) async {
-    final d = await db.collection('partyProductHistory').doc('${partyId}_$productId').get();
-    final list = (d.data()?['entries'] as List?) ?? const [];
-    return list.map((e) => ProductHistoryEntry.fromMap(Map<String, dynamic>.from(e))).toList();
+  /// Last 5 purchases of a product by a party (falling back to sibling doctor parties if given).
+  Future<List<ProductHistoryEntry>> productHistory(String partyId, String productId, {List<String> doctorPartyIds = const []}) async {
+    Future<List<ProductHistoryEntry>> readOne(String pid) async {
+      final d = await db.collection('partyProductHistory').doc('${pid}_$productId').get();
+      final list = (d.data()?['entries'] as List?) ?? const [];
+      return list.map((e) => ProductHistoryEntry.fromMap(Map<String, dynamic>.from(e))).toList();
+    }
+
+    final own = await readOne(partyId);
+    if (own.isNotEmpty || doctorPartyIds.isEmpty) return own;
+    final lists = await Future.wait([
+      for (final pid in doctorPartyIds.where((id) => id != partyId)) readOne(pid),
+    ]);
+    final merged = [for (final l in lists) ...l]..sort((a, b) => b.date.compareTo(a.date));
+    return merged.take(5).toList();
   }
 
   /// All products a party has bought before, newest first (for "Product last history").
@@ -191,7 +286,7 @@ class Repo {
         'partyId': partyId,
         'rateType': rateType.name,
         'remarks': remarks,
-        'items': items.map((e) => {'productId': e.productId, 'qty': e.qty, 'free': e.free, 'discPct': e.discPct}).toList(),
+        'items': items.map((e) => e.toMap()).toList(),
       });
 
   Future<void> setOrderStatus(String orderId, OrderStatus s, {String? note, String? transport, String? lrNo}) => call('setOrderStatus', {

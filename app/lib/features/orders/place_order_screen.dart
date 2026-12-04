@@ -32,20 +32,24 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
   bool _busy = false;
   bool _init = false;
 
+  List<String> _siblingPartyIds(Party p, List<Party> parties) => p.relatedDoctorId.isEmpty
+      ? const []
+      : [for (final other in parties) if (other.relatedDoctorId == p.relatedDoctorId && other.id != p.id) other.id];
+
   void _initOnce(List<Party> parties, List<Product> products) {
     if (_init || parties.isEmpty) return;
     _init = true;
     final e = widget.editOrder;
     if (e != null) {
       _party = parties.where((p) => p.id == e.partyId).firstOrNull;
-      _rate = e.rateType;
+      _rate = e.rateType == RateType.custom ? RateType.net : e.rateType;
       _items.addAll(e.items);
       _remarks.text = e.remarks;
       return;
     }
     if (widget.partyId != null) {
       _party = parties.where((p) => p.id == widget.partyId).firstOrNull;
-      if (_party != null) _rate = _party!.rateType;
+      if (_party != null) _rate = _party!.rateType == RateType.custom ? RateType.net : _party!.rateType;
     }
     if (widget.productId != null) {
       final prod = products.where((p) => p.id == widget.productId).firstOrNull;
@@ -54,30 +58,43 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
   }
 
   /// Re-price every line when the master rate or rate type changes ("rate change in master auto-changes in app").
-  List<OrderItem> _priced(List<Product> products) {
+  List<OrderItem> _priced(List<Product> products, Map<String, Batch> batchById) {
     final byId = {for (final p in products) p.id: p};
     return _items.map((it) {
+      if (it.customRate) return it;
       final p = byId[it.productId];
-      return p == null ? it : it.copyWith(rate: p.rateFor(_rate));
+      if (p == null) return it;
+      final b = it.batchId.isNotEmpty ? batchById[it.batchId] : null;
+      return it.copyWith(rate: b != null ? b.rateFor(_rate, p) : p.rateFor(_rate));
     }).toList();
   }
 
-  Future<void> _addProduct(Product p) async {
+  Future<void> _addProduct(Product p, {Batch? initialBatch, String? editKey, List<String> siblingPartyIds = const []}) async {
     if (_party == null) {
       toast(context, 'Select a party first', error: true);
       return;
     }
-    final existing = _items.indexWhere((e) => e.productId == p.id);
+    final targetKey = editKey ?? '${p.id}::${initialBatch?.id ?? ''}';
+    final existing = _items.indexWhere((e) => '${e.productId}::${e.batchId}' == targetKey);
     final res = await showModalBottomSheet<OrderItem>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => _QtySheet(product: p, party: _party!, rate: p.rateFor(_rate), initial: existing >= 0 ? _items[existing] : null),
+      builder: (_) => _QtySheet(
+        product: p,
+        party: _party!,
+        rateType: _rate,
+        siblingPartyIds: siblingPartyIds,
+        initialBatch: initialBatch,
+        initial: existing >= 0 ? _items[existing] : null,
+      ),
     );
     if (res == null) return;
     HapticFeedback.mediumImpact();
     setState(() {
-      if (existing >= 0) {
-        _items[existing] = res;
+      final resKey = '${res.productId}::${res.batchId}';
+      final matchIdx = existing >= 0 ? existing : _items.indexWhere((e) => '${e.productId}::${e.batchId}' == resKey);
+      if (matchIdx >= 0) {
+        _items[matchIdx] = res;
       } else {
         _items.add(res);
       }
@@ -88,7 +105,8 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
     if (_party == null || priced.isEmpty) return;
     setState(() => _busy = true);
     try {
-      final res = await ref.read(repoProvider).placeOrder(orderId: widget.editOrder?.id, partyId: _party!.id, rateType: _rate, items: priced, remarks: _remarks.text.trim());
+      final payload = _rate == RateType.custom ? priced.map((e) => e.copyWith(customRate: true)).toList() : priced;
+      final res = await ref.read(repoProvider).placeOrder(orderId: widget.editOrder?.id, partyId: _party!.id, rateType: _rate, items: payload, remarks: _remarks.text.trim());
       if (!mounted) return;
       HapticFeedback.heavyImpact();
       await showDialog(
@@ -107,8 +125,18 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
   Widget build(BuildContext context) {
     final parties = ref.watch(partiesProvider).value ?? const <Party>[];
     final products = ref.watch(productsProvider).value ?? const <Product>[];
+    final batches = ref.watch(stockBatchesProvider).value ?? const <Batch>[];
+    final batchById = {for (final b in batches) b.id: b};
+    final batchesByProd = <String, List<Batch>>{};
+    for (final b in batches) {
+      if (b.expiryLevel == 2) continue;
+      (batchesByProd[b.productId] ??= []).add(b);
+    }
+    for (final list in batchesByProd.values) {
+      list.sort(compareExpiry);
+    }
     _initOnce(parties, products);
-    final priced = _priced(products);
+    final priced = _priced(products, batchById);
     final sub = priced.fold<double>(0, (s, e) => s + e.taxable);
     final gst = priced.fold<double>(0, (s, e) => s + e.gst);
     final total = sub + gst;
@@ -150,7 +178,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                       ? () {}
                       : () async {
                           final p = await showPickerSheet<Party>(context, title: 'Select party', items: parties, label: (p) => p.name, subtitle: (p) => '${p.areaName} · O/S ${inrCompact(p.outstanding)}${p.isPending ? ' · awaiting approval' : (p.isRejected ? ' · rejected' : '')}');
-                          if (p != null) setState(() { _party = p; _rate = p.rateType; });
+                          if (p != null) setState(() { _party = p; _rate = p.rateType == RateType.custom ? RateType.net : p.rateType; });
                         },
                 ),
                 SegmentedButton<RateType>(
@@ -192,8 +220,29 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
             const SizedBox(height: 14),
             Pressable(
               onTap: () async {
-                final p = await showPickerSheet<Product>(context, title: 'Add product', items: products, label: (p) => p.name, subtitle: (p) => '${p.packing} · ${_rate.short} ₹${p.rateFor(_rate)} · MRP ₹${p.mrp} · Stock ${p.stock}');
-                if (p != null) _addProduct(p);
+                final picks = <({Product product, Batch? batch})>[
+                  for (final p in products)
+                    if ((batchesByProd[p.id] ?? const []).isNotEmpty)
+                      for (final b in batchesByProd[p.id]!) (product: p, batch: b)
+                    else
+                      (product: p, batch: null),
+                ];
+                final pick = await showPickerSheet<({Product product, Batch? batch})>(
+                  context,
+                  title: 'Add product (batch-wise)',
+                  items: picks,
+                  label: (x) => x.batch == null ? x.product.name : '${x.product.name} · Batch ${x.batch!.batchNo}',
+                  subtitle: (x) {
+                    final p = x.product;
+                    final b = x.batch;
+                    if (b == null) {
+                      return '${p.packing} · ${_rate.short} ₹${p.rateFor(_rate)} · MRP ₹${p.mrp} · Stock ${p.stock}';
+                    }
+                    final mrp = b.mrp > 0 ? b.mrp : p.mrp;
+                    return 'Exp ${b.expiryText} · Stock ${b.stock} · ${_rate.short} ${inr(b.rateFor(_rate, p))} · MRP ${inr(mrp)}';
+                  },
+                );
+                if (pick != null) _addProduct(pick.product, initialBatch: pick.batch, siblingPartyIds: _party != null ? _siblingPartyIds(_party!, parties) : const []);
               },
               child: Container(
                 height: 60,
@@ -204,10 +253,10 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
             const SizedBox(height: 14),
             for (final (i, it) in priced.indexed)
               Padding(
-                key: ValueKey(it.productId),
+                key: ValueKey('${it.productId}::${it.batchId}'),
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Dismissible(
-                  key: ValueKey('d-${it.productId}'),
+                  key: ValueKey('d-${it.productId}::${it.batchId}'),
                   direction: DismissDirection.endToStart,
                   background: Container(
                     alignment: Alignment.centerRight,
@@ -215,18 +264,27 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                     decoration: BoxDecoration(color: AppColors.danger.withValues(alpha: 0.25), borderRadius: BorderRadius.circular(22)),
                     child: const Icon(Icons.delete_outline_rounded, color: AppColors.danger),
                   ),
-                  onDismissed: (_) => setState(() => _items.removeWhere((e) => e.productId == it.productId)),
+                  onDismissed: (_) => setState(() => _items.removeWhere((e) => e.productId == it.productId && e.batchId == it.batchId)),
                   child: GlassCard(
                     padding: const EdgeInsets.all(14),
                     onTap: () {
                       final p = products.where((p) => p.id == it.productId).firstOrNull;
-                      if (p != null) _addProduct(p);
+                      if (p != null) {
+                        _addProduct(
+                          p,
+                          initialBatch: it.batchId.isNotEmpty ? batchById[it.batchId] : null,
+                          editKey: '${it.productId}::${it.batchId}',
+                          siblingPartyIds: _party != null ? _siblingPartyIds(_party!, parties) : const [],
+                        );
+                      }
                     },
                     child: Row(children: [
                       Expanded(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Text(it.productName, style: const TextStyle(fontWeight: FontWeight.w700)),
-                          Text('${it.qty}${it.free > 0 ? ' + ${it.free} free' : ''} × ₹${it.rate}${it.discPct > 0 ? ' · ${it.discPct}% off' : ''} · GST ${it.gstPct}%', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                          if (it.batchNo.isNotEmpty)
+                            Text('Batch ${it.batchNo}${it.expiry.isNotEmpty ? ' · Exp ${fmtExpiry(it.expiry)}' : ''}', style: const TextStyle(color: AppColors.primaryDeep, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                          Text('${it.qty}${it.free > 0 ? ' + ${it.free} free' : ''} × ₹${it.rate}${it.customRate || _rate == RateType.custom ? ' (Prev rate)' : ''}${it.discPct > 0 ? ' · ${it.discPct}% off' : ''} · GST ${it.gstPct}%', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
                         ]),
                       ),
                       Text(inr(it.amount), style: const TextStyle(fontWeight: FontWeight.w800)),
@@ -244,10 +302,19 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
 }
 
 class _QtySheet extends ConsumerStatefulWidget {
-  const _QtySheet({required this.product, required this.party, required this.rate, this.initial});
+  const _QtySheet({
+    required this.product,
+    required this.party,
+    required this.rateType,
+    this.siblingPartyIds = const [],
+    this.initialBatch,
+    this.initial,
+  });
   final Product product;
   final Party party;
-  final double rate;
+  final RateType rateType;
+  final List<String> siblingPartyIds;
+  final Batch? initialBatch;
   final OrderItem? initial;
   @override
   ConsumerState<_QtySheet> createState() => _QtySheetState();
@@ -255,26 +322,129 @@ class _QtySheet extends ConsumerStatefulWidget {
 
 class _QtySheetState extends ConsumerState<_QtySheet> {
   late int _qty = widget.initial?.qty ?? 1;
+  late String _batchId = widget.initial?.batchId ?? widget.initialBatch?.id ?? '';
+  late bool _batchPicked = widget.initial != null || widget.initialBatch != null;
   late final _free = TextEditingController(text: '${widget.initial?.free ?? schemeFreeFor(widget.party.scheme, _qty)}');
   /// Once the user types a free qty (or picks history) we stop auto-filling it from the party scheme.
   late bool _freeTouched = widget.initial != null && widget.initial!.free != schemeFreeFor(widget.party.scheme, widget.initial!.qty);
+  late bool _customRate = widget.initial?.customRate == true || widget.rateType == RateType.custom;
+  late bool _customTouched = widget.initial != null;
+  late bool _rateTouched = widget.initial?.customRate == true;
+  late final _disc = TextEditingController(text: '${widget.initial?.discPct ?? widget.party.discountPct}');
+  late final _rateCtrl = TextEditingController(
+    text: _fmtNum(
+      widget.initial?.customRate == true
+          ? widget.initial!.rate
+          : ((widget.initialBatch?.mrp ?? 0) > 0 ? widget.initialBatch!.mrp : widget.product.mrp),
+    ),
+  );
+  late final Future<List<ProductHistoryEntry>> _history;
+  List<ProductHistoryEntry>? _historyEntries;
+
+  String _fmtNum(double v) => v == v.roundToDouble() ? '${v.toInt()}' : v.toStringAsFixed(2);
+
+  double _currentMrp() {
+    final allBatches = ref.read(productBatchesProvider(widget.product.id)).value ?? const <Batch>[];
+    final b = allBatches.where((x) => x.id == _batchId).firstOrNull ?? widget.initialBatch;
+    return (b != null && b.mrp > 0) ? b.mrp : widget.product.mrp;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _history = ref.read(repoProvider).productHistory(widget.party.id, widget.product.id, doctorPartyIds: widget.siblingPartyIds);
+    _history.then((list) {
+      if (!mounted) return;
+      setState(() {
+        _historyEntries = list;
+        if (!_customTouched && widget.initial == null && list.isNotEmpty && list.first.rate > 0 && !_rateTouched) {
+          _customRate = true;
+          _rateCtrl.text = _fmtNum(list.first.rate);
+        } else if (_customRate && !_rateTouched) {
+          final def = list.isNotEmpty && list.first.rate > 0 ? list.first.rate : _currentMrp();
+          _rateCtrl.text = _fmtNum(def);
+        }
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _free.dispose();
+    _disc.dispose();
+    _rateCtrl.dispose();
+    super.dispose();
+  }
 
   void _setQty(int v) => setState(() {
         _qty = v;
         if (!_freeTouched) _free.text = '${schemeFreeFor(widget.party.scheme, v)}';
       });
-  late final _disc = TextEditingController(text: '${widget.initial?.discPct ?? widget.party.discountPct}');
-  late final Future<List<ProductHistoryEntry>> _history = ref.read(repoProvider).productHistory(widget.party.id, widget.product.id);
 
   @override
   Widget build(BuildContext context) {
     final p = widget.product;
+    final allBatches = ref.watch(productBatchesProvider(p.id)).value ?? const <Batch>[];
+    final batches = allBatches.where((b) => (b.stock > 0 && b.expiryLevel != 2) || b.id == _batchId).toList()..sort(compareExpiry);
+    if (!_batchPicked && batches.isNotEmpty) {
+      _batchId = batches.first.id;
+      _batchPicked = true;
+    }
+    final selectedBatch = batches.where((b) => b.id == _batchId).firstOrNull;
+    final fallbackType = widget.rateType == RateType.custom ? widget.party.rateType : widget.rateType;
+    final baseRate = selectedBatch != null ? selectedBatch.rateFor(fallbackType, p) : p.rateFor(fallbackType);
+    final activeMrp = (selectedBatch != null && selectedBatch.mrp > 0) ? selectedBatch.mrp : p.mrp;
+    final activeStock = selectedBatch != null ? selectedBatch.stock : p.stock;
+    final lastGivenRate = (_historyEntries != null && _historyEntries!.isNotEmpty && _historyEntries!.first.rate > 0) ? _historyEntries!.first.rate : null;
+    final defaultNewRate = lastGivenRate ?? activeMrp;
+    final typedRate = double.tryParse(_rateCtrl.text.trim());
+    final activeRate = _customRate ? ((typedRate != null && typedRate >= 0) ? typedRate : defaultNewRate) : baseRate;
+    final rateLabel = _customRate ? 'Prev rate' : fallbackType.short;
+
     return Padding(
       padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.viewInsetsOf(context).bottom + 16),
-      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(p.name, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
-        Text('${p.packing} · ${p.company} · MRP ₹${p.mrp} · Rate ₹${widget.rate} · Stock ${p.stock}', style: const TextStyle(color: AppColors.textMuted)),
-        const SizedBox(height: 16),
+      child: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(p.name, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+          Text('${p.packing} · ${p.company} · MRP ₹$activeMrp · $rateLabel ₹${_fmtNum(activeRate)} · Stock $activeStock', style: const TextStyle(color: AppColors.textMuted)),
+          if (batches.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            const Text('BATCHES (STOCK & PRICE)', style: TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1.2)),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 74,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: batches.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (_, i) {
+                  final b = batches[i];
+                  final sel = b.id == _batchId;
+                  final bRate = _customRate ? defaultNewRate : b.rateFor(fallbackType, p);
+                  final bMrp = b.mrp > 0 ? b.mrp : p.mrp;
+                  return ChoiceChip(
+                    selected: sel,
+                    onSelected: (_) => setState(() {
+                      _batchId = b.id;
+                      _batchPicked = true;
+                      if (_customRate && !_rateTouched && lastGivenRate == null) {
+                        _rateCtrl.text = _fmtNum(bMrp);
+                      }
+                    }),
+                    label: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${b.batchNo} · Exp ${b.expiryText}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12)),
+                        Text('Stock ${b.stock} · $rateLabel ${inr(bRate)} · MRP ${inr(bMrp)}', style: const TextStyle(fontSize: 11)),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
         const Text('LAST PURCHASES', style: TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1.2)),
         const SizedBox(height: 8),
         FutureBuilder<List<ProductHistoryEntry>>(
@@ -294,6 +464,11 @@ class _QtySheetState extends ConsumerState<_QtySheet> {
                       _qty = h.qty;
                       _free.text = '${h.free}';
                       _freeTouched = true;
+                      if (h.rate > 0) {
+                        _customRate = true;
+                        _rateTouched = true;
+                        _rateCtrl.text = _fmtNum(h.rate);
+                      }
                     }),
                   ),
               ],
@@ -333,12 +508,58 @@ class _QtySheetState extends ConsumerState<_QtySheet> {
             child: Pill('Scheme ${widget.party.scheme} applies · ${schemeFreeFor(widget.party.scheme, _qty)} free', color: AppColors.violet, icon: Icons.card_giftcard_rounded),
           ),
         Row(children: [
+          FilterChip(
+            selected: _customRate,
+            avatar: Icon(_customRate ? Icons.check_circle_rounded : Icons.edit_note_rounded, size: 18),
+            label: const Text('Prev rate', style: TextStyle(fontWeight: FontWeight.w700)),
+            onSelected: (on) => setState(() {
+              _customTouched = true;
+              _customRate = on;
+              if (on) {
+                _rateTouched = false;
+                _rateCtrl.text = _fmtNum(defaultNewRate);
+              }
+            }),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _customRate
+                  ? (lastGivenRate != null ? 'Default: last rate ₹${_fmtNum(lastGivenRate)}' : 'No past order · default MRP ₹${_fmtNum(activeMrp)}')
+                  : '${fallbackType.short}: ₹${_fmtNum(baseRate)}',
+              style: const TextStyle(color: AppColors.textMuted, fontSize: 12),
+            ),
+          ),
+        ]),
+        if (_customRate) ...[
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(
+              child: AppField(
+                label: 'Prev rate (₹)',
+                controller: _rateCtrl,
+                keyboard: const TextInputType.numberWithOptions(decimal: true),
+                onChanged: (_) => setState(() => _rateTouched = true),
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: () => setState(() {
+                _rateTouched = false;
+                _rateCtrl.text = _fmtNum(defaultNewRate);
+              }),
+              child: Text(lastGivenRate != null ? 'Use last' : 'Use MRP'),
+            ),
+          ]),
+        ] else
+          const SizedBox(height: 8),
+        Row(children: [
           Expanded(child: AppField(label: 'Free qty', controller: _free, keyboard: TextInputType.number, onChanged: (_) => _freeTouched = true)),
           const SizedBox(width: 12),
-          Expanded(child: AppField(label: 'Disc %', controller: _disc, keyboard: const TextInputType.numberWithOptions(decimal: true))),
+          Expanded(child: AppField(label: 'Disc %', controller: _disc, keyboard: const TextInputType.numberWithOptions(decimal: true), onChanged: (_) => setState(() {}))),
         ]),
         GradientButton(
-          label: '${widget.initial == null ? 'Add' : 'Update'} · ${inr(_qty * widget.rate * (1 - (double.tryParse(_disc.text) ?? 0) / 100) * (1 + p.gstPct / 100))}',
+          label: '${widget.initial == null ? 'Add' : 'Update'} · ${inr(_qty * activeRate * (1 - (double.tryParse(_disc.text) ?? 0) / 100) * (1 + p.gstPct / 100))}',
           icon: Icons.add_shopping_cart_rounded,
           onPressed: () => Navigator.pop(
             context,
@@ -346,15 +567,21 @@ class _QtySheetState extends ConsumerState<_QtySheet> {
               productId: p.id,
               productName: p.name,
               packing: p.packing,
+              batchId: selectedBatch?.id ?? '',
+              batchNo: selectedBatch?.batchNo ?? '',
+              expiry: selectedBatch?.expiryText ?? '',
+              mrp: activeMrp,
               qty: _qty,
               free: math.max(int.tryParse(_free.text) ?? 0, schemeFreeFor(widget.party.scheme, _qty)),
-              rate: widget.rate,
+              rate: activeRate,
+              customRate: _customRate,
               discPct: double.tryParse(_disc.text) ?? 0,
               gstPct: p.gstPct,
             ),
           ),
         ),
       ]),
+      ),
     );
   }
 

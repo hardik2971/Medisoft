@@ -2,6 +2,7 @@ import clsx from "clsx";
 import { AnimatePresence, animate, motion, useMotionValue, useTransform } from "framer-motion";
 import { Inbox, X, type LucideIcon } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { initials, inrShort, num } from "../lib/format";
 
@@ -62,7 +63,7 @@ export function StatCard({ label, value, money, icon: Icon, tone = "emerald", hi
       <div className={clsx("grid size-11 place-items-center rounded-xl bg-gradient-to-br text-white shadow-md", GRADIENTS[tone])}>
         <Icon className="size-5" />
       </div>
-      <div className="mt-4 text-[26px] leading-none font-extrabold tracking-tight text-ink"><AnimatedNumber value={value} money={money} /></div>
+      <div className="mt-4 text-[21px] leading-tight font-extrabold tracking-tight text-ink tabular-nums break-words xl:text-[23px]"><AnimatedNumber value={value} money={money} /></div>
       <div className="mt-1.5 text-sm font-medium text-muted">{label}</div>
       {hint && <div className="mt-2 text-xs text-slate-400">{hint}</div>}
     </motion.button>
@@ -122,7 +123,7 @@ export function Drawer({ open, onClose, title, subtitle, children, width = 560 }
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
   }, [onClose]);
-  return (
+  return createPortal(
     <AnimatePresence>
       {open && (
         <>
@@ -140,16 +141,23 @@ export function Drawer({ open, onClose, title, subtitle, children, width = 560 }
           </motion.aside>
         </>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }
 
 export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
-  return (
+  useEffect(() => {
+    if (!open) return;
+    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [open, onClose]);
+  return createPortal(
     <AnimatePresence>
       {open && (
-        <motion.div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/30 p-4 backdrop-blur-[2px]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}>
-          <motion.div className="card w-full max-w-lg bg-white p-6" initial={{ scale: 0.92, y: 20 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.95, opacity: 0 }}
+        <motion.div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-slate-900/30 p-4 backdrop-blur-[2px]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}>
+          <motion.div className="card my-auto max-h-[90vh] w-full max-w-lg overflow-y-auto bg-white p-6" initial={{ scale: 0.92, y: 20 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.95, opacity: 0 }}
             transition={{ type: "spring", stiffness: 320, damping: 26 }} onClick={(e) => e.stopPropagation()}>
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-lg font-extrabold">{title}</h3>
@@ -159,7 +167,8 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }
 
@@ -194,7 +203,7 @@ export function Toast({ message, onDone }: { message: string | null; onDone: () 
     const t = setTimeout(onDone, 2800);
     return () => clearTimeout(t);
   }, [message, onDone]);
-  return (
+  return createPortal(
     <AnimatePresence>
       {message && (
         <motion.div initial={{ y: 40, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 40, opacity: 0 }}
@@ -202,6 +211,7 @@ export function Toast({ message, onDone }: { message: string | null; onDone: () 
           {message}
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }

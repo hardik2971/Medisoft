@@ -2,7 +2,7 @@ import { collection, doc, getDoc, getDocs, limit, orderBy, query, where } from "
 
 import { db } from "../firebase";
 import type { Doc } from "./data";
-import { fmtDate, toDate } from "./format";
+import { fmtDate, fmtExpiry, toDate } from "./format";
 
 const esc = (v: unknown) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 const m2 = (v: unknown) => (Number(v) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -56,7 +56,7 @@ export async function printInvoice(o: Doc) {
     const taxable = it.taxable ?? gross - (Number(it.discount) || 0);
     return `<tr>
       <td>${i + 1}</td><td class="l"><b>${esc(it.productName)}</b></td><td>${esc(it.hsn)}</td><td>${esc((it.mfg || "").split(" ")[0])}</td><td>${esc(it.packing)}</td>
-      <td>${esc(it.expiry)}</td><td>${esc(it.batchNo)}</td><td class="r">${m2(it.mrp)}</td><td class="r">${it.qty}</td><td class="r">${it.free || ""}</td>
+      <td>${esc(fmtExpiry(it.expiry))}</td><td>${esc(it.batchNo)}</td><td class="r">${m2(it.mrp)}</td><td class="r">${it.qty}</td><td class="r">${it.free || ""}</td>
       <td class="r">${m2(it.rate)}</td><td class="r">${m2(gross)}</td><td class="r">${m2(it.discPct)}</td><td class="r">${m2(taxable)}</td>
       <td class="r">${m2(it.gstPct)}</td><td class="r">${m2(it.gst)}</td><td class="r"><b>${m2(it.amount)}</b></td></tr>`;
   }).join("");
@@ -100,7 +100,7 @@ td{padding:4px;border-bottom:1px solid #e2e8f0;text-align:center;font-size:10.5p
 <div>${p.mobile ? `Ph: ${esc(p.mobile)}` : ""}</div><div><b>GSTIN:</b> ${esc(p.gstNo || "—")} &nbsp; <b>PAN:</b> ${esc(p.panNo || "—")}</div>
 <div><b>DL No.:</b> ${esc([p.dlNo1, p.dlNo2].filter(Boolean).join(", ") || "—")}</div></div></div>
 <div class="meta"><div>TAX INVOICE &nbsp;·&nbsp; Inv. No.: ${esc(o.billNo || "#" + o.orderNo)} / Credit &nbsp;·&nbsp; Deliver by: ${esc(o.mrName || "")}</div>
-<div>Date: ${date ? date.toLocaleDateString("en-GB") : ""}</div><div>Outstanding: ₹${m2(p.outstanding)}</div></div>
+<div>Date: ${date ? fmtDate(date) : ""}</div><div>Outstanding: ₹${m2(p.outstanding)}</div></div>
 <table><thead><tr><th>Sr</th><th style="text-align:left">Product</th><th>HSN</th><th>Mfg</th><th>Pack</th><th>Exp</th><th>Batch</th><th class="r">MRP</th><th class="r">Qty</th><th class="r">Free</th><th class="r">Rate</th><th class="r">Amount</th><th class="r">Disc%</th><th class="r">Taxable</th><th class="r">GST%</th><th class="r">GST Amt</th><th class="r">Net Amt</th></tr></thead>
 <tbody>${rows}</tbody></table>
 <div class="bottom">

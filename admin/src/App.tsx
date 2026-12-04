@@ -33,9 +33,6 @@ const Expiry = lazy(() => PurchaseP.then((m) => ({ default: m.Expiry })));
 const Expenses = lazy(() => AccountsP.then((m) => ({ default: m.Expenses })));
 const Targets = lazy(() => AccountsP.then((m) => ({ default: m.Targets })));
 const Settings = lazy(() => AccountsP.then((m) => ({ default: m.Settings })));
-const BooksP = import("./pages/Books");
-const CashBook = lazy(() => BooksP.then((m) => ({ default: m.CashBook })));
-const BankBook = lazy(() => BooksP.then((m) => ({ default: m.BankBook })));
 const DataExplorer = lazy(() => Explorer.then((m) => ({ default: m.Explorer })));
 const TableView = lazy(() => Explorer.then((m) => ({ default: m.TableView })));
 
@@ -85,8 +82,8 @@ export default function App() {
             <Route path="suppliers" element={page(<Suppliers />)} />
             <Route path="price-alerts" element={page(<PriceAlerts />)} />
             <Route path="expiry" element={page(<Expiry />)} />
-            <Route path="cash-book" element={page(<CashBook />)} />
-            <Route path="bank-book" element={page(<BankBook />)} />
+            <Route path="cash-book" element={<Navigate to="/expenses" replace />} />
+            <Route path="bank-book" element={<Navigate to="/expenses" replace />} />
             <Route path="expenses" element={page(<Expenses />)} />
             <Route path="targets" element={page(<Targets />)} />
             <Route path="settings" element={page(<Settings />)} />

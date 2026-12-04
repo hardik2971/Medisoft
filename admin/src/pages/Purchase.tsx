@@ -6,11 +6,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { DataTable, DateRange, type Column } from "../components/DataTable";
+import { DateInput } from "../components/DateInput";
 import { GST_SLABS, normGstin, panFromGst, SearchSelect } from "../components/Forms";
 import { Badge, Card, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, StatCard, Toast } from "../components/ui";
 import { api, db } from "../firebase";
 import { notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
-import { downloadCsv, fmtDate, inr, num, toDate } from "../lib/format";
+import { downloadCsv, fmtDate, fmtExpiry, inr, num, toDate } from "../lib/format";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const monthStart = () => { const d = new Date(); return iso(new Date(d.getFullYear(), d.getMonth() - 2, 1)); };
@@ -22,7 +23,8 @@ export function expiryState(b: Doc): "expired" | "near" | "ok" {
 }
 export const ExpiryBadge = ({ b }: { b: Doc }) => {
   const st = expiryState(b);
-  return <Badge color={st === "expired" ? "red" : st === "near" ? "amber" : "green"}>{b.expiryLabel || "—"}{st === "expired" ? " · expired" : st === "near" ? " · near" : ""}</Badge>;
+  const label = b.expiryLabel || b.expiry ? fmtExpiry(b.expiryLabel, b.expiry) : "—";
+  return <Badge color={st === "expired" ? "red" : st === "near" ? "amber" : "green"}>{label}{st === "expired" ? " · expired" : st === "near" ? " · near" : ""}</Badge>;
 };
 
 // =========================================================== Batch list (product drawer)
@@ -34,7 +36,7 @@ export function BatchList({ productId }: { productId: string }) {
   }, [productId]);
   if (!rows) return <div className="shimmer h-32 rounded-xl" />;
   return (
-    <div className="overflow-hidden rounded-xl border border-line">
+    <div className="overflow-x-auto rounded-xl border border-line">
       <div className="border-b border-line bg-slate-50 px-4 py-2.5 text-sm font-bold">Batches ({rows.length}) · added through purchase bills</div>
       <table className="w-full text-sm">
         <thead><tr>{["Batch", "Expiry", "MRP", "PTR", "PTS", "Purchase", "Stock", "Supplier"].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
@@ -102,7 +104,7 @@ export function Purchases() {
               <table className="w-full text-sm">
                 <thead><tr>{["Product", "Batch", "Exp", "Qty", "Free", "Rate", "MRP", "Disc%", "GST%", "Amount"].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
                 <tbody>{(open.items ?? []).map((it: Doc, i: number) => (
-                  <tr key={i}><td className="td font-semibold">{it.productName}</td><td className="td">{it.batchNo}</td><td className="td">{it.expiry}</td>
+                  <tr key={i}><td className="td font-semibold">{it.productName}</td><td className="td">{it.batchNo}</td><td className="td">{fmtExpiry(it.expiry)}</td>
                     <td className="td tabular-nums">{it.qty}</td><td className="td tabular-nums">{it.free || ""}</td><td className="td tabular-nums">{inr(it.rate)}</td>
                     <td className="td tabular-nums">{inr(it.mrp)}</td><td className="td">{it.discPct || 0}</td><td className="td">{it.gstPct}</td><td className="td text-right font-bold tabular-nums">{inr(it.amount)}</td></tr>
                 ))}</tbody>
@@ -190,8 +192,8 @@ function PurchaseForm({ onDone }: { onDone: (msg: string) => void }) {
       const pid = byCode.get(norm(g(r, ix.code))) || byName.get(norm(g(r, ix.product))) || "";
       const p = pMap.get(pid);
       let exp = g(r, ix.expiry);
-      const m = /^(\d{1,2})[/-](\d{2,4})$/.exec(exp) || /^\d{4}-(\d{2})-\d{2}$/.exec(exp);
-      if (m && m.length === 3) exp = `${m[1].padStart(2, "0")}/${m[2].length === 2 ? "20" + m[2] : m[2]}`;
+      const normExp = fmtExpiry(exp);
+      if (normExp && normExp !== "—" && /^(0[1-9]|1[0-2])\/\d{2}$/.test(normExp)) exp = normExp;
       return { key: lineKey++, productId: pid, raw, batchNo: g(r, ix.batch).toUpperCase(), expiry: exp, qty: nn(g(r, ix.qty)), free: nn(g(r, ix.free)),
         rate: nn(g(r, ix.rate)) || Number(p?.purchaseRate) || 0, mrp: nn(g(r, ix.mrp)) || Number(p?.mrp) || 0, discPct: nn(g(r, ix.disc)), gstPct: g(r, ix.gst) ? nn(g(r, ix.gst)) : Number(p?.purchaseGstPct ?? p?.gstPct) || 12 };
     }).filter((l) => l.raw || l.batchNo);
@@ -205,8 +207,8 @@ function PurchaseForm({ onDone }: { onDone: (msg: string) => void }) {
     if (!supplierId) return setErr("Select the purchase party.");
     if (!billNo.trim()) return setErr("Enter the bill no.");
     if (!lines.length) return setErr("Add at least one line.");
-    const bad = lines.findIndex((l) => !l.productId || !l.batchNo || !/^\d{2}\/\d{4}$/.test(l.expiry) || l.qty <= 0);
-    if (bad >= 0) return setErr(`Line ${bad + 1}: product, batch, expiry (MM/YYYY) and qty are required.`);
+    const bad = lines.findIndex((l) => !l.productId || !l.batchNo || !/^(0[1-9]|1[0-2])\/\d{2}$/.test(l.expiry) || l.qty <= 0);
+    if (bad >= 0) return setErr(`Line ${bad + 1}: product, batch, expiry (MM/YY) and qty are required.`);
     setBusy(true); setErr(null);
     try {
       const r = await api<{ total: number; priceAlerts: number }>("savePurchase", {
@@ -226,14 +228,14 @@ function PurchaseForm({ onDone }: { onDone: (msg: string) => void }) {
             <button type="button" className="btn-ghost px-3" title="New purchase party" onClick={() => setNewSup(true)}><Plus className="size-4" /></button></div>
         </label>
         <label><span className="label">Bill no. *</span><input className="input" value={billNo} onChange={(e) => setBillNo(e.target.value)} /></label>
-        <label><span className="label">Bill date</span><input type="date" className="input" value={billDate} onChange={(e) => setBillDate(e.target.value)} /></label>
+        <label><span className="label">Bill date</span><DateInput value={billDate} onChange={(v) => v && setBillDate(v)} required /></label>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-dashed border-sky-300 bg-sky-50/60 p-3">
         <FileUp className="size-5 text-sky-600" />
-        <div className="mr-auto text-sm"><b>Upload existing bill (CSV)</b><div className="text-xs text-muted">Columns: product / code, batch, expiry (MM/YYYY), qty, free, rate, mrp, disc, gst — products matched by code or name</div></div>
+        <div className="mr-auto text-sm"><b>Upload existing bill (CSV)</b><div className="text-xs text-muted">Columns: product / code, batch, expiry (MM/YY), qty, free, rate, mrp, disc, gst — products matched by code or name</div></div>
         <input ref={fileRef} type="file" accept=".csv,.txt" hidden onChange={(e) => e.target.files?.[0] && importCsv(e.target.files[0])} />
-        <button type="button" className="btn-ghost py-2" onClick={() => downloadCsv("purchase_bill_template", [{ product: "BONEPORT CP TABS", code: "", batch: "WS1074", expiry: "10/2027", qty: 100, free: 10, rate: 120.5, mrp: 349, disc: 0, gst: 12 }], CSV_HEADERS.map((k) => ({ key: k, label: k })))}><Download className="size-4" /> Template</button>
+        <button type="button" className="btn-ghost py-2" onClick={() => downloadCsv("purchase_bill_template", [{ product: "BONEPORT CP TABS", code: "", batch: "WS1074", expiry: "10/27", qty: 100, free: 10, rate: 120.5, mrp: 349, disc: 0, gst: 12 }], CSV_HEADERS.map((k) => ({ key: k, label: k })))}><Download className="size-4" /> Template</button>
         <button type="button" className="btn-primary py-2" onClick={() => fileRef.current?.click()}><FileUp className="size-4" /> Choose CSV</button>
       </div>
 
@@ -255,7 +257,23 @@ function PurchaseForm({ onDone }: { onDone: (msg: string) => void }) {
                       {alert && <div className="mt-1 flex items-center gap-1 text-[11px] font-bold text-amber-700"><AlertTriangle className="size-3" /> Price change: MRP {inr(p?.mrp)} → {inr(l.mrp)} · Rate {inr(p?.purchaseRate)} → {inr(l.rate)}</div>}
                     </td>
                     <td className="td">{inp("batchNo", "w-28", "text")}</td>
-                    <td className="td"><input placeholder="MM/YYYY" value={l.expiry} onChange={(e) => set(l.key, { expiry: e.target.value })} className={clsx("w-24 rounded-lg border px-2 py-1.5 text-sm outline-none", l.expiry && !/^\d{2}\/\d{4}$/.test(l.expiry) ? "border-rose-300" : "border-line")} /></td>
+                    <td className="td">
+                      <input
+                        placeholder="MM/YY"
+                        maxLength={7}
+                        value={l.expiry}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const norm = /^\d{6}$/.test(raw.trim()) || /^\d{1,2}\s*[/-]\s*\d{4}$/.test(raw.trim()) ? fmtExpiry(raw) : raw;
+                          set(l.key, { expiry: norm });
+                        }}
+                        onBlur={() => {
+                          const norm = fmtExpiry(l.expiry);
+                          if (/^(0[1-9]|1[0-2])\/\d{2}$/.test(norm)) set(l.key, { expiry: norm });
+                        }}
+                        className={clsx("w-24 rounded-lg border px-2 py-1.5 text-sm outline-none tabular-nums", l.expiry && !/^(0[1-9]|1[0-2])\/\d{2}$/.test(l.expiry) ? "border-rose-300" : "border-line")}
+                      />
+                    </td>
                     <td className="td">{inp("qty", "w-16")}</td><td className="td">{inp("free", "w-14")}</td><td className="td">{inp("rate")}</td><td className="td">{inp("mrp")}</td><td className="td">{inp("discPct", "w-14")}</td>
                     <td className="td"><select value={l.gstPct} onChange={(e) => set(l.key, { gstPct: Number(e.target.value) })} className="rounded-lg border border-line px-1.5 py-1.5 text-sm">{GST_SLABS.map((g) => <option key={g} value={g}>{g}</option>)}</select></td>
                     <td className="td text-right font-bold tabular-nums">{inr(c.taxable + c.gst)}</td>
@@ -383,7 +401,7 @@ export function PriceAlerts() {
             <motion.div key={a.id} layout initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0, transition: { delay: i * 0.03 } }} exit={{ opacity: 0, scale: 0.95 }} className="card p-5">
               <div className="mb-3 flex items-start gap-3">
                 <div className="grid size-10 place-items-center rounded-xl bg-gradient-to-br from-rose-500 to-orange-500 text-white"><BellRing className="size-5" /></div>
-                <div className="min-w-0 flex-1"><div className="font-extrabold">{a.productName}</div><div className="text-xs text-muted">Batch {a.batchNo} · Exp {a.expiry} · {a.supplierName} · bill {a.billNo} · {fmtDate(a.createdAt)}</div></div>
+                <div className="min-w-0 flex-1"><div className="font-extrabold">{a.productName}</div><div className="text-xs text-muted">Batch {a.batchNo} · Exp {fmtExpiry(a.expiry)} · {a.supplierName} · bill {a.billNo} · {fmtDate(a.createdAt)}</div></div>
                 {a.status !== "pending" && <Badge color={a.status === "accepted" ? "green" : "gray"}>{a.status}</Badge>}
               </div>
               <div className="grid grid-cols-2 gap-2">

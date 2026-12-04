@@ -258,9 +258,9 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
                     Expanded(child: AppField(label: 'DL no. 2', controller: _dl2, caps: TextCapitalization.characters)),
                   ]),
                 ]),
-                _card('Related doctor', [
+                _card('Related doctor (optional)', [
                   PickerField(
-                    label: 'Doctor (party + DR combined)',
+                    label: 'Doctor (optional — leave blank if independent)',
                     icon: Icons.medical_services_outlined,
                     value: _doctor?.name,
                     onClear: () => setState(() => _doctor = null),
