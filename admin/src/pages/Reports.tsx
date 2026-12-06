@@ -1,6 +1,6 @@
 import { motion } from "framer-motion";
-import { BarChart3, CalendarRange, Download, Medal, Package, PieChart as PieIcon, Stethoscope, UserX, Users, Wallet, Waypoints } from "lucide-react";
-import { useEffect, useState } from "react";
+import { BarChart3, Building2, CalendarRange, Download, Medal, Package, PieChart as PieIcon, Stethoscope, UserX, Users, Wallet, Waypoints } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { DateRange } from "../components/DataTable";
@@ -12,7 +12,8 @@ import { downloadCsv, fmtDate, inr, inrShort, num } from "../lib/format";
 const REPORTS: { type: string; title: string; desc: string; icon: typeof BarChart3; tone: Tone }[] = [
   { type: "salesByDate", title: "Date-wise sales", desc: "Daily sales per salesman", icon: CalendarRange, tone: "emerald" },
   { type: "partyProduct", title: "Product + party", desc: "What each party bought", icon: Waypoints, tone: "violet" },
-  { type: "mrProduct", title: "Salesman + product", desc: "Product sales per salesman", icon: Users, tone: "amber" },
+  { type: "mrProduct", title: "Salesman + product", desc: "Product & manufacturer sales per salesman", icon: Users, tone: "amber" },
+  { type: "mrManufacturer", title: "Salesman + manufacturer", desc: "Manufacturer-wise sales per salesman", icon: Building2, tone: "sky" },
   { type: "topProducts", title: "Top selling products", desc: "Best sellers by value", icon: Medal, tone: "rose" },
   { type: "nonBilledParties", title: "Non-billed parties", desc: "No bill in the period", icon: UserX, tone: "slate" },
   { type: "doctorCommission", title: "Doctor commission", desc: "Per-line doctor × party × product %", icon: Stethoscope, tone: "violet" },
@@ -37,22 +38,31 @@ export default function Reports() {
   const [from, setFrom] = useState(`${fy}-04-01`);
   const [to, setTo] = useState(iso(today));
   const [mrId, setMrId] = useState("");
+  const [manufacturer, setManufacturer] = useState("");
   const [rep, setRep] = useState<Rep | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const users = useCollection("users");
+  const products = useCollection("products");
+  const manufacturers = useMemo(() => [...new Set((products.data ?? []).map((p) => String(p.company ?? "").trim()).filter(Boolean))].sort(), [products.data]);
   const def = REPORTS.find((r) => r.type === type)!;
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
     setErr(null);
-    api<Rep>("getReport", { type, from: new Date(from + "T00:00:00+05:30").getTime(), to: new Date(to + "T23:59:59+05:30").getTime(), mrId: mrId || null })
+    api<Rep>("getReport", {
+      type,
+      from: new Date(from + "T00:00:00+05:30").getTime(),
+      to: new Date(to + "T23:59:59+05:30").getTime(),
+      mrId: mrId || null,
+      manufacturer: manufacturer || null,
+    })
       .then((r) => alive && setRep(r))
       .catch((e) => alive && setErr(e.message))
       .finally(() => alive && setLoading(false));
     return () => { alive = false; };
-  }, [type, from, to, mrId]);
+  }, [type, from, to, mrId, manufacturer]);
 
   const fmt = (v: unknown, t?: string) =>
     v == null || v === "" ? "—" : t === "money" ? inr(v as number) : t === "pct" ? `${Number(v).toFixed(1)}%` : t === "date" ? fmtDate(v as string) : t === "num" ? num(v as number) : String(v);
@@ -60,7 +70,7 @@ export default function Reports() {
   return (
     <>
       <PageHeader title="Reports" icon={BarChart3} subtitle="Server-computed analytics on live Firestore data" />
-      <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-9">
+      <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         {REPORTS.map((r, i) => (
           <motion.button key={r.type} onClick={() => setType(r.type)} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }} whileHover={{ y: -3 }}
             className={`card p-3 text-left transition ${type === r.type ? "ring-2 ring-brand-400" : ""}`}>
@@ -77,6 +87,12 @@ export default function Reports() {
           <option value="">All salesmen</option>
           {(users.data ?? []).filter((u) => u.role === "mr").sort((a, b) => a.name.localeCompare(b.name)).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
         </select>
+        {(type === "mrProduct" || type === "mrManufacturer") && (
+          <select className="input w-auto py-2" value={manufacturer} onChange={(e) => setManufacturer(e.target.value)}>
+            <option value="">All manufacturers</option>
+            {manufacturers.map((m) => <option key={m} value={m}>{m}</option>)}
+          </select>
+        )}
         <button className="btn-ghost ml-auto" disabled={!rep?.rows.length}
           onClick={() => rep && downloadCsv(`${type}_${from}_${to}`, rep.rows.map((r) => Object.fromEntries(rep.columns.map((c) => [c.key, r[c.key]]))), rep.columns)}>
           <Download className="size-4" /> Export CSV

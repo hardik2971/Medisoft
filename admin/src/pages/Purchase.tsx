@@ -1,17 +1,18 @@
 import clsx from "clsx";
-import { addDoc, collection, doc, getDocs, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
+import { addDoc, collection, doc, getDoc, getDocs, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, ArrowRight, BellRing, CalendarClock, Check, Download, FileUp, PackagePlus, Pencil, Plus, ShoppingBag, Trash2, Truck, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, ArrowRight, BellRing, CalendarClock, Check, Download, FileUp, HandCoins, Layers, PackagePlus, Pencil, Plus, ShoppingBag, Trash2, Truck, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { DataTable, DateRange, type Column } from "../components/DataTable";
 import { DateInput } from "../components/DateInput";
-import { GST_SLABS, normGstin, panFromGst, SearchSelect } from "../components/Forms";
+import { GST_SLABS, normGstin, panFromGst, ProductForm, SearchSelect } from "../components/Forms";
 import { Badge, Card, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, StatCard, Toast } from "../components/ui";
 import { api, db } from "../firebase";
 import { notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
 import { downloadCsv, fmtDate, fmtExpiry, inr, num, toDate } from "../lib/format";
+import { BillPaymentModal } from "./Accounts";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const monthStart = () => { const d = new Date(); return iso(new Date(d.getFullYear(), d.getMonth() - 2, 1)); };
@@ -27,31 +28,216 @@ export const ExpiryBadge = ({ b }: { b: Doc }) => {
   return <Badge color={st === "expired" ? "red" : st === "near" ? "amber" : "green"}>{label}{st === "expired" ? " · expired" : st === "near" ? " · near" : ""}</Badge>;
 };
 
-// =========================================================== Batch list (product drawer)
+// =========================================================== Batch list (product drawer) & Batch modal / master
+const r2 = (x: number) => Math.round(x * 100) / 100;
+
+export function BatchModal({
+  open,
+  batch,
+  defaultProductId,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  batch: Doc | null;
+  defaultProductId?: string;
+  onClose: () => void;
+  onSaved: (msg: string) => void;
+}) {
+  const productsQ = useCollection("products");
+  const suppliersQ = useCollection("suppliers");
+  const prods = useMemo(() => (productsQ.data ?? []).filter((p) => p.active !== false).sort((a, b) => String(a.name).localeCompare(String(b.name))), [productsQ.data]);
+  const prodMap = useMemo(() => new Map(prods.map((p) => [p.id, p])), [prods]);
+  const prodOpts = useMemo(() => prods.map((p) => ({ id: p.id, label: p.name, sub: [p.company, p.packing].filter(Boolean).join(" · ") })), [prods]);
+
+  const initPid = String(batch?.productId ?? defaultProductId ?? "");
+  const initP = prodMap.get(initPid);
+  const n0 = (x: unknown, d = 0) => (x === undefined || x === null || x === "" ? d : Number(x) || 0);
+
+  const [productId, setProductId] = useState(initPid);
+  const [batchNo, setBatchNo] = useState(String(batch?.batchNo ?? ""));
+  const [expiry, setExpiry] = useState(String(batch?.expiryLabel ?? (batch?.expiry ? fmtExpiry(batch.expiry) : "")));
+  const [stock, setStock] = useState(String(batch?.stock ?? 0));
+  const [mrp, setMrp] = useState(n0(batch?.mrp, n0(initP?.mrp)));
+  const [rm, setRm] = useState(n0(batch?.retailMarginPct, n0(initP?.retailMarginPct, 23.81)));
+  const [ptr, setPtr] = useState(n0(batch?.ptr, n0(initP?.ptr)));
+  const [wm, setWm] = useState(n0(batch?.wholesaleMarginPct, n0(initP?.wholesaleMarginPct, 10)));
+  const [pts, setPts] = useState(n0(batch?.pts, n0(initP?.pts)));
+  const [netRate, setNetRate] = useState(n0(batch?.netRate, n0(initP?.netRate)));
+  const [purchaseRate, setPurchaseRate] = useState(n0(batch?.purchaseRate, n0(initP?.purchaseRate)));
+  const [discountPct, setDiscountPct] = useState(n0(batch?.discountPct, n0(initP?.discountPct)));
+  const [purchaseGstPct, setPurchaseGstPct] = useState(n0(batch?.purchaseGstPct, n0(initP?.purchaseGstPct, n0(initP?.gstPct, 12))));
+  const [landingCost, setLandingCost] = useState(n0(batch?.landingCost, n0(initP?.landingCost)));
+  const [supplierId, setSupplierId] = useState(String(batch?.supplierId ?? ""));
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const selectProd = (pid: string) => {
+    setProductId(pid);
+    const p = prodMap.get(pid);
+    if (!p || batch) return;
+    const m = n0(p.mrp), rmp = n0(p.retailMarginPct, 23.81), wmp = n0(p.wholesaleMarginPct, 10);
+    const ptrV = n0(p.ptr) || r2(m * (1 - rmp / 100));
+    const ptsV = n0(p.pts) || r2(ptrV * (1 - wmp / 100));
+    const pr = n0(p.purchaseRate), dp = n0(p.discountPct), pg = n0(p.purchaseGstPct, n0(p.gstPct, 12));
+    setMrp(m); setRm(rmp); setPtr(ptrV); setWm(wmp); setPts(ptsV); setNetRate(n0(p.netRate));
+    setPurchaseRate(pr); setDiscountPct(dp); setPurchaseGstPct(pg);
+    setLandingCost(n0(p.landingCost) || r2(pr * (1 - dp / 100) * (1 + pg / 100)));
+  };
+
+  useEffect(() => {
+    if (!batch && initPid && mrp === 0 && prodMap.has(initPid)) selectProd(initPid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prods.length]);
+
+  const recalcLanding = (pr: number, dp: number, pg: number) => setLandingCost(r2(pr * (1 - dp / 100) * (1 + pg / 100)));
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!productId) return setErr("Select a product.");
+    if (!batchNo.trim()) return setErr("Batch no. is required.");
+    if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(fmtExpiry(expiry))) return setErr("Expiry must be MM/YY (e.g. 07/27).");
+    if (!(mrp > 0)) return setErr("MRP must be greater than 0.");
+    setBusy(true); setErr(null);
+    try {
+      const sup = (suppliersQ.data ?? []).find((s) => s.id === supplierId);
+      await api("saveBatch", {
+        batchId: batch?.id || undefined,
+        productId,
+        batchNo: batchNo.trim().toUpperCase(),
+        expiry: fmtExpiry(expiry),
+        stock: Number(stock) || 0,
+        mrp,
+        retailMarginPct: rm,
+        wholesaleMarginPct: wm,
+        ptr,
+        pts,
+        netRate,
+        purchaseRate,
+        discountPct,
+        purchaseGstPct,
+        landingCost,
+        supplierId: supplierId || undefined,
+        supplierName: sup?.name ?? batch?.supplierName ?? undefined,
+      });
+      notifyChanged("batches", "products");
+      onSaved(batch ? `Batch ${batchNo.toUpperCase()} updated` : `Batch ${batchNo.toUpperCase()} added`);
+    } catch (e2: unknown) {
+      setErr(e2 instanceof Error ? e2.message : String(e2));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} width={720} title={batch ? `Edit batch · ${batch.batchNo}` : "New batch"} subtitle="Product stays fixed; MRP, rates, landing cost, batch no. & stock are stored per batch">
+      <form onSubmit={submit} className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <div className="col-span-2 sm:col-span-3">
+          <span className="label">Product *</span>
+          <SearchSelect options={prodOpts} value={productId} onChange={selectProd} disabled={!!batch} placeholder="Select product…" clearable={!batch} />
+        </div>
+        <label><span className="label">Batch no. *</span><input className="input uppercase" value={batchNo} onChange={(e) => setBatchNo(e.target.value.toUpperCase())} placeholder="e.g. ST-9701" required /></label>
+        <label><span className="label">Expiry (MM/YY) *</span><input className="input tabular-nums" maxLength={7} value={expiry} onChange={(e) => setExpiry(e.target.value)} onBlur={() => { const n = fmtExpiry(expiry); if (/^(0[1-9]|1[0-2])\/\d{2}$/.test(n)) setExpiry(n); }} placeholder="07/27" required /></label>
+        <label><span className="label">Stock qty</span><input type="number" min={0} className="input tabular-nums" value={stock} onChange={(e) => setStock(e.target.value)} /></label>
+
+        <label><span className="label">MRP ₹ *</span><input type="number" step="0.01" min={0} className="input tabular-nums" value={mrp || ""} onChange={(e) => { const v = Number(e.target.value) || 0; setMrp(v); const p1 = r2(v * (1 - rm / 100)); setPtr(p1); setPts(r2(p1 * (1 - wm / 100))); }} required /></label>
+        <label><span className="label">Retail margin %</span><input type="number" step="0.01" className="input tabular-nums" value={rm} onChange={(e) => { const v = Number(e.target.value) || 0; setRm(v); const p1 = r2(mrp * (1 - v / 100)); setPtr(p1); setPts(r2(p1 * (1 - wm / 100))); }} /></label>
+        <label><span className="label">PTR ₹</span><input type="number" step="0.01" className="input tabular-nums" value={ptr || ""} onChange={(e) => { const v = Number(e.target.value) || 0; setPtr(v); if (mrp > 0) setRm(r2((1 - v / mrp) * 100)); setPts(r2(v * (1 - wm / 100))); }} /></label>
+
+        <label><span className="label">Wholesale margin %</span><input type="number" step="0.01" className="input tabular-nums" value={wm} onChange={(e) => { const v = Number(e.target.value) || 0; setWm(v); setPts(r2(ptr * (1 - v / 100))); }} /></label>
+        <label><span className="label">PTS ₹</span><input type="number" step="0.01" className="input tabular-nums" value={pts || ""} onChange={(e) => { const v = Number(e.target.value) || 0; setPts(v); if (ptr > 0) setWm(r2((1 - v / ptr) * 100)); }} /></label>
+        <label><span className="label">Net rate ₹</span><input type="number" step="0.01" className="input tabular-nums" value={netRate || ""} onChange={(e) => setNetRate(Number(e.target.value) || 0)} /></label>
+
+        <label><span className="label">Purchase rate ₹</span><input type="number" step="0.01" className="input tabular-nums" value={purchaseRate || ""} onChange={(e) => { const v = Number(e.target.value) || 0; setPurchaseRate(v); recalcLanding(v, discountPct, purchaseGstPct); }} /></label>
+        <label><span className="label">Pur. disc %</span><input type="number" step="0.01" className="input tabular-nums" value={discountPct || ""} onChange={(e) => { const v = Number(e.target.value) || 0; setDiscountPct(v); recalcLanding(purchaseRate, v, purchaseGstPct); }} /></label>
+        <label><span className="label">Pur. GST %</span><select className="input" value={purchaseGstPct} onChange={(e) => { const v = Number(e.target.value) || 0; setPurchaseGstPct(v); recalcLanding(purchaseRate, discountPct, v); }}>{GST_SLABS.map((g) => <option key={g} value={g}>{g}%</option>)}</select></label>
+
+        <label><span className="label">Landing cost ₹</span><input type="number" step="0.01" className="input font-bold tabular-nums" value={landingCost || ""} onChange={(e) => setLandingCost(Number(e.target.value) || 0)} /></label>
+        <label className="sm:col-span-2"><span className="label">Supplier</span>
+          <select className="input" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+            <option value="">Opening / Manual</option>
+            {(suppliersQ.data ?? []).filter((s) => s.active !== false).sort((a, b) => a.name.localeCompare(b.name)).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </label>
+
+        {err && <div className="col-span-2 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700 sm:col-span-3">{err}</div>}
+        <button className="btn-primary col-span-2 mt-1 sm:col-span-3" disabled={busy}>
+          {busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Check className="size-4" />}
+          {batch ? "Save batch" : "Add batch"}
+        </button>
+      </form>
+    </Modal>
+  );
+}
+
 export function BatchList({ productId }: { productId: string }) {
   const [rows, setRows] = useState<Doc[] | null>(null);
-  useEffect(() => {
-    getDocs(query(collection(db, "batches"), where("productId", "==", productId))).then((s) =>
-      setRows(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => expMs(a) - expMs(b))));
-  }, [productId]);
+  const [edit, setEdit] = useState<Doc | null | undefined>(undefined);
+  const [toast, setToast] = useState<string | null>(null);
+  const load = useCallback(() => getDocs(query(collection(db, "batches"), where("productId", "==", productId))).then((s) =>
+    setRows(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => expMs(a) - expMs(b)))), [productId]);
+  useEffect(() => { load(); }, [load]);
   if (!rows) return <div className="shimmer h-32 rounded-xl" />;
   return (
     <div className="overflow-x-auto rounded-xl border border-line">
-      <div className="border-b border-line bg-slate-50 px-4 py-2.5 text-sm font-bold">Batches ({rows.length}) · added through purchase bills</div>
+      <div className="flex items-center justify-between border-b border-line bg-slate-50 px-4 py-2.5 text-sm font-bold">
+        <span>Batches ({rows.length})</span>
+        <button type="button" className="btn-ghost py-1 text-xs" onClick={() => setEdit(null)}><Plus className="size-3.5" /> Add batch</button>
+      </div>
       <table className="w-full text-sm">
-        <thead><tr>{["Batch", "Expiry", "MRP", "PTR", "PTS", "Purchase", "Stock", "Supplier"].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
+        <thead><tr>{["Batch", "Expiry", "MRP", "PTR", "PTS", "Net", "Pur.", "Landing", "Stock", "Supplier", ""].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
         <tbody>
           {rows.map((b) => (
             <tr key={b.id} className={clsx(b.stock <= 0 && "opacity-50")}>
               <td className="td font-semibold">{b.batchNo}</td><td className="td"><ExpiryBadge b={b} /></td>
               <td className="td tabular-nums">{inr(b.mrp)}</td><td className="td tabular-nums">{inr(b.ptr)}</td><td className="td tabular-nums">{inr(b.pts)}</td>
-              <td className="td tabular-nums">{inr(b.purchaseRate)}</td><td className="td font-bold tabular-nums">{num(b.stock)}</td><td className="td text-xs">{b.supplierName || "Opening stock"}</td>
+              <td className="td tabular-nums">{inr(b.netRate)}</td><td className="td tabular-nums">{inr(b.purchaseRate)}</td><td className="td tabular-nums">{inr(b.landingCost)}</td>
+              <td className="td font-bold tabular-nums">{num(b.stock)}</td><td className="td text-xs">{b.supplierName || "Opening stock"}</td>
+              <td className="td"><button type="button" className="rounded p-1 text-muted hover:bg-brand-50 hover:text-brand-700" onClick={() => setEdit(b)}><Pencil className="size-3.5" /></button></td>
             </tr>
           ))}
         </tbody>
       </table>
-      {!rows.length && <Empty title="No batches yet" message="Batches are created when a purchase bill is entered." />}
+      {!rows.length && <Empty title="No batches yet" message="Add a batch here or through a purchase bill." />}
+      {edit !== undefined && <BatchModal open batch={edit} defaultProductId={productId} onClose={() => setEdit(undefined)} onSaved={(m) => { setEdit(undefined); setToast(m); load(); }} />}
+      <Toast message={toast} onDone={() => setToast(null)} />
     </div>
+  );
+}
+
+export function Batches() {
+  const { data, error, refresh } = useCollection("batches");
+  const [edit, setEdit] = useState<Doc | null | undefined>(undefined);
+  const [toast, setToast] = useState<string | null>(null);
+  const rows = useMemo(() => [...(data ?? [])].sort((a, b) => String(a.productName ?? "").localeCompare(String(b.productName ?? "")) || expMs(a) - expMs(b)), [data]);
+  const cols: Column<Doc>[] = [
+    { key: "productName", label: "Product", render: (b) => <span className="font-semibold">{b.productName}</span> },
+    { key: "batchNo", label: "Batch no.", render: (b) => <span className="font-bold text-brand-700">{b.batchNo}</span> },
+    { key: "expiry", label: "Expiry", value: (b) => expMs(b), render: (b) => <ExpiryBadge b={b} /> },
+    { key: "mrp", label: "MRP", align: "right", value: (b) => Number(b.mrp) || 0, render: (b) => inr(b.mrp) },
+    { key: "ptr", label: "PTR", align: "right", value: (b) => Number(b.ptr) || 0, render: (b) => inr(b.ptr) },
+    { key: "pts", label: "PTS", align: "right", value: (b) => Number(b.pts) || 0, render: (b) => inr(b.pts) },
+    { key: "netRate", label: "Net", align: "right", value: (b) => Number(b.netRate) || 0, render: (b) => inr(b.netRate) },
+    { key: "purchaseRate", label: "Purchase", align: "right", value: (b) => Number(b.purchaseRate) || 0, render: (b) => inr(b.purchaseRate) },
+    { key: "landingCost", label: "Landing", align: "right", value: (b) => Number(b.landingCost) || 0, render: (b) => inr(b.landingCost) },
+    { key: "stock", label: "Stock", align: "right", value: (b) => Number(b.stock) || 0, render: (b) => <Badge color={b.stock <= 0 ? "red" : b.stock <= 50 ? "amber" : "green"}>{num(b.stock)}</Badge> },
+    { key: "supplierName", label: "Supplier", value: (b) => b.supplierName || "Manual / Opening" },
+    { key: "edit", label: "", render: (b) => <button className="rounded-lg p-1.5 text-muted hover:bg-brand-50 hover:text-brand-700" onClick={(e) => { e.stopPropagation(); setEdit(b); }}><Pencil className="size-4" /></button> },
+  ];
+  return (
+    <>
+      <PageHeader title="Batches" icon={Layers} tone="violet" subtitle="Separate Batch master — product name stays linked while MRP, rates, landing cost, batch no. & stock vary per batch"
+        actions={<button className="btn-primary" onClick={() => setEdit(null)}><Plus className="size-4" /> New batch</button>} />
+      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <StatCard label="Total batches" value={rows.length} icon={Layers} tone="violet" />
+        <StatCard label="In-stock batches" value={rows.filter((b) => Number(b.stock) > 0).length} icon={Layers} tone="emerald" delay={0.05} />
+        <StatCard label="Total stock units" value={rows.reduce((s, b) => s + Math.max(0, Number(b.stock) || 0), 0)} icon={PackagePlus} tone="sky" delay={0.1} />
+        <StatCard label="Out of stock" value={rows.filter((b) => Number(b.stock) <= 0).length} icon={AlertTriangle} tone="rose" delay={0.15} />
+      </div>
+      {error && <ErrorBox error={error} />}
+      <DataTable rows={data ? rows : null} columns={cols} onRowClick={setEdit} exportName="batches" initialSort={{ key: "productName", dir: "asc" }} searchPlaceholder="Search product, batch no., supplier…" />
+      {edit !== undefined && <BatchModal open batch={edit} onClose={() => setEdit(undefined)} onSaved={(m) => { setEdit(undefined); setToast(m); refresh(); }} />}
+      <Toast message={toast} onDone={() => setToast(null)} />
+    </>
   );
 }
 
@@ -152,13 +338,38 @@ function PurchaseForm({ onDone }: { onDone: (msg: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [newSup, setNewSup] = useState(false);
+  const [newProdFor, setNewProdFor] = useState<number | null | undefined>(undefined);
+  const [extraProds, setExtraProds] = useState<Doc[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
   const [source, setSource] = useState("Manual");
 
-  const prods = useMemo(() => (products.data ?? []).filter((p) => p.active !== false), [products.data]);
+  const prods = useMemo(() => {
+    const base = (products.data ?? []).filter((p) => p.active !== false);
+    const ids = new Set(base.map((p) => p.id));
+    return [...base, ...extraProds.filter((p) => !ids.has(p.id))];
+  }, [products.data, extraProds]);
   const pMap = useMemo(() => new Map(prods.map((p) => [p.id, p])), [prods]);
   const supOpts = useMemo(() => (suppliers.data ?? []).filter((s) => s.active !== false).sort((a, b) => a.name.localeCompare(b.name)).map((s) => ({ id: s.id, label: s.name, sub: [s.city, s.gstNo, s.outstanding ? `Payable ${inr(s.outstanding)}` : ""].filter(Boolean).join(" · ") })), [suppliers.data]);
   const prodOpts = useMemo(() => prods.map((p) => ({ id: p.id, label: p.name, sub: [p.packing, p.company, `MRP ${inr(p.mrp)} · Pur ${inr(p.purchaseRate)}`].join(" · ") })), [prods]);
+
+  const handleNewProductSaved = async (pid: string) => {
+    const snap = await getDoc(doc(db, "products", pid));
+    const p = snap.exists() ? ({ id: snap.id, ...snap.data() } as Doc) : null;
+    if (p) setExtraProds((cur) => [...cur, p]);
+    const patch = {
+      productId: pid,
+      rate: Number(p?.purchaseRate) || 0,
+      mrp: Number(p?.mrp) || 0,
+      discPct: Number(p?.discountPct) || 0,
+      gstPct: Number(p?.purchaseGstPct ?? p?.gstPct) || 12,
+    };
+    if (typeof newProdFor === "number") {
+      set(newProdFor, patch);
+    } else {
+      setLines((ls) => [...ls, { key: lineKey++, batchNo: "", expiry: "", qty: 1, free: 0, ...patch }]);
+    }
+    setNewProdFor(undefined);
+  };
 
   const blank = (productId = ""): PLine => {
     const p = pMap.get(productId);
@@ -253,7 +464,12 @@ function PurchaseForm({ onDone }: { onDone: (msg: string) => void }) {
                 return (
                   <motion.tr key={l.key} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className={clsx(!l.productId && "bg-rose-50")}>
                     <td className="td min-w-64 whitespace-normal">
-                      <SearchSelect options={prodOpts} value={l.productId} onChange={(v) => set(l.key, { productId: v })} placeholder={l.raw ? `Match: ${l.raw}` : "Product…"} />
+                      <div className="flex gap-1.5">
+                        <div className="min-w-0 flex-1">
+                          <SearchSelect options={prodOpts} value={l.productId} onChange={(v) => set(l.key, { productId: v })} placeholder={l.raw ? `Match: ${l.raw}` : "Product…"} />
+                        </div>
+                        <button type="button" className="btn-ghost shrink-0 px-2.5" title="New product" onClick={() => setNewProdFor(l.key)}><Plus className="size-4" /></button>
+                      </div>
                       {alert && <div className="mt-1 flex items-center gap-1 text-[11px] font-bold text-amber-700"><AlertTriangle className="size-3" /> Price change: MRP {inr(p?.mrp)} → {inr(l.mrp)} · Rate {inr(p?.purchaseRate)} → {inr(l.rate)}</div>}
                     </td>
                     <td className="td">{inp("batchNo", "w-28", "text")}</td>
@@ -284,8 +500,9 @@ function PurchaseForm({ onDone }: { onDone: (msg: string) => void }) {
             </AnimatePresence>
           </tbody>
         </table>
-        <div className="flex items-center gap-3 border-t border-line p-3">
+        <div className="flex flex-wrap items-center gap-3 border-t border-line p-3">
           <button type="button" className="btn-ghost py-2" onClick={() => setLines((ls) => [...ls, blank()])}><Plus className="size-4" /> Add line</button>
+          <button type="button" className="btn-ghost py-2 text-brand-700" onClick={() => setNewProdFor(null)}><PackagePlus className="size-4" /> New product</button>
           <span className="text-xs text-muted">Each line creates or tops up a batch. Lines with a different MRP / purchase rate raise a price-change alert for approval.</span>
         </div>
       </div>
@@ -299,6 +516,9 @@ function PurchaseForm({ onDone }: { onDone: (msg: string) => void }) {
       {err && <div className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{err}</div>}
       <button className="btn-primary w-full" disabled={busy} onClick={submit}>{busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Check className="size-4" />} Save purchase bill</button>
       <SupplierModal open={newSup} supplier={null} onClose={() => setNewSup(false)} onSaved={(id) => { setNewSup(false); setSupplierId(id); }} />
+      <Modal open={newProdFor !== undefined} onClose={() => setNewProdFor(undefined)} width={720} title="New product">
+        {newProdFor !== undefined && <ProductForm initial={null} preset={{}} onClose={() => setNewProdFor(undefined)} onDone={() => {}} onSaved={handleNewProductSaved} />}
+      </Modal>
     </div>
   );
 }
@@ -335,20 +555,34 @@ function SupplierModal({ open, supplier, onClose, onSaved }: { open: boolean; su
 }
 
 export function Suppliers() {
-  const { data, error } = useCollection("suppliers");
+  const { data, error, refresh } = useCollection("suppliers");
   const [edit, setEdit] = useState<Doc | null | undefined>(undefined);
+  const [paySupId, setPaySupId] = useState<string | null | undefined>(undefined);
+  const [toast, setToast] = useState<string | null>(null);
   const rows = (data ?? []).filter((s) => s.active !== false);
   const cols: Column<Doc>[] = [
     { key: "name", label: "Purchase party", render: (s) => <div><div className="font-semibold">{s.name}</div><div className="text-xs text-muted">{s.city}</div></div> },
     { key: "gstNo", label: "GSTIN" }, { key: "mobile", label: "Mobile" }, { key: "dlNo1", label: "DL no." },
     { key: "lastPurchaseAt", label: "Last purchase", value: (s) => toDate(s.lastPurchaseAt)?.getTime() ?? 0, render: (s) => fmtDate(s.lastPurchaseAt) },
     { key: "outstanding", label: "Payable", align: "right", value: (s) => Number(s.outstanding) || 0, render: (s) => <b className={s.outstanding > 0 ? "text-rose-600" : "text-emerald-600"}>{inr(s.outstanding)}</b> },
-    { key: "edit", label: "", render: (s) => <button className="rounded-lg p-1.5 text-muted hover:bg-brand-50" onClick={(e) => { e.stopPropagation(); setEdit(s); }}><Pencil className="size-4" /></button> },
+    {
+      key: "edit",
+      label: "",
+      render: (s) => (
+        <div className="flex items-center justify-end gap-1">
+          <button type="button" className="rounded-lg px-2 py-1 text-xs font-bold text-brand-700 hover:bg-brand-50" onClick={(e) => { e.stopPropagation(); setPaySupId(s.id); }}>Pay</button>
+          <button type="button" className="rounded-lg p-1.5 text-muted hover:bg-brand-50" onClick={(e) => { e.stopPropagation(); setEdit(s); }}><Pencil className="size-4" /></button>
+        </div>
+      ),
+    },
   ];
   return (
     <>
       <PageHeader title="Purchase Parties" icon={Truck} tone="amber" subtitle="Suppliers / sundry creditors — sale parties stay under Parties"
-        actions={<button className="btn-primary" onClick={() => setEdit(null)}><Plus className="size-4" /> New purchase party</button>} />
+        actions={<>
+          <button className="btn-ghost" onClick={() => setPaySupId(null)}><HandCoins className="size-4" /> Bill-wise payment</button>
+          <button className="btn-primary" onClick={() => setEdit(null)}><Plus className="size-4" /> New purchase party</button>
+        </>} />
       <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-3">
         <StatCard label="Purchase parties" value={rows.length} icon={Truck} tone="amber" />
         <StatCard label="Total payable" value={rows.reduce((s, x) => s + Math.max(0, Number(x.outstanding) || 0), 0)} money icon={ShoppingBag} tone="rose" delay={0.05} />
@@ -357,6 +591,8 @@ export function Suppliers() {
       {error && <ErrorBox error={error} />}
       <DataTable rows={data ? rows : null} columns={cols} onRowClick={setEdit} exportName="purchase_parties" initialSort={{ key: "outstanding", dir: "desc" }} searchPlaceholder="Search supplier, GSTIN, city…" />
       <SupplierModal open={edit !== undefined} supplier={edit ?? null} onClose={() => setEdit(undefined)} onSaved={() => setEdit(undefined)} />
+      <BillPaymentModal open={paySupId !== undefined} mode="supplier" accountId={paySupId ?? undefined} onClose={() => setPaySupId(undefined)} onDone={(m) => { setPaySupId(undefined); setToast(m); refresh(); }} />
+      <Toast message={toast} onDone={() => setToast(null)} />
     </>
   );
 }

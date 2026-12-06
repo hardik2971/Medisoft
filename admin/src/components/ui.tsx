@@ -146,7 +146,7 @@ export function Drawer({ open, onClose, title, subtitle, children, width = 560 }
   );
 }
 
-export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+export function Modal({ open, onClose, title, subtitle, width, children }: { open: boolean; onClose: () => void; title: string; subtitle?: string; width?: number; children: ReactNode }) {
   useEffect(() => {
     if (!open) return;
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -157,10 +157,13 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
     <AnimatePresence>
       {open && (
         <motion.div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-slate-900/30 p-4 backdrop-blur-[2px]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}>
-          <motion.div className="card my-auto max-h-[90vh] w-full max-w-lg overflow-y-auto bg-white p-6" initial={{ scale: 0.92, y: 20 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.95, opacity: 0 }}
+          <motion.div className="card my-auto max-h-[90vh] w-full max-w-lg overflow-y-auto bg-white p-6" style={width ? { maxWidth: width } : undefined} initial={{ scale: 0.92, y: 20 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.95, opacity: 0 }}
             transition={{ type: "spring", stiffness: 320, damping: 26 }} onClick={(e) => e.stopPropagation()}>
-            <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-lg font-extrabold">{title}</h3>
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-extrabold">{title}</h3>
+                {subtitle && <p className="text-xs text-muted">{subtitle}</p>}
+              </div>
               <button onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-slate-100"><X className="size-5" /></button>
             </div>
             {children}

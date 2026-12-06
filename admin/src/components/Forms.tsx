@@ -79,7 +79,7 @@ export function gstinProblem(g: string): string | null {
   return g[14] === check ? null : `Check digit doesn't match (expected ${check}) — please re-check the number`;
 }
 
-interface FormProps { initial: Doc | null; preset: Record<string, any>; onClose: () => void; onDone: (msg: string) => void }
+interface FormProps { initial: Doc | null; preset: Record<string, any>; onClose: () => void; onDone: (msg: string) => void; onSaved?: (id: string) => void }
 
 // ------------------------------------------------------------------ small building blocks
 const tsToInput = (v: any) => {
@@ -484,7 +484,7 @@ function PartyForm({ initial, onClose, onDone }: FormProps) {
 // ------------------------------------------------------------------ Product
 const r2 = (x: number) => Math.round(x * 100) / 100;
 
-function ProductForm({ initial, onClose, onDone }: FormProps) {
+export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
   const cats = useCollection("productCategories");
   const p: Record<string, any> = initial ?? {};
   const n0 = (v: unknown, d = 0) => (v === undefined || v === null || v === "" ? d : Number(v) || 0);
@@ -529,11 +529,13 @@ function ProductForm({ initial, onClose, onDone }: FormProps) {
         name, nameLower: name.toLowerCase(), company: s("company"), packing: s("packing"), category: s("category"), hsn: s("hsn"), drugName: s("drugName"),
         mrp: v.mrp, retailMarginPct: v.rm, ptr: v.ptr, wholesaleMarginPct: v.wm, pts: v.pts, netRate: v.netRate,
         purchaseRate: v.purchaseRate, discountPct: v.discountPct, purchaseGstPct: v.purchaseGstPct, gstPct: v.gstPct, landingCost: v.landingCost,
-        minStock: Number(s("minStock")) || 0, active: f.get("active") !== null, updatedAt: serverTimestamp(),
+        minStock: Number(s("minStock")) || 0, active: f.get("active") !== null, saleBlocked: f.get("saleBlocked") !== null, updatedAt: serverTimestamp(),
       };
+      let savedId = initial?.id as string | undefined;
       if (initial) await updateDoc(doc(db, "products", initial.id), data);
-      else await addDoc(collection(db, "products"), { ...data, stock: 0, batchCount: 0, createdAt: serverTimestamp(), source: "Admin" });
+      else savedId = (await addDoc(collection(db, "products"), { ...data, stock: 0, batchCount: 0, createdAt: serverTimestamp(), source: "Admin" })).id;
       notifyChanged("products");
+      if (savedId) onSaved?.(savedId);
       onDone(initial ? "Product updated — live in the MR app" : `${name} added`);
     } catch (e: any) { setErr(e.message); setBusy(false); }
   };
@@ -574,6 +576,7 @@ function ProductForm({ initial, onClose, onDone }: FormProps) {
           <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Margin %</div><div className="font-extrabold">{v.pts > 0 ? ((marginPts / v.pts) * 100).toFixed(1) : "—"}%</div></div>
         </div>
         <label className="flex items-center gap-2 text-sm font-semibold sm:col-span-2"><input type="checkbox" name="active" defaultChecked={p.active !== false} className="size-4 accent-emerald-500" /> Active (shown in MR app)</label>
+        <label className="flex items-center gap-2 text-sm font-semibold text-rose-700 sm:col-span-2"><input type="checkbox" name="saleBlocked" defaultChecked={p.saleBlocked === true} className="size-4 accent-rose-500" /> Block from sale (hide from Admin &amp; MR app sales)</label>
       </Section>
       <Footer busy={busy} label={initial ? "Save product" : "Add product"} onClose={onClose} error={err} />
     </form>
@@ -581,7 +584,7 @@ function ProductForm({ initial, onClose, onDone }: FormProps) {
 }
 
 // ------------------------------------------------------------------ Order
-interface Line { key: string; productId: string; batchId: string; qty: number; free: number; discPct: number; rate?: number; customRate?: boolean }
+interface Line { productId: string; qty: number; free: number; discPct: number; rate?: number; customRate?: boolean; ptrToNet?: boolean }
 
 function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const m = useMasters();
@@ -589,16 +592,16 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const [partyId, setPartyId] = useState<string>(initial?.partyId ?? preset.partyId ?? "");
   const [mrId, setMrId] = useState<string>(initial?.mrId ?? "");
   const [rateType, setRateType] = useState<string>(initial?.rateType === "retail" || initial?.rateType === "pts" ? initial.rateType : "net");
+  const [ptrToNet, setPtrToNet] = useState<boolean>(() => (initial?.items ?? []).some((i: Doc) => !!i.ptrToNet));
   const [lines, setLines] = useState<Line[]>(() =>
-    (initial?.items ?? []).map((i: Doc, idx: number) => ({
-      key: `${i.productId}::${i.batchId || idx}`,
+    (initial?.items ?? []).map((i: Doc) => ({
       productId: i.productId,
-      batchId: i.batchId ?? "",
       qty: i.qty,
       free: i.free ?? 0,
       discPct: i.discPct ?? 0,
       rate: i.customRate || initial?.rateType === "custom" ? Number(i.rate) || undefined : undefined,
       customRate: !!i.customRate || initial?.rateType === "custom",
+      ptrToNet: !!i.ptrToNet,
     })),
   );
   const [remarks, setRemarks] = useState<string>(initial?.remarks ?? "");
@@ -609,7 +612,6 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const [err, setErr] = useState<string | null>(null);
   const party = m.parties.find((p) => p.id === partyId);
   const prodMap = useMemo(() => new Map(m.products.map((p) => [p.id, p])), [m.products]);
-  const batchMap = useMemo(() => new Map((batchesQ.data ?? []).map((b) => [b.id, b])), [batchesQ.data]);
   const batchExpiryMs = (b: Doc): number => {
     const lbl = fmtExpiry(b.expiryLabel, b.expiry);
     const mt = /^(\d{2})\/(\d{2})$/.exec(lbl);
@@ -618,8 +620,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   };
   const batchesByProd = useMemo(() => {
     const map = new Map<string, Doc[]>();
-    const sorted = [...(batchesQ.data ?? [])].sort((a, b) => batchExpiryMs(a) - batchExpiryMs(b) || String(a.batchNo ?? "").localeCompare(String(b.batchNo ?? "")));
-    for (const b of sorted) {
+    for (const b of batchesQ.data ?? []) {
       const pid = String(b.productId ?? "");
       if (!pid) continue;
       const arr = map.get(pid) ?? [];
@@ -628,13 +629,20 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     }
     return map;
   }, [batchesQ.data]);
+  const totalStockOf = (p?: Doc) => {
+    if (!p) return 0;
+    const all = batchesByProd.get(p.id);
+    if (!all || !all.length) return Number(p.stock) || 0;
+    const now = Date.now();
+    return all.filter((b) => Number(b.stock) > 0 && batchExpiryMs(b) >= now).reduce((s, b) => s + (Number(b.stock) || 0), 0);
+  };
 
   // party change → default salesman + rate type, load "product last history" (and linked doctor's parties)
   useEffect(() => {
     setPast(null);
     setDrPast([]);
     if (!partyId) return;
-    if (!initial && party) { setMrId((x) => x || party.mrId || ""); setRateType(["retail", "pts"].includes(party.rateType) ? party.rateType : "net"); }
+    if (!initial && party) { setMrId((x) => x || party.mrId || ""); setRateType(["retail", "pts"].includes(party.rateType) ? party.rateType : "net"); setPtrToNet(false); }
     getDocs(query(collection(db, "partyProductHistory"), where("partyId", "==", partyId), orderBy("lastDate", "desc"), limit(200)))
       .then((s) => setPast(s.docs.map((x) => ({ id: x.id, ...x.data() }))))
       .catch(() => setPast([]));
@@ -667,62 +675,48 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     if (dr > 0) return { rate: dr, from: "last" as const };
     return { rate: 0, from: "mrp" as const };
   };
-  const defaultNewRate = (productId: string, batchId?: string) => {
+  const defaultNewRate = (productId: string) => {
     const info = lastRateInfo(productId);
     if (info.rate > 0) return info.rate;
-    const p = prodMap.get(productId);
-    const b = batchId ? batchMap.get(batchId) : undefined;
-    return Number(b?.mrp) || Number(p?.mrp) || 0;
+    return Number(prodMap.get(productId)?.mrp) || 0;
   };
-  const rateOf = (p?: Doc, b?: Doc) => {
-    if (rateType === "custom") return p ? defaultNewRate(p.id, b?.id) : 0;
-    if (b) {
-      return Number(rateType === "net" ? (Number(b.netRate) || p?.netRate) : rateType === "pts" ? (Number(b.pts) || p?.pts) : (Number(b.ptr) || p?.ptr)) || 0;
-    }
+  const sch = /^(\d+)\+(\d+)$/.exec(String(party?.scheme ?? "").replace(/\s/g, ""));
+  const schemeFree = (qty: number) => (ptrToNet ? 0 : sch ? Math.floor(qty / Number(sch[1])) * Number(sch[2]) : 0);
+  const ptrAdjustedNet = (p?: Doc) => {
+    const ptr = Number(p?.ptr) || 0;
+    if (!sch || ptr <= 0) return 0;
+    const buy = Number(sch[1]), fr = Number(sch[2]);
+    return r2((ptr * buy) / (buy + fr));
+  };
+  const rateOf = (p?: Doc) => {
+    if (ptrToNet) return ptrAdjustedNet(p) || Number(p?.netRate) || 0;
+    if (rateType === "custom") return p ? defaultNewRate(p.id) : 0;
     return Number(rateType === "net" ? p?.netRate : rateType === "pts" ? p?.pts : p?.ptr) || 0;
   };
   const lineRateOf = (l: Line) => {
     const p = prodMap.get(l.productId);
-    const b = l.batchId ? batchMap.get(l.batchId) : undefined;
-    if (l.customRate || rateType === "custom") return l.rate ?? defaultNewRate(l.productId, l.batchId);
-    return rateOf(p, b);
+    if (l.customRate || rateType === "custom") return l.rate ?? defaultNewRate(l.productId);
+    if (ptrToNet || l.ptrToNet) return ptrAdjustedNet(p) || Number(p?.netRate) || 0;
+    return rateOf(p);
   };
-  const batchProductOpts = useMemo<Opt[]>(() => {
-    const now = Date.now();
-    const out: Opt[] = [];
-    for (const p of m.products) {
-      const avail = (batchesByProd.get(p.id) ?? []).filter((b) => Number(b.stock) > 0 && batchExpiryMs(b) >= now);
-      const lr = lastRateInfo(p.id);
-      if (avail.length) {
-        for (const b of avail) {
-          const mrpVal = Number(b.mrp) || Number(p.mrp) || 0;
-          const rateTag = lr.from === "last" && lr.rate > 0
-            ? `Prev ${inr(lr.rate)} · MRP ${inr(mrpVal)}`
-            : `${RATE_LABEL[rateType] ?? "Net"} ${inr(rateOf(p, b))} · MRP ${inr(mrpVal)}`;
-          out.push({
-            id: `${p.id}::${b.id}`,
-            label: `${p.name} · Batch ${b.batchNo}`,
-            sub: `Exp ${fmtExpiry(b.expiryLabel, b.expiry)} · Stock ${b.stock} · ${rateTag}${p.packing ? ` · ${p.packing}` : ""}`,
-          });
-        }
-      } else {
+  const saleProducts = useMemo(() => m.products.filter((p) => p.active !== false && !p.saleBlocked), [m.products]);
+  const productOpts = useMemo<Opt[]>(
+    () =>
+      saleProducts.map((p) => {
+        const lr = lastRateInfo(p.id);
         const mrpVal = Number(p.mrp) || 0;
         const rateTag = lr.from === "last" && lr.rate > 0
-          ? `Prev ${inr(lr.rate)} · MRP ${inr(mrpVal)}`
-          : `${RATE_LABEL[rateType] ?? "Net"} ${inr(rateOf(p))} · MRP ${inr(mrpVal)}`;
-        out.push({
-          id: `${p.id}::`,
+          ? `Prev ${inr(lr.rate)}`
+          : `${ptrToNet ? "Net (sch.)" : (RATE_LABEL[rateType] ?? "Net")} ${inr(rateOf(p))}`;
+        return {
+          id: p.id,
           label: p.name,
-          sub: [p.packing, `Stock ${p.stock ?? 0}`, rateTag].filter(Boolean).join(" · "),
-        });
-      }
-    }
-    return out;
+          sub: [p.packing, `Stock ${totalStockOf(p)}`, rateTag, mrpVal ? `MRP ${inr(mrpVal)}` : "", p.purchaseRate ? `Pur ${inr(p.purchaseRate)}` : ""].filter(Boolean).join(" · "),
+        };
+      }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [m.products, batchesByProd, rateType, past, drPast]);
+  [saleProducts, batchesByProd, rateType, ptrToNet, past, drPast, party?.scheme]);
 
-  const sch = /^(\d+)\+(\d+)$/.exec(String(party?.scheme ?? "").replace(/\s/g, ""));
-  const schemeFree = (qty: number) => (sch ? Math.floor(qty / Number(sch[1])) * Number(sch[2]) : 0);
   const blocked = party?.approval === "pending" ? "This party is awaiting admin approval — approve it from Parties first." : party?.approval === "rejected" ? "This party was rejected." : null;
   const calc = (l: Line) => {
     const p = prodMap.get(l.productId);
@@ -732,33 +726,37 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   };
   const totals = lines.reduce((a, l) => { const c = calc(l); return { taxable: a.taxable + c.taxable, gst: a.gst + c.gst }; }, { taxable: 0, gst: 0 });
 
-  const add = (rawId: string, qty = 1, free = 0) => {
-    if (!rawId) return;
-    const [productId, pickedBatch] = rawId.includes("::") ? rawId.split("::") : [rawId, ""];
-    const now = Date.now();
-    const prodBatches = batchesByProd.get(productId) ?? [];
-    const defaultBatch = prodBatches.find((b) => Number(b.stock) > 0 && batchExpiryMs(b) >= now)?.id
-      ?? prodBatches.find((b) => Number(b.stock) > 0)?.id
-      ?? "";
-    const batchId = rawId.includes("::") && pickedBatch ? pickedBatch : defaultBatch;
-    const key = `${productId}::${batchId}`;
+  const add = (productId: string, qty = 1, free = 0) => {
+    if (!productId) return;
+    if (prodMap.get(productId)?.saleBlocked) return setErr(`${prodMap.get(productId)?.name} is blocked from sale.`);
     const prev = lastRateInfo(productId);
     const hasPrev = prev.from === "last" && prev.rate > 0;
     const isCustom = hasPrev || rateType === "custom";
-    const nr = isCustom ? (hasPrev ? prev.rate : defaultNewRate(productId, batchId)) : undefined;
-    setLines((ls) => (ls.some((l) => l.key === key)
-      ? ls.map((l) => (l.key === key ? { ...l, qty, free } : l))
-      : [...ls, { key, productId, batchId, qty, free: Math.max(free, schemeFree(qty)), discPct: Number(party?.discountPct) || 0, customRate: isCustom, rate: nr }]));
+    const nr = isCustom ? (hasPrev ? prev.rate : defaultNewRate(productId)) : undefined;
+    const effFree = ptrToNet ? 0 : Math.max(free, schemeFree(qty));
+    setLines((ls) => (ls.some((l) => l.productId === productId)
+      ? ls.map((l) => (l.productId === productId ? { ...l, qty, free: ptrToNet ? 0 : free } : l))
+      : [...ls, { productId, qty, free: effFree, discPct: Number(party?.discountPct) || 0, customRate: isCustom, rate: nr, ptrToNet }]));
     setPicker("");
   };
-  const set = (i: number, k: "qty" | "free" | "discPct", v: number) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v, ...(k === "qty" ? { free: Math.max(schemeFree(v), k === "qty" && l.free > schemeFree(l.qty) ? l.free : 0) } : {}) } : l)));
-  const setBatch = (i: number, batchId: string) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, batchId } : l)));
+  const togglePtrToNet = (on: boolean) => {
+    setPtrToNet(on);
+    if (on) {
+      setRateType("net");
+      setLines((ls) => ls.map((l) => ({ ...l, free: 0, ptrToNet: true })));
+    } else {
+      setRateType(party?.rateType === "pts" ? "pts" : "retail");
+      const rawSch = sch ? (qty: number) => Math.floor(qty / Number(sch[1])) * Number(sch[2]) : () => 0;
+      setLines((ls) => ls.map((l) => ({ ...l, ptrToNet: false, free: Math.max(l.free, rawSch(l.qty)) })));
+    }
+  };
+  const set = (i: number, k: "qty" | "free" | "discPct", v: number) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v, ...(k === "qty" ? { free: ptrToNet ? 0 : Math.max(schemeFree(v), k === "qty" && l.free > schemeFree(l.qty) ? l.free : 0) } : {}) } : l)));
   const applyHistory = (i: number, e: Doc) => {
     const r = Number(e.rate) || 0;
     setLines((ls) => ls.map((l, j) => (j === i ? { ...l, qty: Number(e.qty) || 1, free: Number(e.free) || 0, ...(r > 0 ? { customRate: true, rate: r } : {}) } : l)));
   };
   const setLineCustomRate = (i: number, on: boolean, rate?: number) =>
-    setLines((ls) => ls.map((l, j) => (j === i ? { ...l, customRate: on, rate: on ? (rate ?? l.rate ?? defaultNewRate(l.productId, l.batchId)) : undefined } : l)));
+    setLines((ls) => ls.map((l, j) => (j === i ? { ...l, customRate: on, rate: on ? (rate ?? l.rate ?? defaultNewRate(l.productId)) : undefined } : l)));
 
   const submit = async () => {
     if (!partyId) return setErr("Select a party.");
@@ -770,11 +768,11 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
         const useCustom = !!l.customRate || rateType === "custom";
         return {
           productId: l.productId,
-          ...(l.batchId ? { batchId: l.batchId } : {}),
           qty: l.qty,
           free: l.free,
           discPct: l.discPct,
           ...(useCustom ? { customRate: true, rate: lineRateOf(l) } : {}),
+          ...(!useCustom && (ptrToNet || l.ptrToNet) ? { ptrToNet: true } : {}),
         };
       });
       const r = await api<{ orderNo: number; total: number }>("placeOrder", { orderId: initial?.id ?? null, partyId, rateType, remarks, mrId: mrId || null, items: payloadItems });
@@ -804,9 +802,22 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
         <Field label="Rate">
           <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
             {RATE_TYPES.map(([v, l]) => (
-              <button type="button" key={v} onClick={() => setRateType(v)} className={clsx("rounded-lg py-2 text-sm font-bold transition", rateType === v ? "bg-white text-brand-700 shadow" : "text-muted")}>{l}</button>
+              <button type="button" key={v} onClick={() => { setPtrToNet(false); setRateType(v); }} className={clsx("rounded-lg py-2 text-sm font-bold transition", !ptrToNet && rateType === v ? "bg-white text-brand-700 shadow" : "text-muted")}>{l}</button>
             ))}
           </div>
+          {party?.rateType === "retail" && sch && (
+            <button
+              type="button"
+              onClick={() => togglePtrToNet(!ptrToNet)}
+              className={clsx(
+                "mt-2 flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold transition",
+                ptrToNet ? "border-brand-400 bg-brand-50 text-brand-700 shadow-sm" : "border-line bg-white text-muted hover:border-brand-200 hover:text-ink",
+              )}
+            >
+              <span>Convert PTR + scheme ({party.scheme}) → Net</span>
+              <span className={clsx("rounded-full px-2 py-0.5 text-[10px]", ptrToNet ? "bg-brand-600 text-white" : "bg-slate-100 text-muted")}>{ptrToNet ? "Active · Free 0" : "Off"}</span>
+            </button>
+          )}
         </Field>
       </div>
 
@@ -815,7 +826,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           <div className="mb-2 flex items-center gap-2 text-[11px] font-extrabold tracking-[0.14em] text-brand-700 uppercase"><History className="size-3.5" /> Product last history · click to add</div>
           {past === null ? <div className="shimmer h-10 rounded-xl" /> : past.length ? (
             <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-              {past.map((h) => {
+              {past.filter((h) => !prodMap.get(h.productId)?.saleBlocked).map((h) => {
                 const e = h.entries?.[0];
                 const inOrder = lines.some((l) => l.productId === h.productId);
                 return (
@@ -831,50 +842,38 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
       )}
 
       <div>
-        <div className="mb-2 text-[11px] font-extrabold tracking-[0.14em] text-brand-700 uppercase">Products (batch-wise stock &amp; price)</div>
-        <SearchSelect options={batchProductOpts} value={picker} onChange={(v) => add(v)} placeholder="Search product or batch to add…" clearable={false} disabled={!partyId} />
+        <div className="mb-2 text-[11px] font-extrabold tracking-[0.14em] text-brand-700 uppercase">Products</div>
+        <SearchSelect options={productOpts} value={picker} onChange={(v) => add(v)} placeholder="Search product to add…" clearable={false} disabled={!partyId} />
         <div className="mt-3 space-y-2">
           <AnimatePresence initial={false}>
             {lines.map((l, i) => {
               const p = prodMap.get(l.productId);
-              const b = l.batchId ? batchMap.get(l.batchId) : undefined;
-              const pBatches = (batchesByProd.get(l.productId) ?? []).filter((x) => Number(x.stock) > 0 || x.id === l.batchId);
               const h = histMap.get(l.productId);
               const c = calc(l);
-              const stockShown = b ? Number(b.stock) || 0 : Number(p?.stock) || 0;
-              const mrpShown = Number(b?.mrp) || Number(p?.mrp) || 0;
+              const stockShown = totalStockOf(p);
+              const mrpShown = Number(p?.mrp) || 0;
               return (
-                <motion.div key={l.key} layout initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20, height: 0 }} className="rounded-xl border border-line bg-white p-3">
+                <motion.div key={`${l.productId}-${i}`} layout initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20, height: 0 }} className="rounded-xl border border-line bg-white p-3">
                   <div className="flex items-start gap-3">
                     <div className="min-w-0 flex-1">
-                      <div className="font-bold">{p?.name ?? l.productId}{b ? <span className="ml-2 text-xs font-semibold text-brand-700">· Batch {b.batchNo} (Exp {fmtExpiry(b.expiryLabel, b.expiry)})</span> : null}</div>
+                      <div className="font-bold">{p?.name ?? l.productId}</div>
                       <div className="text-xs text-muted">
-                        {[p?.packing, `${l.customRate || rateType === "custom" ? "Prev rate" : (RATE_LABEL[rateType] ?? "Net")} ${inr(lineRateOf(l))}`, mrpShown ? `MRP ${inr(mrpShown)}` : "", `GST ${p?.gstPct ?? 0}%`, `Stock ${stockShown}`].filter(Boolean).join(" · ")}
+                        {[p?.packing, `${l.customRate || rateType === "custom" ? "Prev rate" : ptrToNet || l.ptrToNet ? `Net (PTR ${party?.scheme})` : (RATE_LABEL[rateType] ?? "Net")} ${inr(lineRateOf(l))}`, mrpShown ? `MRP ${inr(mrpShown)}` : "", `GST ${p?.gstPct ?? 0}%`, `Total stock ${stockShown}`].filter(Boolean).join(" · ")}
                       </div>
-                    </div>
-                    <div className="text-right font-extrabold tabular-nums">{inr(c.taxable + c.gst)}</div>
-                    <button type="button" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))} className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="size-4" /></button>
-                  </div>
-                  {pBatches.length > 0 && (
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold text-muted">Batch:</span>
-                      <select
-                        value={l.batchId}
-                        onChange={(e) => setBatch(i, e.target.value)}
-                        className="rounded-lg border border-line bg-slate-50 px-2.5 py-1 text-xs font-semibold outline-none focus:border-brand-400"
-                      >
-                        <option value="">Auto (nearest expiry first · total stock {p?.stock ?? 0})</option>
-                        {pBatches.map((bx) => (
-                          <option key={bx.id} value={bx.id}>
-                            {bx.batchNo} · Exp {fmtExpiry(bx.expiryLabel, bx.expiry)} · Stock {bx.stock} · {RATE_LABEL[rateType] ?? "Net"} {inr(rateOf(p, bx))} · MRP {inr(bx.mrp || p?.mrp)}
-                          </option>
-                        ))}
-                      </select>
-                      {b && l.qty + l.free > stockShown && (
-                        <span className="text-[11px] font-bold text-amber-700">Exceeds batch stock ({stockShown})</span>
+                      {l.qty + l.free > stockShown && (
+                        <div className="mt-0.5 text-[11px] font-bold text-amber-700">Exceeds total stock across batches ({stockShown})</div>
                       )}
                     </div>
-                  )}
+                    <div className="text-right">
+                      <div className="font-extrabold tabular-nums">{inr(c.taxable + c.gst)}</div>
+                      {Number(p?.purchaseRate) > 0 && (
+                        <div className="text-[11px] font-semibold text-sky-700 tabular-nums">
+                          Pur {inr(p?.purchaseRate)}{Number(p?.landingCost) > 0 ? ` · Land ${inr(p?.landingCost)}` : ""}
+                        </div>
+                      )}
+                    </div>
+                    <button type="button" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))} className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="size-4" /></button>
+                  </div>
                   <div className="mt-2 flex flex-wrap items-center gap-3">
                     <div className="flex items-center rounded-lg border border-line">
                       <button type="button" className="p-1.5 text-muted hover:text-ink" onClick={() => set(i, "qty", Math.max(1, l.qty - 1))}><Minus className="size-3.5" /></button>
@@ -891,7 +890,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                             type="number"
                             min={0}
                             step="0.01"
-                            value={l.rate ?? defaultNewRate(l.productId, l.batchId)}
+                            value={l.rate ?? defaultNewRate(l.productId)}
                             onChange={(e) => setLineCustomRate(i, true, Math.max(0, Number(e.target.value) || 0))}
                             className="w-24 rounded-lg border border-brand-300 bg-brand-50/40 px-2 py-1 text-sm font-bold text-ink tabular-nums"
                           />

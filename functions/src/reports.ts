@@ -23,7 +23,7 @@ const sum = (rows: Row[], k: string) => round2(rows.reduce((s, r) => s + num(r[k
 const sortDesc = (rows: Row[], k: string) => rows.sort((a, b) => num(b[k]) - num(a[k]));
 const iso = (v: unknown) => (v && typeof (v as { toDate?: () => Date }).toDate === "function" ? (v as { toDate: () => Date }).toDate().toISOString() : null);
 
-const builders: Record<string, (from: Date, to: Date, mrId?: string) => Promise<Report>> = {
+const builders: Record<string, (from: Date, to: Date, mrId?: string, manufacturer?: string) => Promise<Report>> = {
   /** Date-wise sale, salesman-wise. */
   async salesByDate(from, to, mrId) {
     const orders = await loadOrders(from, to, mrId);
@@ -41,6 +41,7 @@ const builders: Record<string, (from: Date, to: Date, mrId?: string) => Promise<
     return {
       columns: [{ key: "date", label: "Date", type: "date" }, { key: "mr", label: "Salesman" }, { key: "orders", label: "Orders", type: "num" }, { key: "total", label: "Sales", type: "money" }],
       rows,
+      chart: [...byDate.entries()].sort().slice(-12).map(([label, value]) => ({ label: label.slice(5), value: round2(value) })),
       chart: [...byDate.entries()].sort().slice(-12).map(([label, value]) => ({ label: `${label.slice(8, 10)}/${label.slice(5, 7)}/${label.slice(2, 4)}`, value: round2(value) })),
       summary: [{ label: "Total sales", value: sum(rows, "total"), type: "money" }, { label: "Orders", value: orders.length }],
     };
@@ -66,13 +67,16 @@ const builders: Record<string, (from: Date, to: Date, mrId?: string) => Promise<
     };
   },
 
-  /** Sales report salesman + product wise. */
-  async mrProduct(from, to, mrId) {
-    const orders = await loadOrders(from, to, mrId);
+  /** Sales report salesman + product wise (with manufacturer column & optional manufacturer filter). */
+  async mrProduct(from, to, mrId, manufacturer) {
+    const [orders, prodSnap] = await Promise.all([loadOrders(from, to, mrId), db.collection("products").get()]);
+    const mfgMap = new Map(prodSnap.docs.map((d) => [d.id, str(d.data().company)]));
     const m = new Map<string, Row>();
     for (const o of orders) for (const it of o.items) {
+      const mfg = str(it.mfg) || mfgMap.get(String(it.productId)) || "—";
+      if (manufacturer && mfg !== manufacturer) continue;
       const k = `${o.mrId}|${it.productId}`;
-      const r = m.get(k) ?? { mr: o.mrName, product: it.productName, qty: 0, amount: 0 };
+      const r = m.get(k) ?? { mr: o.mrName, manufacturer: mfg, product: it.productName, qty: 0, amount: 0 };
       r.qty = num(r.qty) + num(it.qty);
       r.amount = round2(num(r.amount) + num(it.amount));
       m.set(k, r);
@@ -81,10 +85,68 @@ const builders: Record<string, (from: Date, to: Date, mrId?: string) => Promise<
     const byMr = new Map<string, number>();
     rows.forEach((r) => byMr.set(String(r.mr), (byMr.get(String(r.mr)) ?? 0) + num(r.amount)));
     return {
-      columns: [{ key: "mr", label: "Salesman" }, { key: "product", label: "Product" }, { key: "qty", label: "Qty", type: "num" }, { key: "amount", label: "Amount", type: "money" }],
+      columns: [
+        { key: "mr", label: "Salesman" },
+        { key: "manufacturer", label: "Manufacturer" },
+        { key: "product", label: "Product" },
+        { key: "qty", label: "Qty", type: "num" },
+        { key: "amount", label: "Amount", type: "money" },
+      ],
       rows,
       chart: [...byMr.entries()].map(([label, value]) => ({ label, value: round2(value) })),
-      summary: [{ label: "Total", value: sum(rows, "amount"), type: "money" }],
+      summary: [{ label: "Total", value: sum(rows, "amount"), type: "money" }, { label: "Products", value: rows.length }],
+    };
+  },
+
+  /** Salesman + manufacturer wise summary. */
+  async mrManufacturer(from, to, mrId, manufacturer) {
+    const [orders, prodSnap] = await Promise.all([loadOrders(from, to, mrId), db.collection("products").get()]);
+    const mfgMap = new Map(prodSnap.docs.map((d) => [d.id, str(d.data().company)]));
+    const m = new Map<string, Row & { products: Set<string>; orders: Set<string> }>();
+    for (const o of orders) for (const it of o.items) {
+      const mfg = str(it.mfg) || mfgMap.get(String(it.productId)) || "Unassigned";
+      if (manufacturer && mfg !== manufacturer) continue;
+      const k = `${o.mrId}|${mfg}`;
+      const r = m.get(k) ?? { mr: o.mrName, manufacturer: mfg, qty: 0, free: 0, amount: 0, products: new Set<string>(), orders: new Set<string>() };
+      r.qty = num(r.qty) + num(it.qty);
+      r.free = num(r.free) + num(it.free);
+      r.amount = round2(num(r.amount) + num(it.amount));
+      r.products.add(String(it.productId));
+      r.orders.add(String(o.id));
+      m.set(k, r);
+    }
+    const total = [...m.values()].reduce((s, r) => s + num(r.amount), 0) || 1;
+    const rows = [...m.values()]
+      .map((r) => ({
+        mr: r.mr,
+        manufacturer: r.manufacturer,
+        products: r.products.size,
+        bills: r.orders.size,
+        qty: r.qty,
+        free: r.free,
+        amount: r.amount,
+        share: round2((num(r.amount) / total) * 100),
+      }))
+      .sort((a, b) => String(a.mr).localeCompare(String(b.mr)) || num(b.amount) - num(a.amount));
+    const byMfg = new Map<string, number>();
+    rows.forEach((r) => byMfg.set(String(r.manufacturer), (byMfg.get(String(r.manufacturer)) ?? 0) + num(r.amount)));
+    return {
+      columns: [
+        { key: "mr", label: "Salesman" },
+        { key: "manufacturer", label: "Manufacturer" },
+        { key: "products", label: "Products", type: "num" },
+        { key: "bills", label: "Bills", type: "num" },
+        { key: "qty", label: "Qty", type: "num" },
+        { key: "free", label: "Free", type: "num" },
+        { key: "amount", label: "Amount", type: "money" },
+        { key: "share", label: "Share", type: "pct" },
+      ],
+      rows,
+      chart: [...byMfg.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([label, value]) => ({ label, value: round2(value) })),
+      summary: [
+        { label: "Total sales", value: round2(sum(rows, "amount")), type: "money" },
+        { label: "Manufacturers", value: byMfg.size },
+      ],
     };
   },
 
@@ -138,10 +200,7 @@ const builders: Record<string, (from: Date, to: Date, mrId?: string) => Promise<
     ]);
     const doctors = new Map(docsSnap.docs.map((d) => [d.id, d.data()]));
     const byParty = new Map<string, string>();
-    doctors.forEach((d, id) => {
-      if (d.relatedPartyId) byParty.set(d.relatedPartyId, id);
-      for (const pid of (d.relatedPartyIds ?? []) as string[]) if (pid) byParty.set(pid, id);
-    });
+    doctors.forEach((d, id) => d.relatedPartyId && byParty.set(d.relatedPartyId, id));
     const rules = new Map(rulesSnap.docs.map((d) => { const r = d.data(); return [`${r.drCode}|${r.partyId}|${r.productId}`, num(r.pct)]; }));
 
     const acc = new Map<string, { sales: number; commission: number; parties: Set<string> }>();
@@ -250,7 +309,8 @@ export const getReport = onCall({ memory: "512MiB", timeoutSeconds: 120 }, async
   const to = new Date(num(req.data?.to, Date.now()));
   if (to.getTime() - from.getTime() > 400 * 864e5) throw new HttpsError("invalid-argument", "Range too large (max ~13 months).");
   const mrId = me.canSeeAll ? (str(req.data?.mrId) || undefined) : me.uid;
-  return build(from, to, mrId);
+  const manufacturer = str(req.data?.manufacturer) || undefined;
+  return build(from, to, mrId, manufacturer);
 });
 
 /** Dashboard KPIs for the caller's scope. */
@@ -274,6 +334,7 @@ export const getDashboard = onCall(async (req) => {
   const trend = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(weekStart.getTime() + i * 864e5 + 6 * 3600e3);
     const k = istDayKey(d);
+    return { label: k.slice(8) + "/" + k.slice(5, 7), total: round2(orders.filter((o) => o.dateKey === k).reduce((s, o) => s + num(o.total), 0)) };
     return { label: `${k.slice(8, 10)}/${k.slice(5, 7)}/${k.slice(2, 4)}`, total: round2(orders.filter((o) => o.dateKey === k).reduce((s, o) => s + num(o.total), 0)) };
   });
 

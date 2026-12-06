@@ -499,6 +499,7 @@ class Product {
   final DateTime? lastPurchaseAt;
   final int stock;
   final bool active;
+  final bool saleBlocked;
 
   const Product({
     this.id = '',
@@ -522,6 +523,7 @@ class Product {
     this.lastPurchaseAt,
     this.stock = 0,
     this.active = true,
+    this.saleBlocked = false,
   });
 
   double rateFor(RateType t) => switch (t) { RateType.net => netRate, RateType.retail => ptr, RateType.pts => pts, RateType.custom => mrp };
@@ -550,6 +552,7 @@ class Product {
       lastPurchaseAt: _ts(m['lastPurchaseAt']),
       stock: _i(m['stock']),
       active: m['active'] != false,
+      saleBlocked: m['saleBlocked'] == true,
     );
   }
 
@@ -573,6 +576,7 @@ class Product {
         'discountPct': discountPct,
         if (includeStock) 'stock': stock,
         'active': active,
+        'saleBlocked': saleBlocked,
         'updatedAt': FieldValue.serverTimestamp(),
       };
 }
@@ -674,6 +678,7 @@ class OrderItem {
   final int free;
   final double rate;
   final bool customRate;
+  final bool ptrToNet;
   final double discPct;
   final double gstPct;
   // Filled server-side when the order is billed (or pre-selected by batch).
@@ -693,6 +698,7 @@ class OrderItem {
     this.free = 0,
     required this.rate,
     this.customRate = false,
+    this.ptrToNet = false,
     this.discPct = 0,
     this.gstPct = 0,
     this.batchId = '',
@@ -710,7 +716,7 @@ class OrderItem {
   double get gst => taxable * gstPct / 100;
   double get amount => taxable + gst;
 
-  OrderItem copyWith({int? qty, int? free, double? rate, bool? customRate, double? discPct, String? batchId, String? batchNo, String? expiry, double? mrp}) => OrderItem(
+  OrderItem copyWith({int? qty, int? free, double? rate, bool? customRate, bool? ptrToNet, double? discPct, String? batchId, String? batchNo, String? expiry, double? mrp}) => OrderItem(
         productId: productId,
         productName: productName,
         packing: packing,
@@ -718,6 +724,7 @@ class OrderItem {
         free: free ?? this.free,
         rate: rate ?? this.rate,
         customRate: customRate ?? this.customRate,
+        ptrToNet: ptrToNet ?? this.ptrToNet,
         discPct: discPct ?? this.discPct,
         gstPct: gstPct,
         batchId: batchId ?? this.batchId,
@@ -737,6 +744,7 @@ class OrderItem {
         free: _i(m['free']),
         rate: _d(m['rate']),
         customRate: m['customRate'] == true,
+        ptrToNet: m['ptrToNet'] == true,
         discPct: _d(m['discPct']),
         gstPct: _d(m['gstPct']),
         batchId: _s(m['batchId']),
@@ -757,6 +765,7 @@ class OrderItem {
         'free': free,
         'rate': rate,
         if (customRate) 'customRate': true,
+        if (ptrToNet) 'ptrToNet': true,
         'discPct': discPct,
         'gstPct': gstPct,
         'amount': amount,

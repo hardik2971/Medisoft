@@ -28,6 +28,7 @@ const PurchaseP = import("./pages/Purchase");
 const AccountsP = import("./pages/Accounts");
 const Purchases = lazy(() => PurchaseP.then((m) => ({ default: m.Purchases })));
 const Suppliers = lazy(() => PurchaseP.then((m) => ({ default: m.Suppliers })));
+const Batches = lazy(() => PurchaseP.then((m) => ({ default: m.Batches })));
 const PriceAlerts = lazy(() => PurchaseP.then((m) => ({ default: m.PriceAlerts })));
 const Expiry = lazy(() => PurchaseP.then((m) => ({ default: m.Expiry })));
 const Expenses = lazy(() => AccountsP.then((m) => ({ default: m.Expenses })));
@@ -72,6 +73,7 @@ export default function App() {
             <Route path="reports" element={page(<Reports />)} />
             <Route path="parties" element={page(<Parties />)} />
             <Route path="products" element={page(<Products />)} />
+            <Route path="batches" element={page(<Batches />)} />
             <Route path="doctors" element={page(<Doctors />)} />
             <Route path="commission" element={page(<Commission />)} />
             <Route path="team" element={page(<Team />)} />

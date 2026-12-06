@@ -1,8 +1,8 @@
 import clsx from "clsx";
-import { doc, getDoc, serverTimestamp, setDoc, deleteDoc } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, Timestamp, updateDoc, where } from "firebase/firestore";
 import { motion } from "framer-motion";
 import {
-  ArrowDownCircle, ArrowLeftRight, ArrowUpCircle, Banknote, Copy, Download, Landmark, Minus, Plus, Save, Settings2, Tags, Target, Trash2, Wallet,
+  ArrowDownCircle, ArrowLeftRight, ArrowUpCircle, Banknote, Copy, Download, Landmark, Minus, Pencil, Plus, ReceiptText, Save, Settings2, Tags, Target, Trash2, Wallet,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -68,12 +68,14 @@ export function Expenses() {
   const [bookFilter, setBookFilter] = useState<"all" | Book>("all");
   const [typeFilter, setTypeFilter] = useState<"all" | "receipt" | "payment">("all");
   const [bankAccId, setBankAccId] = useState("");
-  const [catFilter, setCatFilter] = useState("");
+  const [catFilter, setCatFilter] = useState<string[]>([]);
   const [view, setView] = useState<"entries" | "ledger">("entries");
 
-  const [modal, setModal] = useState<EntryModalMode | null>(null);
+  const [modal, setModal] = useState<{ mode: EntryModalMode; entry?: UnifiedEntry } | null>(null);
   const [catModal, setCatModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+
+  const toggleCat = (id: string) => setCatFilter((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
 
   const { start: startKey, end: endKey } = mode === "month" ? monthRange(month) : { start: from, end: to };
   const period = mode === "month" ? monthName(month) : startKey === endKey ? fmtDate(startKey) : `${fmtDate(startKey)} – ${fmtDate(endKey)}`;
@@ -189,7 +191,7 @@ export function Expenses() {
     const filtered = ledger.filter((e) =>
       (bookFilter === "all" || e.book === bookFilter) &&
       (typeFilter === "all" || e.type === typeFilter) &&
-      (!catFilter || (e.accountKind === "expense" && e.accountId === catFilter)),
+      (!catFilter.length || (e.accountKind === "expense" && catFilter.includes(String(e.accountId)))),
     );
 
     return {
@@ -306,15 +308,29 @@ export function Expenses() {
       render: (e) => <b className={clsx("tabular-nums", e.type === "receipt" ? "text-emerald-600" : "text-rose-600")}>{e.type === "receipt" ? "+" : "−"} {inr(e.amount)}</b>,
     },
     {
-      key: "del",
+      key: "actions",
       label: "",
       render: (e) => !String(e.source ?? "").startsWith("NeoSoft") && (
-        <button type="button" className="rounded-lg p-1.5 text-slate-300 hover:bg-rose-50 hover:text-rose-600" onClick={(ev) => { ev.stopPropagation(); remove(e); }}>
-          <Trash2 className="size-4" />
-        </button>
+        <div className="flex items-center justify-end gap-1">
+          <button type="button" title="Edit entry" className="rounded-lg p-1.5 text-slate-400 hover:bg-brand-50 hover:text-brand-700" onClick={(ev) => { ev.stopPropagation(); setModal({ mode: e.type, entry: e }); }}>
+            <Pencil className="size-4" />
+          </button>
+          <button type="button" title="Delete entry" className="rounded-lg p-1.5 text-slate-300 hover:bg-rose-50 hover:text-rose-600" onClick={(ev) => { ev.stopPropagation(); remove(e); }}>
+            <Trash2 className="size-4" />
+          </button>
+        </div>
       ),
     },
   ];
+
+  const selectedCatStats = useMemo(() => {
+    if (!catFilter.length) return null;
+    const picked = calc.byCat.filter((c) => catFilter.includes(c.id));
+    const exp = picked.reduce((s, c) => s + c.cashOut + c.bankOut, 0);
+    const rec = picked.reduce((s, c) => s + c.cashIn + c.bankIn, 0);
+    const names = catFilter.map((id) => catList.find((c) => c.id === id)?.name || id);
+    return { exp, rec, net: exp - rec, names };
+  }, [catFilter, calc.byCat, catList]);
 
   const pieData = calc.byCat.map((c) => ({ name: c.name, value: c.cashOut + c.bankOut })).filter((c) => c.value > 0);
   const error = booksQ.error || expensesQ.error || accounts.error;
@@ -328,7 +344,7 @@ export function Expenses() {
         subtitle="Cash & bank receipts, expenses, transfers and balances in one place"
         actions={<>
           <button type="button" className="btn-ghost" onClick={() => setCatModal(true)}><Tags className="size-4" /> Categories</button>
-          <button type="button" className="btn-primary" onClick={() => setModal("payment")}><Plus className="size-4" /> New entry</button>
+          <button type="button" className="btn-primary" onClick={() => setModal({ mode: "payment" })}><Plus className="size-4" /> New entry</button>
         </>}
       />
 
@@ -359,7 +375,11 @@ export function Expenses() {
         )}
         <span className="ml-auto flex flex-wrap items-center gap-2 text-sm font-semibold text-muted">
           <span>{period}</span>
-          {catFilter && <button type="button" className="chip bg-violet-50 text-violet-700" onClick={() => setCatFilter("")}>{catList.find((c) => c.id === catFilter)?.name ?? "Category"} ✕</button>}
+          {catFilter.map((cid) => (
+            <button key={cid} type="button" className="chip bg-violet-50 text-violet-700" onClick={() => toggleCat(cid)}>
+              {catList.find((c) => c.id === cid)?.name ?? "Category"} ✕
+            </button>
+          ))}
         </span>
       </Card>
 
@@ -475,18 +495,39 @@ export function Expenses() {
             ) : <div className="grid h-52 place-items-center text-sm text-muted">No category expenses in {period}</div>}
           </ChartCard>
           <Card className="p-5 lg:col-span-2">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="font-bold">Category summary <span className="text-xs font-normal text-muted">— click to filter entries</span></div>
-              {catFilter && <button type="button" className="text-xs font-bold text-brand-700 underline" onClick={() => setCatFilter("")}>Show all</button>}
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold">Category summary <span className="text-xs font-normal text-muted">— select one or more categories for combined total</span></div>
+              {!!catFilter.length && <button type="button" className="text-xs font-bold text-brand-700 underline" onClick={() => setCatFilter([])}>Clear selection ({catFilter.length})</button>}
             </div>
+            {selectedCatStats && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-200 bg-brand-50/70 px-4 py-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-extrabold tracking-wide text-brand-700 uppercase">Selected categories total ({selectedCatStats.names.length})</div>
+                  <div className="truncate text-xs font-semibold text-ink">{selectedCatStats.names.join(" + ")}</div>
+                </div>
+                <div className="flex items-center gap-4">
+                  {selectedCatStats.rec > 0 && (
+                    <div className="text-right">
+                      <div className="text-[10px] font-bold text-muted uppercase">Receipts</div>
+                      <div className="font-extrabold text-emerald-600 tabular-nums">+{inr(selectedCatStats.rec)}</div>
+                    </div>
+                  )}
+                  <div className="text-right">
+                    <div className="text-[10px] font-bold text-muted uppercase">Total Expense</div>
+                    <div className="text-base font-extrabold text-rose-600 tabular-nums">−{inr(selectedCatStats.exp)}</div>
+                  </div>
+                </div>
+              </div>
+            )}
             <div className="grid gap-2 sm:grid-cols-2">
               {catList.map((c, i) => {
                 const v = calc.byCat.find((x) => x.id === c.id);
                 const totOut = (v?.cashOut ?? 0) + (v?.bankOut ?? 0);
                 const totIn = (v?.cashIn ?? 0) + (v?.bankIn ?? 0);
+                const selected = catFilter.includes(c.id);
                 return (
-                  <button type="button" key={c.id} onClick={() => setCatFilter(catFilter === c.id ? "" : c.id)}
-                    className={clsx("flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition", catFilter === c.id ? "border-brand-300 bg-brand-50" : "border-line hover:bg-slate-50")}>
+                  <button type="button" key={c.id} onClick={() => toggleCat(c.id)}
+                    className={clsx("flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition", selected ? "border-brand-400 bg-brand-50 ring-1 ring-brand-200" : "border-line hover:bg-slate-50")}>
                     <span className="size-2.5 shrink-0 rounded-full" style={{ background: COLORS[i % COLORS.length] }} />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm font-semibold">{c.name}</div>
@@ -514,6 +555,7 @@ export function Expenses() {
         <DataTable
           rows={booksQ.data || expensesQ.data ? calc.filtered : null}
           columns={cols}
+          onRowClick={(e) => { if (!String(e.source ?? "").startsWith("NeoSoft")) setModal({ mode: e.type, entry: e }); }}
           exportName={`expense_${startKey}_${endKey}`}
           initialSort={{ key: "date", dir: "desc" }}
           searchPlaceholder="Search category, party, narration, cheque / UTR no…"
@@ -602,11 +644,14 @@ export function Expenses() {
       <Modal
         open={!!modal}
         onClose={() => setModal(null)}
-        title="New entry"
+        width={680}
+        title={modal?.entry ? "Edit entry" : "New entry"}
       >
         {modal && (
           <ExpenseEntryForm
-            initialKind={modal}
+            key={modal.entry?.id ?? "new"}
+            initialKind={modal.mode}
+            initialEntry={modal.entry}
             cashAccs={cashAccs}
             bankAccs={bankAccs}
             cats={catList}
@@ -614,7 +659,7 @@ export function Expenses() {
             onDone={(msg) => {
               setModal(null);
               setToast(msg);
-              notifyChanged("bookEntries", "expenses", "parties", "suppliers", "payments");
+              notifyChanged("bookEntries", "expenses", "parties", "suppliers", "payments", "orders", "purchases");
             }}
           />
         )}
@@ -633,8 +678,53 @@ export function Expenses() {
   );
 }
 
+const SOLD_STATUSES = new Set(["billed", "ready", "dispatched", "delivered"]);
+
+export function BillPaymentModal({
+  open,
+  mode,
+  accountId,
+  onClose,
+  onDone,
+}: {
+  open: boolean;
+  mode: "party" | "supplier";
+  accountId?: string;
+  onClose: () => void;
+  onDone: (msg: string) => void;
+}) {
+  const accounts = useCollection("cashBankAccounts");
+  const cats = useCollection("expenseCategories");
+  const cashAccs = useMemo(() => (accounts.data ?? []).filter((a) => a.book === "cash" && a.active !== false), [accounts.data]);
+  const bankAccs = useMemo(() => (accounts.data ?? []).filter((a) => a.book === "bank" && a.active !== false), [accounts.data]);
+  const catList = useMemo(() => (cats.data ?? []).filter((c) => c.active !== false).sort((a, b) => (a.order ?? 99) - (b.order ?? 99) || String(a.name).localeCompare(String(b.name))), [cats.data]);
+
+  return (
+    <Modal open={open} onClose={onClose} width={720} title={mode === "party" ? "Bill-wise Sale Receipt" : "Bill-wise Purchase Payment"} subtitle="Select party and allocate payment against open bills">
+      {open && (
+        <ExpenseEntryForm
+          key={`${mode}-${accountId ?? "pick"}`}
+          initialKind={mode === "party" ? "receipt" : "payment"}
+          defaultAccKind={mode}
+          defaultAccountId={accountId}
+          cashAccs={cashAccs}
+          bankAccs={bankAccs}
+          cats={catList}
+          onDone={(msg) => {
+            onDone(msg);
+            notifyChanged("bookEntries", "expenses", "parties", "suppliers", "payments", "orders", "purchases");
+          }}
+        />
+      )}
+    </Modal>
+  );
+}
+
 function ExpenseEntryForm({
   initialKind,
+  initialEntry,
+  defaultAccKind,
+  defaultAccountId,
   cashAccs,
   bankAccs,
   cats,
@@ -642,26 +732,96 @@ function ExpenseEntryForm({
   onDone,
 }: {
   initialKind: EntryModalMode;
+  initialEntry?: UnifiedEntry;
+  defaultAccKind?: "expense" | "party" | "supplier" | "ledger";
+  defaultAccountId?: string;
   cashAccs: Doc[];
   bankAccs: Doc[];
   cats: Doc[];
-  onOpenCategories: () => void;
+  onOpenCategories?: () => void;
   onDone: (msg: string) => void;
 }) {
   const parties = useCollection("parties");
   const suppliers = useCollection("suppliers");
   const ledgers = useCollection("ledgers");
 
-  const [kind, setKind] = useState<EntryModalMode>(initialKind);
-  const [book, setBook] = useState<Book>("cash");
-  const [bankId, setBankId] = useState(() => (bankAccs.find((a) => a.isDefault) ?? bankAccs[0])?.id ?? "");
-  const [contraDir, setContraDir] = useState<"cashToBank" | "bankToCash">("cashToBank");
-  const [accKind, setAccKind] = useState<"expense" | "party" | "supplier" | "ledger">("expense");
-  const [accountId, setAccountId] = useState("");
+  const isContraInit = initialEntry?.accountGroup === "Contra";
+  const [kind, setKind] = useState<EntryModalMode>(isContraInit ? "contra" : (initialEntry?.type ?? initialKind));
+  const [book, setBook] = useState<Book>(initialEntry?.book ?? "cash");
+  const [bankId, setBankId] = useState(() => initialEntry?.accountBookId || (bankAccs.find((a) => a.isDefault) ?? bankAccs[0])?.id || "");
+  const [contraDir, setContraDir] = useState<"cashToBank" | "bankToCash">(
+    isContraInit && initialEntry?.book === "bank" ? "bankToCash" : "cashToBank",
+  );
+  const initAccKind: "expense" | "party" | "supplier" | "ledger" =
+    initialEntry && !isContraInit && ["expense", "party", "supplier", "ledger"].includes(String(initialEntry.accountKind))
+      ? (initialEntry.accountKind as "expense" | "party" | "supplier" | "ledger")
+      : (defaultAccKind ?? "expense");
+  const [accKind, setAccKind] = useState<"expense" | "party" | "supplier" | "ledger">(initAccKind);
+  const [accountId, setAccountId] = useState<string>(initialEntry && !isContraInit ? String(initialEntry.accountId ?? "") : (defaultAccountId ?? ""));
+  const [accountNameInput, setAccountNameInput] = useState<string>(initialEntry?.accountKind === "ledger" && !initialEntry?.accountId ? String(initialEntry.accountName ?? "") : "");
+  const [amountStr, setAmountStr] = useState<string>(initialEntry?.amount ? String(initialEntry.amount) : "");
+  const [dateStr, setDateStr] = useState<string>(initialEntry?.dateKey || today());
+  const [modeVal, setModeVal] = useState<string>(initialEntry?.mode && initialEntry.mode !== "Cash" ? String(initialEntry.mode) : "UPI");
+  const [chequeNo, setChequeNo] = useState<string>(String(initialEntry?.chequeNo ?? ""));
+  const [paidTo, setPaidTo] = useState<string>(() => {
+    const raw = String(initialEntry?.narration ?? "");
+    return initialEntry?._fromExpenseOnly && raw.includes(" · ") ? raw.split(" · ")[0] : "";
+  });
+  const [narration, setNarration] = useState<string>(() => {
+    const raw = String(initialEntry?.narration ?? "");
+    return initialEntry?._fromExpenseOnly && raw.includes(" · ") ? raw.split(" · ").slice(1).join(" · ") : raw;
+  });
+
+  const [bills, setBills] = useState<Doc[] | null>(null);
+  const [showAllBills, setShowAllBills] = useState(false);
+  const [billAllocs, setBillAllocs] = useState<Record<string, number>>(() => {
+    const m: Record<string, number> = {};
+    if (Array.isArray(initialEntry?.billAllocations)) {
+      for (const a of initialEntry.billAllocations as Array<Record<string, unknown>>) {
+        const bid = String(a.billId ?? "");
+        const q = Number(a.amount) || 0;
+        if (bid && q > 0) m[bid] = q;
+      }
+    }
+    return m;
+  });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const cashAccId = (cashAccs.find((a) => a.isDefault) ?? cashAccs[0])?.id;
+
+  const prevBillAllocMap = useMemo(() => {
+    const m = new Map<string, number>();
+    if (Array.isArray(initialEntry?.billAllocations)) {
+      for (const a of initialEntry.billAllocations as Array<Record<string, unknown>>) {
+        const bid = String(a.billId ?? "");
+        if (bid) m.set(bid, Number(a.amount) || 0);
+      }
+    }
+    return m;
+  }, [initialEntry]);
+
+  useEffect(() => {
+    if (kind === "contra" || (accKind !== "party" && accKind !== "supplier") || !accountId) {
+      setBills(null);
+      return;
+    }
+    let alive = true;
+    setBills(null);
+    const colName = accKind === "party" ? "orders" : "purchases";
+    const fieldName = accKind === "party" ? "partyId" : "supplierId";
+    getDocs(query(collection(db, colName), where(fieldName, "==", accountId)))
+      .then((snap) => {
+        if (!alive) return;
+        const rows = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as Doc)
+          .filter((b) => (accKind === "party" ? !b.isReturn && SOLD_STATUSES.has(String(b.status)) : true))
+          .sort((a, b) => (toDate(a.billedAt ?? a.billDate ?? a.createdAt)?.getTime() ?? 0) - (toDate(b.billedAt ?? b.billDate ?? b.createdAt)?.getTime() ?? 0));
+        setBills(rows);
+      })
+      .catch(() => alive && setBills([]));
+    return () => { alive = false; };
+  }, [accKind, accountId, kind]);
 
   const opts = useMemo(() => {
     const act = (r: Doc[] | null) => (r ?? []).filter((x) => x.active !== false).sort((a, b) => String(a.name).localeCompare(String(b.name)));
@@ -671,12 +831,67 @@ function ExpenseEntryForm({
     return act(ledgers.data).filter((l) => l.kind !== "expense").map((l) => ({ id: l.id, label: l.name, sub: l.group }));
   }, [accKind, parties.data, suppliers.data, cats, ledgers.data]);
 
-  const submit = async (f: FormData) => {
-    const g = (k: string) => String(f.get(k) ?? "").trim();
-    const amount = Number(g("amount"));
+  const billDueOf = (b: Doc) => {
+    const tot = Number(b.total) || 0;
+    const paidOther = Math.max(0, (Number(b.paidAmount) || 0) - (prevBillAllocMap.get(b.id) ?? 0));
+    return { total: tot, paidOther, due: Math.max(0, Math.round((tot - paidOther) * 100) / 100) };
+  };
+
+  const syncAmountFromAllocs = (next: Record<string, number>) => {
+    const sum = Object.values(next).reduce((s, v) => s + (Number(v) || 0), 0);
+    if (sum > 0) setAmountStr(String(Math.round(sum * 100) / 100));
+  };
+
+  const toggleBill = (b: Doc) => {
+    const { due } = billDueOf(b);
+    setBillAllocs((prev) => {
+      const cur = prev[b.id] ?? 0;
+      const next = { ...prev };
+      if (cur > 0) delete next[b.id];
+      else next[b.id] = due > 0 ? due : (Number(b.total) || 0);
+      syncAmountFromAllocs(next);
+      return next;
+    });
+  };
+
+  const setBillAmt = (bid: string, val: number) => {
+    const amt = Math.max(0, Math.round((Number(val) || 0) * 100) / 100);
+    setBillAllocs((prev) => {
+      const next = { ...prev };
+      if (amt <= 0) delete next[bid];
+      else next[bid] = amt;
+      syncAmountFromAllocs(next);
+      return next;
+    });
+  };
+
+  const autoAllocateOldest = () => {
+    let rem = Math.max(0, Number(amountStr) || 0);
+    if (!(rem > 0) || !bills?.length) return;
+    const next: Record<string, number> = {};
+    for (const b of bills) {
+      if (rem <= 0) break;
+      const { due } = billDueOf(b);
+      if (due <= 0) continue;
+      const q = Math.min(due, Math.round(rem * 100) / 100);
+      if (q > 0) {
+        next[b.id] = q;
+        rem = Math.round((rem - q) * 100) / 100;
+      }
+    }
+    setBillAllocs(next);
+  };
+
+  const totalAllocated = Math.round(Object.values(billAllocs).reduce((s, v) => s + (Number(v) || 0), 0) * 100) / 100;
+
+  const submit = async () => {
+    const amount = Number(amountStr);
     if (!(amount > 0)) return setErr("Enter a positive amount.");
-    if (kind !== "contra" && !accountId && !(accKind === "ledger" && g("accountName"))) {
+    if (kind !== "contra" && !accountId && !(accKind === "ledger" && accountNameInput.trim())) {
       return setErr(accKind === "expense" ? "Select an expense category." : "Select the account.");
+    }
+    if ((accKind === "party" || accKind === "supplier") && totalAllocated > amount + 0.01) {
+      return setErr(`Bill allocations (${inr(totalAllocated)}) exceed total amount (${inr(amount)}).`);
     }
     setBusy(true);
     setErr(null);
@@ -685,27 +900,51 @@ function ExpenseEntryForm({
       const targetBook: Book = isContra ? (contraDir === "cashToBank" ? "cash" : "bank") : book;
       const selectedAccId = targetBook === "cash" ? cashAccId : (bankId || bankAccs[0]?.id);
       const otherBookId = isContra ? (targetBook === "cash" ? (bankId || bankAccs[0]?.id) : cashAccId) : undefined;
-      await api("postBookEntry", {
+      const dateMs = new Date((dateStr || today()) + "T12:00:00+05:30").getTime();
+
+      if (initialEntry?._fromExpenseOnly) {
+        const cat = cats.find((c) => c.id === accountId);
+        await updateDoc(doc(db, "expenses", initialEntry.id), {
+          type: kind === "receipt" ? "in" : "out",
+          amount,
+          categoryId: accountId,
+          categoryName: cat?.name ?? initialEntry.accountName ?? "",
+          date: Timestamp.fromMillis(dateMs),
+          monthKey: (dateStr || today()).slice(0, 7),
+          mode: targetBook === "cash" ? "Cash" : (modeVal || "Bank"),
+          paidTo: paidTo.trim(),
+          note: narration.trim(),
+        });
+        onDone(`Expense of ${inr(amount)} updated`);
+        return;
+      }
+
+      const payload = {
+        ...(initialEntry ? { id: initialEntry.id } : {}),
         book: targetBook,
         accountBookId: selectedAccId,
         otherBookId,
         contra: isContra,
-        // contra from cash = deposit to bank (payment from cash, receipt in bank); from bank = withdraw cash (payment from bank, receipt in cash)
         type: isContra ? "payment" : kind,
         amount,
-        date: new Date((g("date") || today()) + "T12:00:00+05:30").getTime(),
+        date: dateMs,
         accountKind: accKind,
         accountId,
-        accountName: g("accountName"),
-        mode: targetBook === "cash" ? "Cash" : (g("mode") || "Bank"),
-        chequeNo: targetBook === "bank" ? g("chequeNo") : "",
-        narration: g("narration"),
-        paidTo: g("paidTo"),
-      });
+        accountName: accountNameInput.trim(),
+        mode: targetBook === "cash" ? "Cash" : (modeVal || "Bank"),
+        chequeNo: targetBook === "bank" ? chequeNo.trim() : "",
+        narration: narration.trim(),
+        paidTo: paidTo.trim(),
+        ...(accKind === "party" || accKind === "supplier"
+          ? { billAllocations: Object.entries(billAllocs).filter(([, v]) => v > 0).map(([id, amt]) => ({ id, amount: amt })) }
+          : {}),
+      };
+
+      await api(initialEntry ? "updateBookEntry" : "postBookEntry", payload);
       onDone(
         isContra
-          ? `Transfer of ${inr(amount)} posted (${contraDir === "cashToBank" ? "Cash → Bank" : "Bank → Cash"})`
-          : `${targetBook === "cash" ? "Cash" : "Bank"} ${kind === "receipt" ? "receipt" : "expense"} of ${inr(amount)} saved`,
+          ? `Transfer of ${inr(amount)} ${initialEntry ? "updated" : "posted"}`
+          : `${targetBook === "cash" ? "Cash" : "Bank"} ${kind === "receipt" ? "receipt" : "expense"} of ${inr(amount)} ${initialEntry ? "updated" : "saved"}`,
       );
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -713,12 +952,19 @@ function ExpenseEntryForm({
     }
   };
 
+  const visibleBills = useMemo(() => {
+    if (!bills) return [];
+    if (showAllBills) return bills;
+    return bills.filter((b) => billDueOf(b).due > 0.01 || (billAllocs[b.id] ?? 0) > 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bills, showAllBills, billAllocs, prevBillAllocMap]);
+
   return (
-    <form onSubmit={(e) => { e.preventDefault(); submit(new FormData(e.currentTarget)); }} className="grid grid-cols-2 gap-3">
+    <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="grid grid-cols-2 gap-3">
       {/* Entry type */}
       <div className="col-span-2 grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
-        {([["payment", "− Expense"], ["receipt", "+ Receipt"], ["contra", "Cash ↔ Bank"]] as const).map(([k, l]) => (
-          <button type="button" key={k} onClick={() => setKind(k)} className={clsx("rounded-lg py-1.5 text-xs font-bold transition", kind === k ? "bg-white text-brand-700 shadow" : "text-muted")}>{l}</button>
+        {([["payment", "− Expense / Paid"], ["receipt", "+ Receipt"], ["contra", "Cash ↔ Bank"]] as const).map(([k, l]) => (
+          <button type="button" key={k} disabled={!!initialEntry && (initialEntry.accountGroup === "Contra") !== (k === "contra")} onClick={() => setKind(k)} className={clsx("rounded-lg py-1.5 text-xs font-bold transition", kind === k ? "bg-white text-brand-700 shadow" : "text-muted")}>{l}</button>
         ))}
       </div>
 
@@ -745,7 +991,6 @@ function ExpenseEntryForm({
         </div>
       ) : (
         <>
-          {/* Explicitly ask Cash or Bank */}
           <div className="col-span-2">
             <span className="label">{kind === "receipt" ? "Received in (Cash or Bank) *" : "Paid from (Cash or Bank) *"}</span>
             <div className="grid grid-cols-2 gap-2">
@@ -772,13 +1017,26 @@ function ExpenseEntryForm({
           <div className="col-span-2">
             <div className="mb-1 flex items-center justify-between">
               <span className="label mb-0">Category / Account</span>
-              {accKind === "expense" && (
+              {accKind === "expense" && onOpenCategories && (
                 <button type="button" className="text-[11px] font-bold text-brand-700 underline" onClick={onOpenCategories}>+ Manage categories</button>
               )}
             </div>
             <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1">
               {([["expense", "Expense cat."], ["party", "Sale party"], ["supplier", "Purchase party"], ["ledger", "Other ledger"]] as const).map(([k, l]) => (
-                <button type="button" key={k} onClick={() => { setAccKind(k); setAccountId(""); }} className={clsx("rounded-lg py-1.5 text-xs font-bold", accKind === k ? "bg-white text-brand-700 shadow" : "text-muted")}>{l}</button>
+                <button
+                  type="button"
+                  key={k}
+                  onClick={() => {
+                    setAccKind(k);
+                    setAccountId("");
+                    setBillAllocs({});
+                    if (!initialEntry && k === "party") setKind("receipt");
+                    if (!initialEntry && k === "supplier") setKind("payment");
+                  }}
+                  className={clsx("rounded-lg py-1.5 text-xs font-bold", accKind === k ? "bg-white text-brand-700 shadow" : "text-muted")}
+                >
+                  {l}
+                </button>
               ))}
             </div>
           </div>
@@ -787,32 +1045,112 @@ function ExpenseEntryForm({
             <SearchSelect
               options={opts}
               value={accountId}
-              onChange={setAccountId}
+              onChange={(v) => { setAccountId(v); setBillAllocs({}); }}
               placeholder={accKind === "expense" ? "Select expense category…" : accKind === "party" ? "Search sale party…" : accKind === "supplier" ? "Search purchase party…" : "Search ledger…"}
             />
-            {accKind === "ledger" && !accountId && <input name="accountName" className="input mt-2" placeholder="…or type an account name" />}
+            {accKind === "ledger" && !accountId && <input value={accountNameInput} onChange={(e) => setAccountNameInput(e.target.value)} className="input mt-2" placeholder="…or type an account name" />}
           </div>
+
+          {/* Bill-wise allocation for Sale Party & Purchase Party */}
+          {(accKind === "party" || accKind === "supplier") && accountId && (
+            <div className="col-span-2 rounded-xl border border-line bg-slate-50/70 p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-brand-700 uppercase">
+                  <ReceiptText className="size-3.5" /> Bill-wise {accKind === "party" ? "sale bills" : "purchase bills"}
+                </div>
+                <div className="flex items-center gap-2">
+                  {bills && bills.length > 0 && (
+                    <button type="button" onClick={() => setShowAllBills((s) => !s)} className="text-[11px] font-semibold text-muted underline">
+                      {showAllBills ? "Unpaid only" : `Show all (${bills.length})`}
+                    </button>
+                  )}
+                  {Number(amountStr) > 0 && bills && bills.length > 0 && (
+                    <button type="button" onClick={autoAllocateOldest} className="rounded-lg border border-brand-200 bg-white px-2 py-1 text-[11px] font-bold text-brand-700 hover:bg-brand-50">
+                      Auto-allocate oldest
+                    </button>
+                  )}
+                </div>
+              </div>
+              {bills === null ? (
+                <div className="shimmer h-14 rounded-lg" />
+              ) : visibleBills.length === 0 ? (
+                <div className="text-xs text-muted">No unpaid {accKind === "party" ? "sale" : "purchase"} bills — entry will be recorded on account.</div>
+              ) : (
+                <div className="max-h-52 overflow-auto rounded-lg border border-line bg-white">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b border-line bg-slate-50 text-left text-muted">
+                        <th className="px-2 py-1.5"></th>
+                        <th className="px-2 py-1.5">Bill</th>
+                        <th className="px-2 py-1.5">Date</th>
+                        <th className="px-2 py-1.5 text-right">Bill Amt</th>
+                        <th className="px-2 py-1.5 text-right">Due</th>
+                        <th className="px-2 py-1.5 text-right">Pay / Recv ₹</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {visibleBills.map((b) => {
+                        const { total, due } = billDueOf(b);
+                        const picked = billAllocs[b.id] ?? 0;
+                        return (
+                          <tr key={b.id} className={clsx(picked > 0 && "bg-brand-50/40")}>
+                            <td className="px-2 py-1.5">
+                              <input type="checkbox" checked={picked > 0} onChange={() => toggleBill(b)} className="size-3.5 accent-emerald-600" />
+                            </td>
+                            <td className="px-2 py-1.5 font-bold text-brand-700">{accKind === "party" ? (b.billNo || `#${b.orderNo}`) : b.billNo}</td>
+                            <td className="px-2 py-1.5 text-muted">{fmtDate(b.billedAt ?? b.billDate ?? b.createdAt)}</td>
+                            <td className="px-2 py-1.5 text-right tabular-nums">{inr(total)}</td>
+                            <td className="px-2 py-1.5 text-right font-semibold text-rose-600 tabular-nums">{inr(due)}</td>
+                            <td className="px-2 py-1.5 text-right">
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={picked || ""}
+                                placeholder="0"
+                                onChange={(e) => setBillAmt(b.id, Number(e.target.value))}
+                                className="w-24 rounded border border-line px-2 py-1 text-right font-bold tabular-nums outline-none focus:border-brand-400"
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {totalAllocated > 0 && (
+                <div className="mt-1.5 text-[11px] font-semibold text-emerald-700">
+                  Allocated across {Object.keys(billAllocs).length} bill(s): {inr(totalAllocated)}
+                  {Number(amountStr) > totalAllocated + 0.01 && <span className="text-muted"> · On-account: {inr(Number(amountStr) - totalAllocated)}</span>}
+                </div>
+              )}
+            </div>
+          )}
         </>
       )}
 
-      <label><span className="label">Amount ₹ *</span><input name="amount" type="number" step="0.01" min={0.01} required className="input text-lg font-bold" autoFocus /></label>
-      <label><span className="label">Date</span><DateInput name="date" defaultValue={today()} required /></label>
+      <label>
+        <span className="label">Amount ₹ *</span>
+        <input type="number" step="0.01" min={0.01} required value={amountStr} onChange={(e) => setAmountStr(e.target.value)} className="input text-lg font-bold" autoFocus={!initialEntry} />
+      </label>
+      <label><span className="label">Date</span><DateInput value={dateStr} onChange={(v) => v && setDateStr(v)} required /></label>
 
       {book === "bank" && kind !== "contra" && (
         <>
-          <label><span className="label">Bank mode</span><select name="mode" className="input">{["UPI", "NEFT", "RTGS", "IMPS", "Cheque", "Bank"].map((m) => <option key={m}>{m}</option>)}</select></label>
-          <label><span className="label">Cheque / UTR no.</span><input name="chequeNo" className="input" /></label>
+          <label><span className="label">Bank mode</span><select value={modeVal} onChange={(e) => setModeVal(e.target.value)} className="input">{["UPI", "NEFT", "RTGS", "IMPS", "Cheque", "Bank"].map((m) => <option key={m}>{m}</option>)}</select></label>
+          <label><span className="label">Cheque / UTR no.</span><input value={chequeNo} onChange={(e) => setChequeNo(e.target.value)} className="input" /></label>
         </>
       )}
       {accKind === "expense" && kind !== "contra" && (
-        <label className="col-span-2"><span className="label">{kind === "receipt" ? "Received from" : "Paid to"}</span><input name="paidTo" className="input" /></label>
+        <label className="col-span-2"><span className="label">{kind === "receipt" ? "Received from" : "Paid to"}</span><input value={paidTo} onChange={(e) => setPaidTo(e.target.value)} className="input" /></label>
       )}
-      <label className="col-span-2"><span className="label">Note / Narration</span><input name="narration" className="input" /></label>
+      <label className="col-span-2"><span className="label">Note / Narration</span><input value={narration} onChange={(e) => setNarration(e.target.value)} className="input" /></label>
 
       {err && <div className="col-span-2 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{err}</div>}
       <motion.button whileTap={{ scale: 0.98 }} disabled={busy} className={clsx("btn col-span-2 text-white", kind === "receipt" ? "bg-emerald-500" : kind === "payment" ? "bg-rose-500" : "bg-sky-500")}>
         {busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : kind === "contra" ? <ArrowLeftRight className="size-4" /> : kind === "receipt" ? <Plus className="size-4" /> : <Minus className="size-4" />}
-        {kind === "contra" ? "Post transfer" : `Save ${book} ${kind === "receipt" ? "receipt" : "expense"}`}
+        {initialEntry ? "Save changes" : kind === "contra" ? "Post transfer" : `Save ${book} ${kind === "receipt" ? "receipt" : "expense"}`}
       </motion.button>
     </form>
   );

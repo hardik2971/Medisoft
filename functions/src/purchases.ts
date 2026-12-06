@@ -96,7 +96,9 @@ export const savePurchase = onCall(async (req) => {
       tx.set(db.doc(`batches/${bid}`), {
         productId: l.productId, productName: l.productName, batchNo: l.batchNo,
         expiry: Timestamp.fromDate(expiryToDate(l.expiry)!), expiryLabel: l.expiry,
-        mrp: l.mrp, ptr: r.ptr, pts: r.pts, purchaseRate: l.rate, purchaseGstPct: l.gstPct,
+        mrp: l.mrp, ptr: r.ptr, pts: r.pts, purchaseRate: l.rate, discountPct: l.discPct, purchaseGstPct: l.gstPct,
+        landingCost: landing(l.rate, l.discPct, l.gstPct),
+        ...(existingBatch.get(bid) ? {} : { netRate: num(p.netRate) }),
         stock: FieldValue.increment(l.qty + l.free), supplierId, supplierName: str(sup.name), lastPurchaseId: purRef.id,
         updatedAt: FieldValue.serverTimestamp(), ...(existingBatch.get(bid) ? {} : { createdAt: FieldValue.serverTimestamp() }),
       }, { merge: true });
@@ -163,4 +165,82 @@ export const decidePriceAlert = onCall(async (req) => {
     tx.update(ref, { status: accept ? "accepted" : "ignored", decidedBy: me.name, decidedAt: FieldValue.serverTimestamp() });
   });
   return { ok: true };
+});
+
+/** Admin: create or update an individual batch (separated from Product master) and sync product total stock. */
+export const saveBatch = onCall(async (req) => {
+  const me = await caller(req);
+  requireAdmin(me);
+  const d = (req.data ?? {}) as Record<string, unknown>;
+  const batchIdIn = str(d.batchId);
+  const productId = str(d.productId);
+  const batchNo = str(d.batchNo).toUpperCase();
+  const expIn = str(d.expiry);
+  const expDate = expiryToDate(expIn);
+  if (!productId) throw new HttpsError("invalid-argument", "Select a product.");
+  if (!batchNo) throw new HttpsError("invalid-argument", "Batch no. is required.");
+  if (!expDate) throw new HttpsError("invalid-argument", "Expiry must be MM/YY.");
+
+  const expLbl = expiryLabel(expIn);
+  const targetId = batchIdIn || batchDocId(productId, batchNo);
+
+  await db.runTransaction(async (tx) => {
+    const pRef = db.doc(`products/${productId}`);
+    const pSnap = await tx.get(pRef);
+    if (!pSnap.exists) throw new HttpsError("not-found", "Product not found.");
+    const p = pSnap.data()!;
+    const bRef = db.doc(`batches/${targetId}`);
+    const existingSnap = await tx.get(bRef);
+    const allBatchesSnap = await tx.get(db.collection("batches").where("productId", "==", productId));
+
+    const mrp = round2(num(d.mrp, num(p.mrp)));
+    if (mrp <= 0) throw new HttpsError("invalid-argument", "MRP must be positive.");
+    const rm = d.retailMarginPct != null ? num(d.retailMarginPct) : num(p.retailMarginPct, DEFAULT_RETAIL_MARGIN);
+    const wm = d.wholesaleMarginPct != null ? num(d.wholesaleMarginPct) : num(p.wholesaleMarginPct, DEFAULT_WHOLESALE_MARGIN);
+    const ptr = d.ptr != null && num(d.ptr) > 0 ? round2(num(d.ptr)) : round2(mrp * (1 - rm / 100));
+    const pts = d.pts != null && num(d.pts) > 0 ? round2(num(d.pts)) : round2(ptr * (1 - wm / 100));
+    const netRate = round2(num(d.netRate, num(p.netRate)));
+    const purchaseRate = round2(num(d.purchaseRate, num(p.purchaseRate)));
+    const discountPct = Math.min(100, Math.max(0, num(d.discountPct, num(p.discountPct))));
+    const purchaseGstPct = num(d.purchaseGstPct, num(p.purchaseGstPct, num(p.gstPct, 12)));
+    const landingCost = d.landingCost != null && num(d.landingCost) >= 0 ? round2(num(d.landingCost)) : landing(purchaseRate, discountPct, purchaseGstPct);
+    const stock = Math.max(0, Math.floor(num(d.stock)));
+    const supplierId = str(d.supplierId);
+    const supplierName = str(d.supplierName);
+
+    let totalStock = stock;
+    let batchCount = 1;
+    allBatchesSnap.docs.forEach((docSnap) => {
+      if (docSnap.id === targetId) return;
+      totalStock += Math.max(0, Math.floor(num(docSnap.data().stock)));
+      batchCount += 1;
+    });
+
+    tx.set(bRef, {
+      productId,
+      productName: str(p.name),
+      batchNo,
+      expiry: Timestamp.fromDate(expDate),
+      expiryLabel: expLbl,
+      mrp,
+      retailMarginPct: rm,
+      wholesaleMarginPct: wm,
+      ptr,
+      pts,
+      netRate,
+      purchaseRate,
+      discountPct,
+      purchaseGstPct,
+      landingCost,
+      stock,
+      ...(supplierId ? { supplierId } : {}),
+      ...(supplierName ? { supplierName } : {}),
+      updatedAt: FieldValue.serverTimestamp(),
+      ...(existingSnap.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
+    }, { merge: true });
+
+    tx.update(pRef, { stock: totalStock, batchCount, updatedAt: FieldValue.serverTimestamp() });
+  });
+
+  return { id: targetId };
 });

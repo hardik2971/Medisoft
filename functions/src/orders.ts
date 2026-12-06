@@ -4,7 +4,7 @@ import { onCall } from "firebase-functions/v2/https";
 import { caller, db, HttpsError, istDayKey, istMonthKey, num, requireAdmin, round2, str, Timestamp } from "./common";
 import { bookAccount, entryBase } from "./books";
 
-interface InItem { productId: string; batchId?: string; qty: number; free: number; discPct: number; rate?: number; customRate?: boolean }
+interface InItem { productId: string; batchId?: string; qty: number; free: number; discPct: number; rate?: number; customRate?: boolean; ptrToNet?: boolean }
 
 /**
  * placeOrder — create or update (pending only) a sales order.
@@ -83,15 +83,20 @@ export const placeOrder = onCall(async (req) => {
       const p = prods.get(pid);
       if (!p) throw new HttpsError("not-found", `Product ${it.productId} not found.`);
       if (p.active === false) throw new HttpsError("failed-precondition", `${p.name} is discontinued.`);
+      if (p.saleBlocked === true) throw new HttpsError("failed-precondition", `${p.name} is blocked from sale.`);
       const bid = str(it.batchId);
       const b = bid ? batches.get(bid) : undefined;
       const validBatch = b && str(b.productId) === pid ? b : undefined;
       const qty = Math.max(1, Math.floor(num(it.qty, 1)));
-      const free = Math.max(0, Math.floor(num(it.free)), schemeBuy > 0 ? Math.floor(qty / schemeBuy) * schemeFree : 0);
+      const isPtrToNet = it.ptrToNet === true && schemeBuy > 0;
+      const free = isPtrToNet ? 0 : Math.max(0, Math.floor(num(it.free)), schemeBuy > 0 ? Math.floor(qty / schemeBuy) * schemeFree : 0);
       const discPct = Math.min(100, Math.max(0, num(it.discPct)));
       const useCustom = rateType === "custom" || it.customRate === true;
       let rate: number;
-      if (useCustom) {
+      if (isPtrToNet) {
+        const ptr = validBatch ? (num(validBatch.ptr) || num(p.ptr)) : num(p.ptr);
+        rate = round2((ptr * schemeBuy) / (schemeBuy + schemeFree));
+      } else if (useCustom) {
         const typed = num(it.rate);
         if (typed > 0) {
           rate = round2(typed);
@@ -119,6 +124,7 @@ export const placeOrder = onCall(async (req) => {
           mrp: num(validBatch.mrp) || num(p.mrp),
         } : {}),
         ...(useCustom ? { customRate: true } : {}),
+        ...(isPtrToNet ? { ptrToNet: true } : {}),
         qty, free, rate, discPct, gstPct,
         gross: round2(gross), discount: round2(disc), gst: round2(gst), amount: round2(taxable + gst),
       };
@@ -216,6 +222,7 @@ export const setOrderStatus = onCall(async (req) => {
     const wasSold = SOLD.has(o.status), willSold = SOLD.has(status);
     const appOrder = !o.source; // NeoSoft-imported bills are already reflected in stock
     let items = (o.items ?? []) as Array<Record<string, any>>;
+    const rawAllocations = Array.isArray(req.data?.allocations) ? (req.data.allocations as Array<unknown>) : null;
     const update: Record<string, unknown> = {};
 
     // ---------- reads (all before writes)
@@ -229,29 +236,61 @@ export const setOrderStatus = onCall(async (req) => {
     // ---------- stock
     if (allocate) {
       const now = Date.now();
+      const batchExpMs = (b: Record<string, any>): number => {
+        const lbl = str(b.expiryLabel);
+        const mt = /^(\d{1,2})\s*[/-]\s*(\d{2,4})$/.exec(lbl);
+        if (mt) {
+          const mo = Number(mt[1]);
+          const yr = Number(mt[2].length === 2 ? `20${mt[2]}` : mt[2]);
+          if (mo >= 1 && mo <= 12) return new Date(Date.UTC(yr, mo, 0, 23, 59, 59, 999)).getTime();
+        }
+        return b.expiry?.toMillis?.() ?? Infinity;
+      };
       const prods = new Map(prodSnaps.map((p) => [p.id, (p.data() ?? {}) as Record<string, any>]));
       const pool = new Map(pids.map((id, i) => [id, batchSnaps[i].docs
         .map((d) => ({ id: d.id, ...d.data() }) as Record<string, any>)
-        .filter((b) => num(b.stock) > 0 && (b.expiry?.toMillis?.() ?? Infinity) > now)
-        .sort((a, b) => (a.expiry?.toMillis?.() ?? Infinity) - (b.expiry?.toMillis?.() ?? Infinity))]));
+        .filter((b) => num(b.stock) > 0 && batchExpMs(b) >= now)
+        .sort((a, b) => batchExpMs(a) - batchExpMs(b))]));
       const taken = new Map<string, number>();
-      items = items.map((it) => {
-        const p = prods.get(str(it.productId)) ?? {};
+      items = items.map((it, idx) => {
+        const pid = str(it.productId);
+        const p = prods.get(pid) ?? {};
         let need = num(it.qty) + num(it.free);
         const alloc: Array<Record<string, any>> = [];
-        const allBatches = pool.get(str(it.productId)) ?? [];
-        const prefId = str(it.batchId);
-        const ordered = prefId
-          ? [...allBatches.filter((b) => b.id === prefId), ...allBatches.filter((b) => b.id !== prefId)]
-          : allBatches;
-        for (const b of ordered) {
-          if (need <= 0) break;
-          const avail = num(b.stock) - (taken.get(b.id) ?? 0);
-          if (avail <= 0) continue;
-          const q = Math.min(avail, need);
-          taken.set(b.id, (taken.get(b.id) ?? 0) + q);
-          alloc.push({ batchId: b.id, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
-          need -= q;
+        const allBatches = pool.get(pid) ?? [];
+        const batchById = new Map(allBatches.map((b) => [b.id, b]));
+        const picks = rawAllocations && Array.isArray(rawAllocations[idx]) ? (rawAllocations[idx] as Array<Record<string, unknown>>) : null;
+
+        if (picks) {
+          let pickedTotal = 0;
+          for (const pk of picks) {
+            const bid = str(pk?.batchId);
+            const q = Math.max(0, Math.floor(num(pk?.qty)));
+            if (!bid || q <= 0) continue;
+            const b = batchById.get(bid);
+            if (!b) throw new HttpsError("failed-precondition", `Selected batch for ${str(it.productName) || pid} is unavailable or expired.`);
+            const avail = num(b.stock) - (taken.get(bid) ?? 0);
+            if (q > avail) throw new HttpsError("failed-precondition", `Insufficient stock in batch ${str(b.batchNo)} for ${str(it.productName) || pid} (available ${avail}).`);
+            pickedTotal += q;
+            if (pickedTotal > need) throw new HttpsError("invalid-argument", `Allocated qty exceeds ordered qty for ${str(it.productName) || pid}.`);
+            taken.set(bid, (taken.get(bid) ?? 0) + q);
+            alloc.push({ batchId: bid, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
+          }
+          need -= pickedTotal;
+        } else {
+          const prefId = str(it.batchId);
+          const ordered = prefId
+            ? [...allBatches.filter((b) => b.id === prefId), ...allBatches.filter((b) => b.id !== prefId)]
+            : allBatches;
+          for (const b of ordered) {
+            if (need <= 0) break;
+            const avail = num(b.stock) - (taken.get(b.id) ?? 0);
+            if (avail <= 0) continue;
+            const q = Math.min(avail, need);
+            taken.set(b.id, (taken.get(b.id) ?? 0) + q);
+            alloc.push({ batchId: b.id, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
+            need -= q;
+          }
         }
         const first = alloc[0] ?? {};
         return {
@@ -304,6 +343,11 @@ export const recordPayment = onCall(async (req) => {
   const payRef = db.collection("payments").doc();
   const mode = str(req.data?.mode) || "Cash";
   const reference = str(req.data?.reference).slice(0, 100);
+  const rawAllocs = Array.isArray(req.data?.billAllocations)
+    ? (req.data.billAllocations as Array<Record<string, unknown>>)
+        .map((r) => ({ id: str(r?.id ?? r?.billId), amount: round2(num(r?.amount)) }))
+        .filter((a) => a.id && a.amount > 0)
+    : [];
   // Every party receipt also posts to the Cash Book (cash) or the Bank Book (cheque / UPI / NEFT …).
   const book = /^cash$/i.test(mode) ? "cash" : "bank";
   const acc = await bookAccount(book);
@@ -311,14 +355,26 @@ export const recordPayment = onCall(async (req) => {
   await db.runTransaction(async (tx) => {
     const p = await tx.get(partyRef);
     if (!p.exists) throw new HttpsError("not-found", "Party not found.");
+    const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`orders/${a.id}`))) : [];
+    const billAllocations: Array<{ billId: string; billNo: string; amount: number }> = [];
+    rawAllocs.forEach((a, i) => {
+      const bs = billSnaps[i];
+      if (!bs?.exists) return;
+      const b = bs.data()!;
+      if (str(b.partyId) !== partyId) throw new HttpsError("invalid-argument", "Bill does not belong to party.");
+      billAllocations.push({ billId: a.id, billNo: str(b.billNo) || `#${num(b.orderNo)}`, amount: a.amount });
+      tx.update(bs.ref, { paidAmount: FieldValue.increment(a.amount) });
+    });
     tx.set(payRef, {
       partyId, partyName: p.data()!.name, amount,
       mode, reference,
+      ...(billAllocations.length ? { billAllocations } : {}),
       date: FieldValue.serverTimestamp(), mrId: me.uid, mrName: me.name, bookEntryId: entryRef.id,
     });
     tx.set(entryRef, {
       ...entryBase(book, acc.id, "receipt", amount, new Date()), accountKind: "party", accountId: partyId, accountName: str(p.data()!.name),
       accountGroup: "Sundry Debtors", narration: `Received by ${me.name}`, chequeNo: reference, mode, voucherNo: "", source: "Party receipt",
+      ...(billAllocations.length ? { billAllocations } : {}),
       paymentId: payRef.id, createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp(),
     });
     tx.update(partyRef, { outstanding: FieldValue.increment(-amount), lastPaymentAt: FieldValue.serverTimestamp() });

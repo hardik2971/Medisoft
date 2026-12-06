@@ -188,12 +188,20 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
 
   Future<void> _advance(SalesOrder o, OrderStatus s) async {
     String? note, transport, lrNo;
-    if (s == OrderStatus.dispatched) {
+    List<List<Map<String, dynamic>>>? allocations;
+    if (s == OrderStatus.billed) {
+      allocations = await showModalBottomSheet<List<List<Map<String, dynamic>>>>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => _BillBatchSheet(order: o),
+      );
+      if (allocations == null) return;
+    } else if (s == OrderStatus.dispatched) {
       final res = await _dispatchSheet(o);
       if (res == null) return;
       (transport, lrNo, note) = res;
     }
-    await _setStatus(o, s, note: note, transport: transport, lrNo: lrNo);
+    await _setStatus(o, s, note: note, transport: transport, lrNo: lrNo, allocations: allocations);
   }
 
   Future<void> _cancel(SalesOrder o) async {
@@ -211,10 +219,10 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
     if (ok == true) await _setStatus(o, OrderStatus.cancelled);
   }
 
-  Future<void> _setStatus(SalesOrder o, OrderStatus s, {String? note, String? transport, String? lrNo}) async {
+  Future<void> _setStatus(SalesOrder o, OrderStatus s, {String? note, String? transport, String? lrNo, List<List<Map<String, dynamic>>>? allocations}) async {
     setState(() => _busy = true);
     try {
-      await ref.read(repoProvider).setOrderStatus(o.id, s, note: note, transport: transport, lrNo: lrNo);
+      await ref.read(repoProvider).setOrderStatus(o.id, s, note: note, transport: transport, lrNo: lrNo, allocations: allocations);
       if (mounted) toast(context, 'Order marked ${s.label.toLowerCase()}');
     } catch (e) {
       if (mounted) toast(context, friendlyError(e), error: true);
@@ -401,6 +409,210 @@ class _StepRow extends StatelessWidget {
           ),
         ),
       ]),
+    );
+  }
+}
+
+class _BillBatchSheet extends ConsumerStatefulWidget {
+  const _BillBatchSheet({required this.order});
+  final SalesOrder order;
+  @override
+  ConsumerState<_BillBatchSheet> createState() => _BillBatchSheetState();
+}
+
+class _BillBatchSheetState extends ConsumerState<_BillBatchSheet> {
+  final List<Map<String, int>> _picks = [];
+  bool _seeded = false;
+
+  void _seedFefo(List<Batch> all) {
+    final byProd = <String, List<Batch>>{};
+    for (final b in all) {
+      if (b.stock <= 0 || b.expiryLevel == 2) continue;
+      (byProd[b.productId] ??= []).add(b);
+    }
+    for (final list in byProd.values) {
+      list.sort(compareExpiry);
+    }
+    final taken = <String, int>{};
+    _picks
+      ..clear()
+      ..addAll([
+        for (final it in widget.order.items)
+          () {
+            var rem = it.qty + it.free;
+            final m = <String, int>{};
+            for (final b in byProd[it.productId] ?? const <Batch>[]) {
+              if (rem <= 0) break;
+              final avail = b.stock - (taken[b.id] ?? 0);
+              if (avail <= 0) continue;
+              final q = avail < rem ? avail : rem;
+              if (q > 0) {
+                m[b.id] = q;
+                taken[b.id] = (taken[b.id] ?? 0) + q;
+                rem -= q;
+              }
+            }
+            return m;
+          }(),
+      ]);
+    _seeded = true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final allBatches = ref.watch(stockBatchesProvider).value;
+    if (allBatches != null && !_seeded) _seedFefo(allBatches);
+
+    final byProd = <String, List<Batch>>{};
+    final byId = <String, Batch>{};
+    if (allBatches != null) {
+      for (final b in allBatches) {
+        byId[b.id] = b;
+        if (b.stock <= 0 || b.expiryLevel == 2) continue;
+        (byProd[b.productId] ??= []).add(b);
+      }
+      for (final list in byProd.values) {
+        list.sort(compareExpiry);
+      }
+    }
+
+    final totalUsedByBatch = <String, int>{};
+    for (final m in _picks) {
+      m.forEach((k, v) => totalUsedByBatch[k] = (totalUsedByBatch[k] ?? 0) + v);
+    }
+
+    var hasInvalid = false;
+    var totalShort = 0;
+    for (var i = 0; i < widget.order.items.length; i++) {
+      final need = widget.order.items[i].qty + widget.order.items[i].free;
+      final picked = (_picks.length > i ? _picks[i].values.fold<int>(0, (s, q) => s + q) : 0);
+      if (picked > need) hasInvalid = true;
+      if (picked < need) totalShort += need - picked;
+    }
+    totalUsedByBatch.forEach((bid, used) {
+      if (used > (byId[bid]?.stock ?? 0)) hasInvalid = true;
+    });
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.85),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.viewInsetsOf(context).bottom + 16),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Generate bill · #${widget.order.orderNo}', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+                const Text('Pick batch quantities (nearest expiry selected by default)', style: TextStyle(color: AppColors.textMuted, fontSize: 12)),
+              ]),
+            ),
+            if (allBatches != null)
+              TextButton.icon(
+                onPressed: () => setState(() => _seedFefo(allBatches)),
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('Reset'),
+              ),
+          ]),
+          const SizedBox(height: 12),
+          if (allBatches == null)
+            const Padding(padding: EdgeInsets.symmetric(vertical: 28), child: Center(child: CircularProgressIndicator()))
+          else
+            Flexible(
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: widget.order.items.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 12),
+                itemBuilder: (_, i) {
+                  final it = widget.order.items[i];
+                  final need = it.qty + it.free;
+                  final linePicks = _picks.length > i ? _picks[i] : const <String, int>{};
+                  final picked = linePicks.values.fold<int>(0, (s, q) => s + q);
+                  final list = byProd[it.productId] ?? const <Batch>[];
+                  return Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(borderRadius: BorderRadius.circular(16), border: Border.all(color: AppColors.stroke), color: Colors.white),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Row(children: [
+                        Expanded(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(it.productName, style: const TextStyle(fontWeight: FontWeight.w700)),
+                            Text('Ordered ${it.qty}${it.free > 0 ? '+${it.free}' : ''} = $need pcs', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                          ]),
+                        ),
+                        Pill(
+                          picked > need ? 'Over ${picked - need}' : picked < need ? 'Picked $picked/$need' : 'Allocated $picked/$need',
+                          color: picked > need ? AppColors.danger : picked < need ? AppColors.warning : AppColors.primary,
+                        ),
+                      ]),
+                      if (list.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text('No non-expired batch stock · Short $need', style: const TextStyle(color: AppColors.warning, fontSize: 12, fontWeight: FontWeight.w600)),
+                        )
+                      else ...[
+                        const SizedBox(height: 8),
+                        for (final b in list) ...[
+                          () {
+                            final q = linePicks[b.id] ?? 0;
+                            final usedOther = (totalUsedByBatch[b.id] ?? 0) - q;
+                            final maxAvail = (b.stock - usedOther).clamp(0, b.stock);
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Row(children: [
+                                Expanded(
+                                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                    Text('${b.batchNo} · Exp ${b.expiryText}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
+                                    Text('Stock $maxAvail${b.mrp > 0 ? ' · MRP ₹${b.mrp}' : ''}', style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5)),
+                                  ]),
+                                ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.remove_circle_outline_rounded, size: 20),
+                                  onPressed: q > 0 ? () => setState(() => _picks[i][b.id] = q - 1) : null,
+                                ),
+                                SizedBox(
+                                  width: 34,
+                                  child: Text('$q', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w800)),
+                                ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.add_circle_outline_rounded, size: 20),
+                                  onPressed: q < maxAvail && picked < need ? () => setState(() => _picks[i][b.id] = q + 1) : null,
+                                ),
+                                TextButton(
+                                  onPressed: () {
+                                    final rem = (need - (picked - q)).clamp(0, maxAvail);
+                                    setState(() => _picks[i][b.id] = q == rem ? 0 : rem);
+                                  },
+                                  child: Text(q > 0 && picked >= need ? '0' : 'Fill'),
+                                ),
+                              ]),
+                            );
+                          }(),
+                        ],
+                      ],
+                    ]),
+                  );
+                },
+              ),
+            ),
+          if (totalShort > 0 && !hasInvalid && allBatches != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text('Short quantity: $totalShort pcs', style: const TextStyle(color: AppColors.warning, fontWeight: FontWeight.w600, fontSize: 12)),
+            ),
+          const SizedBox(height: 12),
+          GradientButton(
+            label: 'Confirm & generate bill',
+            icon: Icons.receipt_long_rounded,
+            onPressed: allBatches == null || hasInvalid
+                ? null
+                : () => Navigator.pop(context, [
+                      for (final m in _picks)
+                        [for (final e in m.entries) if (e.value > 0) {'batchId': e.key, 'qty': e.value}],
+                    ]),
+          ),
+        ]),
+      ),
     );
   }
 }

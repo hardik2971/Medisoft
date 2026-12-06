@@ -1,5 +1,5 @@
 import {
-  BarChart3, BellRing, Building2, CalendarClock, MapPinCheck, Settings2, ShoppingBag, Target, Truck, Wallet as WalletIcon, Database, FileSpreadsheet, HandCoins, LayoutDashboard, MapPinned, Package, Percent, Receipt, Stethoscope, Store, UserCog, Wallet, type LucideIcon,
+  BarChart3, BellRing, Building2, CalendarClock, Layers, MapPinCheck, Settings2, ShoppingBag, Target, Truck, Wallet as WalletIcon, Database, FileSpreadsheet, HandCoins, LayoutDashboard, MapPinned, Package, Percent, Receipt, Stethoscope, Store, UserCog, Wallet, type LucideIcon,
 } from "lucide-react";
 
 export interface NavItem {
@@ -41,7 +41,8 @@ export const NAV: { group: string; items: NavItem[] }[] = [
     group: "Masters",
     items: [
       { to: "/parties", label: "Parties", icon: Store, desc: "Customers, GST, DL, rate type" },
-      { to: "/products", label: "Products", icon: Package, desc: "Rates, GST, stock and batches" },
+      { to: "/products", label: "Products", icon: Package, desc: "Product master, rates & sale control" },
+      { to: "/batches", label: "Batches", icon: Layers, desc: "Batch-wise MRP, rates, landing cost & stock" },
       { to: "/doctors", label: "Doctors", icon: Stethoscope, desc: "Doctors and linked parties" },
       { to: "/commission", label: "Doctor Commission", icon: Percent, desc: "Doctor × party × product %" },
       { to: "/team", label: "Salesmen & Users", icon: UserCog, desc: "Logins, roles and territories" },

@@ -54,9 +54,12 @@ export async function printInvoice(o: Doc) {
   const rows = items.map((it, i) => {
     const gross = it.gross ?? (Number(it.qty) || 0) * (Number(it.rate) || 0);
     const taxable = it.taxable ?? gross - (Number(it.discount) || 0);
+    const alloc = Array.isArray(it.alloc) && it.alloc.length > 1 ? it.alloc : null;
+    const expCell = alloc ? alloc.map((a: Doc) => esc(fmtExpiry(a.expiry))).filter(Boolean).join("<br/>") : esc(fmtExpiry(it.expiry));
+    const batchCell = alloc ? alloc.map((a: Doc) => `${esc(a.batchNo)} (${a.qty})`).join("<br/>") : esc(it.batchNo);
     return `<tr>
       <td>${i + 1}</td><td class="l"><b>${esc(it.productName)}</b></td><td>${esc(it.hsn)}</td><td>${esc((it.mfg || "").split(" ")[0])}</td><td>${esc(it.packing)}</td>
-      <td>${esc(fmtExpiry(it.expiry))}</td><td>${esc(it.batchNo)}</td><td class="r">${m2(it.mrp)}</td><td class="r">${it.qty}</td><td class="r">${it.free || ""}</td>
+      <td>${expCell}</td><td>${batchCell}</td><td class="r">${m2(it.mrp)}</td><td class="r">${it.qty}</td><td class="r">${it.free || ""}</td>
       <td class="r">${m2(it.rate)}</td><td class="r">${m2(gross)}</td><td class="r">${m2(it.discPct)}</td><td class="r">${m2(taxable)}</td>
       <td class="r">${m2(it.gstPct)}</td><td class="r">${m2(it.gst)}</td><td class="r"><b>${m2(it.amount)}</b></td></tr>`;
   }).join("");

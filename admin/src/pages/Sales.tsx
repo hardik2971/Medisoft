@@ -1,8 +1,10 @@
 import clsx from "clsx";
 import { motion } from "framer-motion";
-import { CheckCircle2, HandCoins, Receipt, ShoppingCart, Wallet, XCircle } from "lucide-react";
+import { CheckCircle2, HandCoins, Plus, Receipt, ShoppingCart, Wallet, XCircle } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+
+import { BillPaymentModal } from "./Accounts";
 
 import { DataTable, DateRange, type Column } from "../components/DataTable";
 import { RATE_LABEL, useForms } from "../components/Forms";
@@ -88,7 +90,24 @@ export function Invoices() {
                     <tr key={i}>
                       <td className="td text-muted">{i + 1}</td>
                       <td className="td"><div className="font-semibold">{it.productName}</div><div className="text-xs text-muted">{it.packing}</div></td>
-                      <td className="td text-xs">{it.batchNo || "—"}{it.expiry && <div className="text-muted">Exp {fmtExpiry(it.expiry)}</div>}{it.shortQty > 0 && <div className="font-bold text-rose-600">Short {it.shortQty}</div>}</td>
+                      <td className="td text-xs">
+                        {Array.isArray(it.alloc) && it.alloc.length > 1 ? (
+                          <div className="space-y-0.5">
+                            {it.alloc.map((a: Doc, j: number) => (
+                              <div key={j}>
+                                <span className="font-semibold">{a.batchNo}</span> ({num(a.qty)})
+                                {a.expiry ? <span className="text-muted"> · Exp {fmtExpiry(a.expiry)}</span> : null}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <>
+                            {it.batchNo || "—"}
+                            {it.expiry && <div className="text-muted">Exp {fmtExpiry(it.expiry)}</div>}
+                          </>
+                        )}
+                        {it.shortQty > 0 && <div className="font-bold text-rose-600">Short {it.shortQty}</div>}
+                      </td>
                       <td className="td tabular-nums">{it.mrp ? inr(it.mrp) : "—"}</td>
                       <td className="td tabular-nums">{num(it.qty)}</td>
                       <td className="td tabular-nums">{num(it.free)}</td>
@@ -119,7 +138,9 @@ export function Receipts() {
   const fy = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
   const [from, setFrom] = useState(`${fy}-04-01`);
   const [to, setTo] = useState(iso(d));
-  const { data, error } = useRange("payments", "date", from, to);
+  const [payOpen, setPayOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const { data, error, refresh } = useRange("payments", "date", from, to);
   const total = (data ?? []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
   const cash = (data ?? []).filter((p) => p.mode === "Cash").reduce((s, p) => s + (Number(p.amount) || 0), 0);
   const cols: Column<Doc>[] = [
@@ -127,13 +148,29 @@ export function Receipts() {
     { key: "partyName", label: "Party", render: (p) => <span className="font-semibold">{p.partyName}</span> },
     { key: "mrName", label: "Salesman" },
     { key: "mode", label: "Mode", render: (p) => <Badge color={p.mode === "Cash" ? "green" : "blue"}>{p.mode}</Badge> },
-    { key: "reference", label: "Reference" },
+    {
+      key: "reference",
+      label: "Bills / Reference",
+      render: (p) => (
+        <div className="space-y-0.5">
+          {p.reference && <div>{p.reference}</div>}
+          {Array.isArray(p.billAllocations) && p.billAllocations.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {(p.billAllocations as Doc[]).map((a, i) => (
+                <Badge key={i} color="amber">{a.billNo} ({inr(a.amount)})</Badge>
+              ))}
+            </div>
+          )}
+        </div>
+      ),
+    },
     { key: "source", label: "Source", value: (p) => (p.source ? "Imported" : "MR App"), render: (p) => <Badge color={p.source ? "gray" : "green"}>{p.source ? "Imported" : "MR App"}</Badge> },
     { key: "amount", label: "Amount", align: "right", value: (p) => Number(p.amount) || 0, render: (p) => <b>{inr(p.amount)}</b> },
   ];
   return (
     <>
-      <PageHeader title="Receipts" icon={HandCoins} subtitle="Collections from parties — cash, cheque and bank" />
+      <PageHeader title="Receipts" icon={HandCoins} subtitle="Collections from parties — cash, cheque and bank"
+        actions={<button className="btn-primary" onClick={() => setPayOpen(true)}><Plus className="size-4" /> Bill-wise receipt</button>} />
       <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatCard label="Total collected" value={total} money icon={HandCoins} tone="emerald" />
         <StatCard label="Cash" value={cash} money icon={Wallet} tone="amber" delay={0.05} />
@@ -144,6 +181,8 @@ export function Receipts() {
       <DataTable rows={data} columns={cols} exportName={`receipts_${from}_${to}`} initialSort={{ key: "date", dir: "desc" }} searchPlaceholder="Search party, cheque no…"
         toolbar={<DateRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />}
         footer={(r) => <span className="font-semibold text-ink">Total {inr(r.reduce((s, p) => s + (Number(p.amount) || 0), 0))}</span>} />
+      <BillPaymentModal open={payOpen} mode="party" onClose={() => setPayOpen(false)} onDone={(m) => { setPayOpen(false); setToast(m); refresh(); }} />
+      <Toast message={toast} onDone={() => setToast(null)} />
     </>
   );
 }

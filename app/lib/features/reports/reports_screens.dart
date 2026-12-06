@@ -24,6 +24,7 @@ const reportDefs = [
   ReportDef('salesByDate', 'Date-wise sales', 'Daily sales, salesman-wise', Icons.calendar_view_day_rounded, AppColors.primaryGradient),
   ReportDef('partyProduct', 'Product + party', 'What each party bought, salesman-wise', Icons.view_list_rounded, AppColors.violetGradient),
   ReportDef('mrProduct', 'Salesman + product', 'Product sales per salesman', Icons.groups_rounded, AppColors.goldGradient),
+  ReportDef('mrManufacturer', 'Salesman + manufacturer', 'Manufacturer sales per salesman', Icons.business_rounded, AppColors.primaryGradient),
   ReportDef('topProducts', 'Top selling products', 'Best sellers by value', Icons.emoji_events_rounded, AppColors.roseGradient),
   ReportDef('nonBilledParties', 'Non-billed parties', 'Parties with no order in range', Icons.person_off_rounded, AppColors.goldGradient),
   ReportDef('doctorCommission', 'Doctor commission', 'Sales via related parties × commission %', Icons.volunteer_activism_rounded, AppColors.violetGradient),

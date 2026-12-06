@@ -1,40 +1,48 @@
 import clsx from "clsx";
 import { motion } from "framer-motion";
-import { Check, CheckCircle2, ClipboardCheck, PackageCheck, Pencil, Printer, Receipt, ShoppingCart, Truck, XCircle } from "lucide-react";
-import { useState } from "react";
+import { Check, CheckCircle2, ClipboardCheck, Layers, PackageCheck, Pencil, Printer, Receipt, RotateCcw, ShoppingCart, Truck, XCircle } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "../firebase";
-import type { Doc } from "../lib/data";
-import { notifyChanged } from "../lib/data";
-import { fmtDateTime } from "../lib/format";
+import { notifyChanged, useCollection, type Doc } from "../lib/data";
+import { fmtDateTime, fmtExpiry, inr, toDate } from "../lib/format";
 import { printInvoice } from "../lib/invoice";
 import { FLOW_LABEL, Modal, ORDER_FLOW } from "./ui";
 
 const ICON = { pending: ShoppingCart, billed: Receipt, ready: PackageCheck, dispatched: Truck, delivered: ClipboardCheck } as const;
 const NEXT_LABEL: Record<string, string> = { billed: "Generate bill", ready: "Mark product ready", dispatched: "Dispatch", delivered: "Mark delivered" };
 
+const batchExpiryMs = (b: Doc): number => {
+  const lbl = fmtExpiry(b.expiryLabel, b.expiry);
+  const mt = /^(\d{2})\/(\d{2})$/.exec(lbl);
+  if (mt) return new Date(2000 + Number(mt[2]), Number(mt[1]), 0, 23, 59, 59, 999).getTime();
+  return toDate(b.expiry)?.getTime() ?? Infinity;
+};
+
 /** SM order → Bill → Product ready → Dispatch → Deliver, with timeline, actions and invoice print. */
 export function OrderFlow({ order, onChanged, onEdit, onMessage }: { order: Doc; onChanged: () => void; onEdit?: () => void; onMessage: (m: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [dispatch, setDispatch] = useState(false);
+  const [billing, setBilling] = useState(false);
   const cancelled = order.status === "cancelled";
   const idx = ORDER_FLOW.indexOf(order.status);
   const next = !cancelled && idx >= 0 && idx < ORDER_FLOW.length - 1 ? ORDER_FLOW[idx + 1] : null;
   const timeline = (order.timeline ?? []) as Doc[];
   const when = (st: string) => [...timeline].reverse().find((t) => t.status === st);
 
-  const move = async (status: string, extra: Record<string, string> = {}) => {
+  const move = async (status: string, extra: Record<string, unknown> = {}) => {
     setBusy(true);
     try {
       await api("setOrderStatus", { orderId: order.id, status, ...extra });
       notifyChanged("orders", "parties", "products", "batches");
       onMessage(`${FLOW_LABEL[status]} ✓`);
+      setBilling(false);
+      setDispatch(false);
       onChanged();
     } catch (e: any) {
       onMessage(e.message);
     } finally {
       setBusy(false);
-      setDispatch(false);
     }
   };
 
@@ -69,7 +77,11 @@ export function OrderFlow({ order, onChanged, onEdit, onMessage }: { order: Doc;
 
       <div className="flex flex-wrap gap-2">
         {next && (
-          <button className="btn-primary flex-1" disabled={busy} onClick={() => (next === "dispatched" ? setDispatch(true) : move(next))}>
+          <button
+            className="btn-primary flex-1"
+            disabled={busy}
+            onClick={() => (next === "dispatched" ? setDispatch(true) : next === "billed" ? setBilling(true) : move(next))}
+          >
             {busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <CheckCircle2 className="size-4" />} {NEXT_LABEL[next]}
           </button>
         )}
@@ -92,6 +104,15 @@ export function OrderFlow({ order, onChanged, onEdit, onMessage }: { order: Doc;
         </div>
       )}
 
+      {billing && (
+        <BillBatchModal
+          order={order}
+          busy={busy}
+          onClose={() => setBilling(false)}
+          onConfirm={(allocations) => move("billed", { allocations })}
+        />
+      )}
+
       <Modal open={dispatch} onClose={() => setDispatch(false)} title="Dispatch order">
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget); move("dispatched", { transport: String(f.get("transport") ?? ""), lrNo: String(f.get("lrNo") ?? ""), note: String(f.get("note") ?? "") }); }}>
           <label className="block"><span className="label">Transport / courier / delivery person</span><input name="transport" className="input" autoFocus /></label>
@@ -101,5 +122,214 @@ export function OrderFlow({ order, onChanged, onEdit, onMessage }: { order: Doc;
         </form>
       </Modal>
     </div>
+  );
+}
+
+type PickAlloc = Array<Array<{ batchId: string; qty: number }>>;
+
+function BillBatchModal({ order, busy, onClose, onConfirm }: {
+  order: Doc;
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: (allocations: PickAlloc) => void;
+}) {
+  const batchesQ = useCollection("batches");
+  const items = useMemo(() => (order.items ?? []) as Doc[], [order.items]);
+  const [picks, setPicks] = useState<Array<Record<string, number>>>([]);
+  const [seeded, setSeeded] = useState(false);
+
+  const batchesByProd = useMemo(() => {
+    const map = new Map<string, Doc[]>();
+    const now = Date.now();
+    const sorted = [...(batchesQ.data ?? [])]
+      .filter((b) => Number(b.stock) > 0 && batchExpiryMs(b) >= now)
+      .sort((a, b) => batchExpiryMs(a) - batchExpiryMs(b) || String(a.batchNo ?? "").localeCompare(String(b.batchNo ?? "")));
+    for (const b of sorted) {
+      const pid = String(b.productId ?? "");
+      if (!pid) continue;
+      const arr = map.get(pid) ?? [];
+      arr.push(b);
+      map.set(pid, arr);
+    }
+    return map;
+  }, [batchesQ.data]);
+
+  const computeFefo = useCallback(() => {
+    const taken = new Map<string, number>();
+    return items.map((it) => {
+      let rem = (Number(it.qty) || 0) + (Number(it.free) || 0);
+      const map: Record<string, number> = {};
+      for (const b of batchesByProd.get(String(it.productId)) ?? []) {
+        if (rem <= 0) break;
+        const avail = (Number(b.stock) || 0) - (taken.get(b.id) ?? 0);
+        if (avail <= 0) continue;
+        const q = Math.min(avail, rem);
+        if (q > 0) {
+          map[b.id] = q;
+          taken.set(b.id, (taken.get(b.id) ?? 0) + q);
+          rem -= q;
+        }
+      }
+      return map;
+    });
+  }, [items, batchesByProd]);
+
+  useEffect(() => {
+    if (!seeded && batchesQ.data !== null) {
+      setPicks(computeFefo());
+      setSeeded(true);
+    }
+  }, [seeded, batchesQ.data, computeFefo]);
+
+  const setBatchQty = (lineIdx: number, batchId: string, val: number) => {
+    setPicks((prev) =>
+      prev.map((m, idx) => (idx === lineIdx ? { ...m, [batchId]: Math.max(0, Math.floor(val) || 0) } : m)),
+    );
+  };
+
+  // Total taken per batch across all lines to catch cross-line overuse of the same batch.
+  const totalUsedByBatch = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const m of picks) {
+      for (const [bid, q] of Object.entries(m)) map.set(bid, (map.get(bid) ?? 0) + q);
+    }
+    return map;
+  }, [picks]);
+
+  const batchLookup = useMemo(() => new Map((batchesQ.data ?? []).map((b) => [b.id, b])), [batchesQ.data]);
+
+  let hasInvalid = false;
+  let totalShort = 0;
+  for (let i = 0; i < items.length; i++) {
+    const need = (Number(items[i].qty) || 0) + (Number(items[i].free) || 0);
+    const lineAlloc = Object.values(picks[i] ?? {}).reduce((s, q) => s + q, 0);
+    if (lineAlloc > need) hasInvalid = true;
+    if (lineAlloc < need) totalShort += need - lineAlloc;
+  }
+  for (const [bid, used] of totalUsedByBatch.entries()) {
+    const st = Number(batchLookup.get(bid)?.stock) || 0;
+    if (used > st) hasInvalid = true;
+  }
+
+  return (
+    <Modal open onClose={onClose} width={760} title={`Generate bill · #${order.orderNo}`} subtitle={`${order.partyName} — pick quantity batch-wise (near expiry selected by default)`}>
+      <div className="space-y-4">
+        {batchesQ.data === null ? (
+          <div className="space-y-2">{Array.from({ length: 3 }).map((_, i) => <div key={i} className="shimmer h-20 rounded-xl" />)}</div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-muted">
+              <span className="flex items-center gap-1.5 font-medium"><Layers className="size-3.5 text-brand-700" /> Auto-picks nearest expiry batch first and spills remaining qty to next batches.</span>
+              <button type="button" onClick={() => setPicks(computeFefo())} className="btn-ghost py-1 text-xs">
+                <RotateCcw className="size-3.5" /> Reset near expiry
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              {items.map((it, i) => {
+                const need = (Number(it.qty) || 0) + (Number(it.free) || 0);
+                const list = batchesByProd.get(String(it.productId)) ?? [];
+                const linePicks = picks[i] ?? {};
+                const picked = Object.values(linePicks).reduce((s, q) => s + q, 0);
+                const over = picked > need;
+                const short = Math.max(0, need - picked);
+                return (
+                  <div key={`${it.productId}-${i}`} className="rounded-xl border border-line bg-white p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold">{it.productName}</div>
+                        <div className="text-xs text-muted">
+                          Ordered: <b>{it.qty}</b>{Number(it.free) > 0 ? ` + ${it.free} free` : ""} = <b>{need}</b> pcs{it.packing ? ` · ${it.packing}` : ""}
+                        </div>
+                      </div>
+                      <span className={clsx(
+                        "rounded-full px-2.5 py-1 text-xs font-bold",
+                        over ? "bg-rose-100 text-rose-700" : short > 0 ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-700",
+                      )}>
+                        {over ? `Over by ${picked - need}` : short > 0 ? `Picked ${picked}/${need} · Short ${short}` : `Allocated ${picked}/${need}`}
+                      </span>
+                    </div>
+
+                    {list.length === 0 ? (
+                      <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                        No stocked non-expired batches available — this line will be billed with Short {need}.
+                      </div>
+                    ) : (
+                      <div className="mt-2.5 space-y-1.5">
+                        {list.map((b, bi) => {
+                          const q = linePicks[b.id] ?? 0;
+                          const stock = Number(b.stock) || 0;
+                          const usedElsewhere = (totalUsedByBatch.get(b.id) ?? 0) - q;
+                          const maxBatchAvail = Math.max(0, stock - usedElsewhere);
+                          const remNeed = Math.max(0, need - (picked - q));
+                          const fillQty = Math.min(maxBatchAvail, remNeed);
+                          const overBatch = q > maxBatchAvail;
+                          return (
+                            <div key={b.id} className={clsx("flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-2 text-xs", q > 0 ? "border-brand-300 bg-brand-50/30" : "border-line bg-slate-50/50")}>
+                              <div className="min-w-0 flex-1">
+                                <div className="font-bold text-ink">
+                                  {b.batchNo}
+                                  {bi === 0 && <span className="ml-1.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-700">Nearest expiry</span>}
+                                </div>
+                                <div className="text-muted">
+                                  Exp {fmtExpiry(b.expiryLabel, b.expiry)} · Stock {maxBatchAvail}{b.mrp ? ` · MRP ${inr(b.mrp)}` : ""}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {fillQty > 0 && q !== fillQty && (
+                                  <button type="button" onClick={() => setBatchQty(i, b.id, fillQty)} className="rounded-md border border-brand-200 bg-white px-2 py-1 text-[11px] font-bold text-brand-700 hover:bg-brand-50">
+                                    Fill {fillQty}
+                                  </button>
+                                )}
+                                {q > 0 && (
+                                  <button type="button" onClick={() => setBatchQty(i, b.id, 0)} className="rounded-md border border-line bg-white px-2 py-1 text-[11px] font-semibold text-muted hover:bg-slate-50">
+                                    0
+                                  </button>
+                                )}
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={maxBatchAvail}
+                                  value={q}
+                                  onChange={(e) => setBatchQty(i, b.id, Number(e.target.value))}
+                                  className={clsx("w-20 rounded-lg border px-2 py-1 text-right text-sm font-bold tabular-nums", overBatch ? "border-rose-400 bg-rose-50 text-rose-700" : "border-line bg-white")}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {totalShort > 0 && !hasInvalid && (
+              <div className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                Total unallocated / short quantity across order: <b>{totalShort}</b> pcs.
+              </div>
+            )}
+            {hasInvalid && (
+              <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                Please fix quantities that exceed ordered quantity or available batch stock.
+              </div>
+            )}
+
+            <div className="flex gap-3 border-t border-line pt-4">
+              <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+              <button
+                type="button"
+                className="btn-primary flex-1"
+                disabled={busy || hasInvalid}
+                onClick={() => onConfirm(items.map((_, i) => Object.entries(picks[i] ?? {}).filter(([, q]) => q > 0).map(([batchId, qty]) => ({ batchId, qty }))))}
+              >
+                {busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <CheckCircle2 className="size-4" />} Confirm &amp; generate bill
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </Modal>
   );
 }

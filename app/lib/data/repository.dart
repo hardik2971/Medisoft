@@ -289,12 +289,13 @@ class Repo {
         'items': items.map((e) => e.toMap()).toList(),
       });
 
-  Future<void> setOrderStatus(String orderId, OrderStatus s, {String? note, String? transport, String? lrNo}) => call('setOrderStatus', {
+  Future<void> setOrderStatus(String orderId, OrderStatus s, {String? note, String? transport, String? lrNo, List<List<Map<String, dynamic>>>? allocations}) => call('setOrderStatus', {
         'orderId': orderId,
         'status': s.name,
         if (note != null && note.isNotEmpty) 'note': note,
         if (transport != null && transport.isNotEmpty) 'transport': transport,
         if (lrNo != null && lrNo.isNotEmpty) 'lrNo': lrNo,
+        if (allocations != null) 'allocations': allocations,
       });
 
   Future<InvoiceSettings> invoiceSettings() async {

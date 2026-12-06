@@ -5,12 +5,13 @@ import { useSearchParams } from "react-router-dom";
 
 import { DataTable, type Column } from "../components/DataTable";
 import { RATE_LABEL, useForms } from "../components/Forms";
+import { BillPaymentModal } from "./Accounts";
 import { BatchList } from "./Purchase";
 import { Avatar, Badge, Card, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, StatCard, statusColor, Toast } from "../components/ui";
 import { api, db } from "../firebase";
 import { byId, invalidate, notifyChanged, useCollection, type Doc } from "../lib/data";
 import { useAuth } from "../auth";
-import { fmtDate, fmtExpiry, inr, inrShort, num } from "../lib/format";
+import { fmtDate, inr, inrShort, num } from "../lib/format";
 
 const rateLabel = (r?: string) => RATE_LABEL[r ?? "net"] ?? "Net";
 const approvalOf = (p: Doc) => (p.approval ?? "approved") as string;
@@ -79,6 +80,8 @@ export function Parties() {
 function PartyDrawer({ party, drName, onClose }: { party: Doc | null; drName: string; onClose: () => void }) {
   const [tab, setTab] = useState<"info" | "bills" | "history" | "receipts">("info");
   const [extra, setExtra] = useState<{ bills: Doc[]; history: Doc[]; receipts: Doc[] } | null>(null);
+  const [payOpen, setPayOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
   useEffect(() => {
     setTab("info");
     setExtra(null);
@@ -114,8 +117,11 @@ function PartyDrawer({ party, drName, onClose }: { party: Doc | null; drName: st
           )}
           <div className="flex gap-2">
             <button className="btn-primary flex-1" disabled={approvalOf(p) !== "approved"} onClick={() => { onClose(); openForm("order", null, { partyId: p.id }); }}><ShoppingCart className="size-4" /> Place order</button>
-            <button className="btn-ghost" onClick={() => { onClose(); openForm("party", p); }}><Pencil className="size-4" /> Edit party</button>
+            <button className="btn-ghost" onClick={() => setPayOpen(true)}>Receive payment</button>
+            <button className="btn-ghost" onClick={() => { onClose(); openForm("party", p); }}><Pencil className="size-4" /> Edit</button>
           </div>
+          <BillPaymentModal open={payOpen} mode="party" accountId={p.id} onClose={() => setPayOpen(false)} onDone={(m) => { setPayOpen(false); setToast(m); onClose(); }} />
+          <Toast message={toast} onDone={() => setToast(null)} />
           <div className="grid grid-cols-3 gap-3">
             <div className="rounded-xl bg-rose-50 p-3"><div className="text-xs text-rose-700">Outstanding</div><div className="font-extrabold">{inr(p.outstanding)}</div></div>
             <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Last bill</div><div className="font-extrabold">{fmtDate(p.lastOrderAt)}</div></div>
@@ -198,8 +204,8 @@ export function Products() {
     { key: "purchaseRate", label: "Purchase", align: "right", value: (p) => Number(p.purchaseRate) || 0, render: (p) => inr(p.purchaseRate) },
     { key: "landingCost", label: "Landing", align: "right", value: (p) => Number(p.landingCost) || 0, render: (p) => inr(p.landingCost) },
     { key: "gstPct", label: "GST S/P", align: "right", value: (p) => Number(p.gstPct) || 0, render: (p) => `${p.gstPct ?? 0} / ${p.purchaseGstPct ?? p.gstPct ?? 0}` },
-    { key: "batchNo", label: "Batch / Exp", render: (p) => <span className="text-xs">{p.batchNo || "—"}<br /><span className="text-muted">{p.expiry ? fmtExpiry(p.expiry) : ""}</span></span> },
-    { key: "stock", label: "Stock", align: "right", value: (p) => Number(p.stock) || 0, render: (p) => <Badge color={p.stock <= 0 ? "red" : p.stock <= 50 ? "amber" : "green"}>{num(p.stock)}</Badge> },
+    { key: "saleBlocked", label: "Sale", value: (p) => (p.saleBlocked ? "Blocked" : "Allowed"), render: (p) => <Badge color={p.saleBlocked ? "red" : "green"}>{p.saleBlocked ? "Blocked" : "Allowed"}</Badge> },
+    { key: "stock", label: "Total stock", align: "right", value: (p) => Number(p.stock) || 0, render: (p) => <Badge color={p.stock <= 0 ? "red" : p.stock <= 50 ? "amber" : "green"}>{num(p.stock)}</Badge> },
     { key: "edit", label: "", render: (p) => <button className="rounded-lg p-1.5 text-muted hover:bg-brand-50 hover:text-brand-700" onClick={(e) => { e.stopPropagation(); openForm("product", p); }}><Pencil className="size-4" /></button> },
   ];
   const save = async (f: FormData) => {
