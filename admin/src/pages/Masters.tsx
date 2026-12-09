@@ -1,5 +1,6 @@
-import { collection, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
-import { ShieldCheck, Building2, MapPinned, MapPinPlus, Package, Pencil, Percent, ShoppingCart, Stethoscope, Store, UserCog, UserPlus } from "lucide-react";
+import clsx from "clsx";
+import { collection, doc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where } from "firebase/firestore";
+import { ShieldBan, ShieldCheck, Building2, MapPinned, MapPinPlus, MessageCircle, Package, Pencil, Percent, ShoppingCart, Stethoscope, Store, UserCog, UserPlus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
@@ -11,7 +12,8 @@ import { Avatar, Badge, Card, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, St
 import { api, db } from "../firebase";
 import { byId, invalidate, notifyChanged, useCollection, type Doc } from "../lib/data";
 import { useAuth } from "../auth";
-import { fmtDate, inr, inrShort, num } from "../lib/format";
+import { buildPaymentWhatsAppText, fmtDate, inr, inrShort, num, toDate, whatsappUrl } from "../lib/format";
+import { type MrSaleRule, type SaleControlsConfig } from "../lib/saleControls";
 
 const rateLabel = (r?: string) => RATE_LABEL[r ?? "net"] ?? "Net";
 const approvalOf = (p: Doc) => (p.approval ?? "approved") as string;
@@ -54,7 +56,7 @@ export function Parties() {
     <>
       <PageHeader title="Parties" icon={Store} subtitle="Sale parties — customers, chemists, doctors and hospitals"
         actions={<button className="btn-primary" onClick={() => openForm("party")}><Store className="size-4" /> New party</button>} />
-      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Active parties" value={rows.length} icon={Store} tone="emerald" />
         <StatCard label="With GSTIN" value={k((p) => !!p.gstNo)} icon={Building2} tone="sky" delay={0.05} />
         <StatCard label="Outstanding" value={rows.reduce((s, p) => s + Math.max(0, Number(p.outstanding) || 0), 0)} money icon={Percent} tone="rose" delay={0.1} />
@@ -155,12 +157,25 @@ function PartyDrawer({ party, drName, onClose }: { party: Doc | null; drName: st
             </div>
           )}
           {tab !== "info" && !extra && <div className="py-10 text-center text-muted">Loading…</div>}
-          {tab === "bills" && extra && (extra.bills.length ? extra.bills.map((o) => (
-            <div key={o.id} className="flex items-center justify-between border-b border-slate-100 py-2.5 text-sm">
-              <div><b className="text-brand-700">{o.billNo || "#" + o.orderNo}</b> <span className="text-muted">· {fmtDate(o.dateKey)} · {o.items?.length} items</span></div>
-              <div className="flex items-center gap-2">{o.isReturn ? <Badge color="violet">return</Badge> : <Badge color={statusColor(o.status)}>{o.status}</Badge>}<b>{inr(o.total)}</b></div>
-            </div>
-          )) : <Empty title="No bills" />)}
+          {tab === "bills" && extra && (extra.bills.length ? extra.bills.map((o) => {
+            const total = Number(o.total || 0);
+            const paid = Number(o.paidAmount || 0);
+            const isSettled = !o.isReturn && total > 0 && paid >= total - 0.01;
+            return (
+              <div key={o.id} className="flex items-center justify-between border-b border-slate-100 py-2.5 text-sm">
+                <div>
+                  <b className="text-brand-700">{o.billNo || "#" + o.orderNo}</b>{" "}
+                  <span className="text-muted">· {fmtDate(o.dateKey)} · {o.items?.length} items</span>
+                  {paid > 0 && !isSettled && <span className="ml-1.5 text-xs text-amber-700">(Paid {inr(paid)} · Due {inr(Math.max(0, total - paid))})</span>}
+                </div>
+                <div className="flex items-center gap-2">
+                  {o.isReturn ? <Badge color="violet">return</Badge> : <Badge color={statusColor(o.status)}>{o.status}</Badge>}
+                  {isSettled && <Badge color="green">Settled</Badge>}
+                  <b>{inr(o.total)}</b>
+                </div>
+              </div>
+            );
+          }) : <Empty title="No bills" />)}
           {tab === "history" && extra && (extra.history.length ? extra.history.map((h) => (
             <div key={h.id} className="border-b border-slate-100 py-2.5">
               <div className="text-sm font-semibold">{h.productName}</div>
@@ -169,12 +184,46 @@ function PartyDrawer({ party, drName, onClose }: { party: Doc | null; drName: st
               </div>
             </div>
           )) : <Empty title="No purchase history" />)}
-          {tab === "receipts" && extra && (extra.receipts.length ? extra.receipts.map((r) => (
-            <div key={r.id} className="flex items-center justify-between border-b border-slate-100 py-2.5 text-sm">
-              <div><Badge color={r.mode === "Cash" ? "green" : "blue"}>{r.mode}</Badge> <span className="ml-2 text-muted">{fmtDate(r.date)} · {r.reference}</span></div>
-              <b className="text-emerald-600">{inr(r.amount)}</b>
-            </div>
-          )) : <Empty title="No receipts" />)}
+          {tab === "receipts" && extra && (extra.receipts.length ? extra.receipts.map((r) => {
+            const st = approvalOf(r);
+            const bills = Array.isArray(r.billAllocations) ? (r.billAllocations as { billNo?: string; amount?: number }[]) : [];
+            const waText = buildPaymentWhatsAppText({
+              partyName: party.name || "Party",
+              amount: Number(r.amount) || 0,
+              mode: r.mode || "Cash",
+              date: toDate(r.date) ?? new Date(),
+              reference: r.reference,
+              bills: bills.map((b) => ({ billNo: String(b.billNo ?? ""), amount: Number(b.amount) || 0 })),
+              pending: st === "pending",
+              remainingOutstanding: Number(party.outstanding) || 0,
+            });
+            return (
+              <div key={r.id} className="flex items-center justify-between gap-2 border-b border-slate-100 py-2.5 text-sm">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge color={r.mode === "Cash" ? "green" : "blue"}>{r.mode}</Badge>
+                    {st === "pending" && <Badge color="amber">Pending approval</Badge>}
+                    {st === "rejected" && <Badge color="red">Rejected</Badge>}
+                    <span className="text-muted">{fmtDate(r.date)}{r.reference ? ` · ${r.reference}` : ""}</span>
+                  </div>
+                  {bills.length > 0 && (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {bills.map((b, i) => <Badge key={i} color="amber">{b.billNo} ({inr(b.amount)})</Badge>)}
+                    </div>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <b className={st === "rejected" ? "line-through text-muted" : "text-emerald-600"}>{inr(r.amount)}</b>
+                  {st !== "rejected" && (
+                    <button type="button" title="Share receipt on WhatsApp" className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-50"
+                      onClick={() => window.open(whatsappUrl(party.mobile, waText), "_blank", "noopener,noreferrer")}>
+                      <MessageCircle className="size-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          }) : <Empty title="No receipts" />)}
         </div>
       )}
     </Drawer>
@@ -184,13 +233,33 @@ function PartyDrawer({ party, drName, onClose }: { party: Doc | null; drName: st
 // =========================================================== Products
 export function Products() {
   const { data, error, refresh } = useCollection("products");
+  const usersQ = useCollection("users");
+  const settingsQ = useCollection("settings");
   const { open: openForm } = useForms();
   const [view, setView] = useState<Doc | null>(null);
   const [edit, setEdit] = useState<Doc | null>(null);
+  const [controlsOpen, setControlsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [cat, setCat] = useState("all");
+  const [mfg, setMfg] = useState("all");
+  const saleControls = useMemo(
+    () => ((settingsQ.data ?? []).find((s) => s.id === "saleControls") ?? {}) as SaleControlsConfig,
+    [settingsQ.data],
+  );
+  const salesmen = useMemo(
+    () => (usersQ.data ?? []).filter((u) => u.active !== false && (u.role === "mr" || u.role === "manager")).sort((a, b) => String(a.name).localeCompare(String(b.name))),
+    [usersQ.data],
+  );
   const cats = useMemo(() => [...new Set((data ?? []).map((p) => p.category).filter(Boolean))].sort(), [data]);
-  const rows = (data ?? []).filter((p) => cat === "all" || p.category === cat);
+  const mfgs = useMemo(() => [...new Set((data ?? []).map((p) => p.company).filter(Boolean))].sort(), [data]);
+  const rows = (data ?? []).filter((p) => (cat === "all" || p.category === cat) && (mfg === "all" || p.company === mfg));
+  const toggleSaleBlock = async (p: Doc) => {
+    const next = !p.saleBlocked;
+    await updateDoc(doc(db, "products", p.id), { saleBlocked: next, updatedAt: serverTimestamp() });
+    invalidate("products");
+    refresh();
+    setToast(`${p.name}: ${next ? "blocked from sale" : "allowed for sale"}`);
+  };
   const cols: Column<Doc>[] = [
     { key: "name", label: "Product", render: (p) => <div><div className="font-semibold">{p.name}</div><div className="max-w-64 truncate text-xs text-muted">{p.drugName || p.company}</div></div> },
     { key: "company", label: "Manufacturer" },
@@ -204,7 +273,18 @@ export function Products() {
     { key: "purchaseRate", label: "Purchase", align: "right", value: (p) => Number(p.purchaseRate) || 0, render: (p) => inr(p.purchaseRate) },
     { key: "landingCost", label: "Landing", align: "right", value: (p) => Number(p.landingCost) || 0, render: (p) => inr(p.landingCost) },
     { key: "gstPct", label: "GST S/P", align: "right", value: (p) => Number(p.gstPct) || 0, render: (p) => `${p.gstPct ?? 0} / ${p.purchaseGstPct ?? p.gstPct ?? 0}` },
-    { key: "saleBlocked", label: "Sale", value: (p) => (p.saleBlocked ? "Blocked" : "Allowed"), render: (p) => <Badge color={p.saleBlocked ? "red" : "green"}>{p.saleBlocked ? "Blocked" : "Allowed"}</Badge> },
+    {
+      key: "saleBlocked",
+      label: "Sale",
+      value: (p) => (p.saleBlocked ? "Blocked" : Array.isArray(p.blockedMrIds) && p.blockedMrIds.length ? `${p.blockedMrIds.length} MR blocked` : "Allowed"),
+      render: (p) => (
+        <button type="button" title="Click to toggle block from sale" onClick={(e) => { e.stopPropagation(); toggleSaleBlock(p); }}>
+          <Badge color={p.saleBlocked ? "red" : Array.isArray(p.blockedMrIds) && p.blockedMrIds.length ? "amber" : "green"}>
+            {p.saleBlocked ? "Blocked" : Array.isArray(p.blockedMrIds) && p.blockedMrIds.length ? `${p.blockedMrIds.length} MR blocked` : "Allowed"}
+          </Badge>
+        </button>
+      ),
+    },
     { key: "stock", label: "Total stock", align: "right", value: (p) => Number(p.stock) || 0, render: (p) => <Badge color={p.stock <= 0 ? "red" : p.stock <= 50 ? "amber" : "green"}>{num(p.stock)}</Badge> },
     { key: "edit", label: "", render: (p) => <button className="rounded-lg p-1.5 text-muted hover:bg-brand-50 hover:text-brand-700" onClick={(e) => { e.stopPropagation(); openForm("product", p); }}><Pencil className="size-4" /></button> },
   ];
@@ -220,8 +300,11 @@ export function Products() {
   return (
     <>
       <PageHeader title="Products" icon={Package} tone="sky" subtitle="Product master — PTR = MRP − retail margin, PTS = PTR − wholesale margin"
-        actions={<button className="btn-primary" onClick={() => openForm("product")}><Package className="size-4" /> New product</button>} />
-      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        actions={<>
+          <button className="btn-ghost" onClick={() => setControlsOpen(true)}><ShieldBan className="size-4 text-rose-600" /> Sale visibility / block</button>
+          <button className="btn-primary" onClick={() => openForm("product")}><Package className="size-4" /> New product</button>
+        </>} />
+      <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Products" value={rows.length} icon={Package} tone="sky" />
         <StatCard label="Stock units" value={rows.reduce((s, p) => s + (Number(p.stock) || 0), 0)} icon={Package} tone="emerald" delay={0.05} />
         <StatCard label="Stock value (PTR)" value={rows.reduce((s, p) => s + (Number(p.stock) || 0) * (Number(p.ptr) || 0), 0)} money icon={Percent} tone="violet" delay={0.1} />
@@ -229,7 +312,21 @@ export function Products() {
       </div>
       {error && <ErrorBox error={error} />}
       <DataTable rows={data ? rows : null} columns={cols} onRowClick={setView} exportName="products" initialSort={{ key: "name", dir: "asc" }} searchPlaceholder="Search product, company, HSN…"
-        toolbar={<select className="input w-auto py-2" value={cat} onChange={(e) => setCat(e.target.value)}><option value="all">All categories</option>{cats.map((c) => <option key={c}>{c}</option>)}</select>} />
+        toolbar={
+          <div className="flex flex-wrap gap-2">
+            <select className="input w-auto py-2" value={cat} onChange={(e) => setCat(e.target.value)}><option value="all">All categories</option>{cats.map((c) => <option key={c}>{c}</option>)}</select>
+            <select className="input w-auto py-2" value={mfg} onChange={(e) => setMfg(e.target.value)}><option value="all">All manufacturers</option>{mfgs.map((c) => <option key={c}>{c}</option>)}</select>
+          </div>
+        } />
+      <SaleControlsModal
+        open={controlsOpen}
+        products={data ?? []}
+        companies={mfgs}
+        salesmen={salesmen}
+        initial={saleControls}
+        onClose={() => setControlsOpen(false)}
+        onSaved={(m) => { setControlsOpen(false); notifyChanged("settings"); setToast(m); }}
+      />
       <Drawer open={!!view} onClose={() => setView(null)} width={760} title={view?.name} subtitle={view && `${view.company || ""} · ${view.packing || ""} · stock ${num(view.stock)}`}>
         {view && (
           <div className="space-y-5">
@@ -257,6 +354,182 @@ export function Products() {
       </Modal>
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
+  );
+}
+
+function SaleControlsModal({ open, products, companies, salesmen, initial, onClose, onSaved }: {
+  open: boolean;
+  products: Doc[];
+  companies: string[];
+  salesmen: Doc[];
+  initial: SaleControlsConfig;
+  onClose: () => void;
+  onSaved: (msg: string) => void;
+}) {
+  const [tab, setTab] = useState<"global" | "mr">("global");
+  const [mrId, setMrId] = useState("");
+  const [mode, setMode] = useState<"all" | "onlySelected">("all");
+  const [allowedProductIds, setAllowedProductIds] = useState<string[]>([]);
+  const [blockedCompanies, setBlockedCompanies] = useState<string[]>([]);
+  const [mrRules, setMrRules] = useState<Record<string, MrSaleRule>>({});
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setMode(initial.mode === "onlySelected" ? "onlySelected" : "all");
+    setAllowedProductIds(Array.isArray(initial.allowedProductIds) ? initial.allowedProductIds.map(String) : []);
+    setBlockedCompanies(Array.isArray(initial.blockedCompanies) ? initial.blockedCompanies.map(String) : []);
+    setMrRules(initial.mrRules ?? {});
+    if (!mrId && salesmen.length) setMrId(salesmen[0].id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initial]);
+
+  const toggle = (list: string[], val: string) => (list.includes(val) ? list.filter((x) => x !== val) : [...list, val]);
+  const activeProds = useMemo(() => products.filter((p) => p.active !== false).sort((a, b) => String(a.name).localeCompare(String(b.name))), [products]);
+  const filteredProds = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    return s ? activeProds.filter((p) => `${p.name} ${p.company}`.toLowerCase().includes(s)) : activeProds;
+  }, [activeProds, q]);
+
+  const curMr: MrSaleRule = mrRules[mrId] ?? { mode: "all", blockedProductIds: [], allowedProductIds: [], blockedCompanies: [], allowedCompanies: [] };
+  const setCurMr = (patch: Partial<MrSaleRule>) => mrId && setMrRules((prev) => ({ ...prev, [mrId]: { ...curMr, ...patch } }));
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      await setDoc(doc(db, "settings", "saleControls"), {
+        mode,
+        allowedProductIds,
+        blockedCompanies,
+        mrRules,
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+      onSaved("Sale visibility rules saved — live for billing & MR app");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} width={780} title="Sale visibility & product blocking" subtitle="Block manufacturers/products or allow ONLY selected items — globally or per salesman">
+      <div className="space-y-4">
+        <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+          <button type="button" onClick={() => setTab("global")} className={clsx("rounded-lg py-2 text-sm font-bold", tab === "global" ? "bg-white text-brand-700 shadow" : "text-muted")}>Global (All Sales)</button>
+          <button type="button" onClick={() => setTab("mr")} className={clsx("rounded-lg py-2 text-sm font-bold", tab === "mr" ? "bg-white text-brand-700 shadow" : "text-muted")}>Salesman-wise</button>
+        </div>
+
+        {tab === "global" ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => setMode("all")} className={clsx("rounded-xl border p-3 text-left text-xs", mode === "all" ? "border-brand-400 bg-brand-50 text-brand-900" : "border-line bg-white text-muted")}>
+                <div className="font-extrabold">Show all products (except blocked)</div>
+                <div className="mt-0.5">Individual products marked Blocked stay hidden</div>
+              </button>
+              <button type="button" onClick={() => setMode("onlySelected")} className={clsx("rounded-xl border p-3 text-left text-xs", mode === "onlySelected" ? "border-amber-400 bg-amber-50 text-amber-900" : "border-line bg-white text-muted")}>
+                <div className="font-extrabold">Show ONLY selected products</div>
+                <div className="mt-0.5">Everything else is hidden from billing ({allowedProductIds.length} selected)</div>
+              </button>
+            </div>
+            <div>
+              <div className="mb-1.5 text-xs font-extrabold text-muted uppercase">Block by manufacturer / company</div>
+              <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto rounded-xl border border-line bg-slate-50/60 p-2">
+                {companies.map((c) => {
+                  const blk = blockedCompanies.includes(c);
+                  return (
+                    <button key={c} type="button" onClick={() => setBlockedCompanies((l) => toggle(l, c))}
+                      className={clsx("rounded-lg border px-2.5 py-1 text-xs font-semibold", blk ? "border-rose-300 bg-rose-50 text-rose-700" : "border-line bg-white text-ink")}>
+                      {blk ? `Blocked: ${c}` : c}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {mode === "onlySelected" && (
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-muted uppercase">Select allowed products ({allowedProductIds.length})</span>
+                  <input className="input w-56 py-1 text-xs" placeholder="Search product or company…" value={q} onChange={(e) => setQ(e.target.value)} />
+                </div>
+                <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-line">
+                  {filteredProds.slice(0, 150).map((p) => {
+                    const checked = allowedProductIds.includes(p.id);
+                    return (
+                      <label key={p.id} className="flex cursor-pointer items-center justify-between px-3 py-1.5 text-xs hover:bg-slate-50">
+                        <span><b>{p.name}</b> <span className="text-muted">· {p.company}</span></span>
+                        <input type="checkbox" checked={checked} onChange={() => setAllowedProductIds((l) => toggle(l, p.id))} className="size-4 accent-brand-600" />
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <label className="block">
+              <span className="label">Salesman</span>
+              <select className="input" value={mrId} onChange={(e) => setMrId(e.target.value)}>
+                {salesmen.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </select>
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => setCurMr({ mode: "all" })} className={clsx("rounded-xl border p-3 text-left text-xs", curMr.mode !== "onlySelected" ? "border-brand-400 bg-brand-50 text-brand-900" : "border-line bg-white text-muted")}>
+                <div className="font-extrabold">Block selected items for this salesman</div>
+                <div className="mt-0.5">All other non-blocked items stay visible</div>
+              </button>
+              <button type="button" onClick={() => setCurMr({ mode: "onlySelected" })} className={clsx("rounded-xl border p-3 text-left text-xs", curMr.mode === "onlySelected" ? "border-amber-400 bg-amber-50 text-amber-900" : "border-line bg-white text-muted")}>
+                <div className="font-extrabold">Show ONLY selected items / companies</div>
+                <div className="mt-0.5">All other items hidden for this salesman</div>
+              </button>
+            </div>
+            <div>
+              <div className="mb-1.5 text-xs font-extrabold text-muted uppercase">
+                {curMr.mode === "onlySelected" ? "Allowed manufacturers for this salesman" : "Blocked manufacturers for this salesman"}
+              </div>
+              <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto rounded-xl border border-line bg-slate-50/60 p-2">
+                {companies.map((c) => {
+                  const list = curMr.mode === "onlySelected" ? (curMr.allowedCompanies ?? []) : (curMr.blockedCompanies ?? []);
+                  const on = list.includes(c);
+                  return (
+                    <button key={c} type="button" onClick={() => setCurMr(curMr.mode === "onlySelected" ? { allowedCompanies: toggle(list, c) } : { blockedCompanies: toggle(list, c) })}
+                      className={clsx("rounded-lg border px-2.5 py-1 text-xs font-semibold", on ? (curMr.mode === "onlySelected" ? "border-emerald-300 bg-emerald-50 text-emerald-700" : "border-rose-300 bg-rose-50 text-rose-700") : "border-line bg-white text-ink")}>
+                      {c}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-muted uppercase">
+                  {curMr.mode === "onlySelected" ? `Allowed products (${(curMr.allowedProductIds ?? []).length})` : `Blocked products (${(curMr.blockedProductIds ?? []).length})`}
+                </span>
+                <input className="input w-56 py-1 text-xs" placeholder="Search product or company…" value={q} onChange={(e) => setQ(e.target.value)} />
+              </div>
+              <div className="max-h-52 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-line">
+                {filteredProds.slice(0, 150).map((p) => {
+                  const list = curMr.mode === "onlySelected" ? (curMr.allowedProductIds ?? []) : (curMr.blockedProductIds ?? []);
+                  const on = list.includes(p.id);
+                  return (
+                    <label key={p.id} className="flex cursor-pointer items-center justify-between px-3 py-1.5 text-xs hover:bg-slate-50">
+                      <span><b>{p.name}</b> <span className="text-muted">· {p.company}</span></span>
+                      <input type="checkbox" checked={on} onChange={() => setCurMr(curMr.mode === "onlySelected" ? { allowedProductIds: toggle(list, p.id) } : { blockedProductIds: toggle(list, p.id) })}
+                        className={clsx("size-4", curMr.mode === "onlySelected" ? "accent-emerald-600" : "accent-rose-600")} />
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex gap-3 border-t border-line pt-3">
+          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn-primary flex-1" disabled={busy} onClick={save}>Save visibility rules</button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -371,7 +644,7 @@ export function Commission() {
   return (
     <>
       <PageHeader title="Doctor Commission" icon={Percent} tone="violet" subtitle="Doctor × party × product commission rules (DrCommisionMaster)" />
-      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Rules" value={rows?.length ?? 0} icon={Percent} tone="violet" />
         <StatCard label="Doctors" value={new Set(rows?.map((r) => r.drCode)).size} icon={Stethoscope} tone="sky" delay={0.05} />
         <StatCard label="Parties" value={new Set(rows?.map((r) => r.partyId)).size} icon={Store} tone="emerald" delay={0.1} />

@@ -41,14 +41,14 @@ export default function Visits() {
     <>
       <PageHeader title="Doctor Visits" icon={MapPinCheck} tone="amber" subtitle="Doctor calls logged from the MR app and the admin panel"
         actions={<button className="btn-primary" onClick={() => open("visit", null, { mrId: mr })}><MapPinPlus className="size-4" /> Add visit</button>} />
-      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Visits in period" value={rows.length} icon={MapPinCheck} tone="amber" />
         <StatCard label="Doctors covered" value={new Set(rows.map((v) => v.doctorId || v.doctorName)).size} icon={Stethoscope} tone="violet" delay={0.05} />
         <StatCard label="Active salesmen" value={new Set(rows.map((v) => v.mrId)).size} icon={Users} tone="sky" delay={0.1} />
         <StatCard label="Doctors never visited" value={never} icon={UserRoundX} tone="rose" delay={0.15} />
       </div>
       {!!bySalesman.length && (
-        <ChartCard title="Visits by salesman" subtitle={`${num(rows.length)} calls`} className="mb-5">
+        <ChartCard title="Visits by salesman" subtitle={`${num(rows.length)} calls`} className="mb-3">
           <ResponsiveContainer width="100%" height={220}>
             <BarChart data={bySalesman}>
               <defs><linearGradient id="vb" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#f59e0b" /><stop offset="100%" stopColor="#f97316" /></linearGradient></defs>

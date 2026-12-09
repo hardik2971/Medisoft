@@ -60,20 +60,20 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
 
   return (
     <div className="card overflow-hidden">
-      <div className="flex flex-wrap items-center gap-3 border-b border-line p-4">
-        <div className="relative min-w-56 flex-1">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
-          <input className="input pl-9" placeholder={searchPlaceholder} value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} />
+      <div className="flex flex-wrap items-center gap-2 border-b border-line p-2.5">
+        <div className="relative min-w-48 flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-slate-400" />
+          <input className="input pl-8" placeholder={searchPlaceholder} value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} />
         </div>
         {toolbar}
         {exportName && (
           <button className="btn-ghost" disabled={!filtered.length}
             onClick={() => downloadCsv(exportName, filtered.map((r) => Object.fromEntries(columns.map((c) => [c.key, val(c, r)]))), columns.map((c) => ({ key: c.key, label: c.label })))}>
-            <Download className="size-4" /> Export
+            <Download className="size-3.5" /> Export
           </button>
         )}
       </div>
-      <div className="max-h-[calc(100vh-300px)] min-h-64 overflow-auto">
+      <div className="max-h-[calc(100vh-225px)] min-h-48 overflow-auto">
         <table className="w-full border-separate border-spacing-0">
           <thead>
             <tr>
@@ -107,16 +107,16 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
         </table>
         {rows && !filtered.length && <Empty title="No matching records" message={q ? `Nothing matches “${q}”.` : undefined} />}
       </div>
-      <div className="flex flex-wrap items-center gap-3 border-t border-line px-4 py-3 text-sm text-muted">
+      <div className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-2 text-xs text-muted">
         <span>
           {filtered.length ? `${p * pageSize + 1}–${Math.min(filtered.length, (p + 1) * pageSize)} of ` : ""}
           <b className="text-ink">{filtered.length.toLocaleString("en-IN")}</b> records
         </span>
         {footer && rows && <div className="flex-1">{footer(filtered)}</div>}
         <div className="ml-auto flex items-center gap-1">
-          <button className="btn-ghost px-2.5 py-1.5" disabled={p === 0} onClick={() => setPage(p - 1)}><ChevronLeft className="size-4" /></button>
-          <span className="px-2">Page {p + 1} / {pages}</span>
-          <button className="btn-ghost px-2.5 py-1.5" disabled={p >= pages - 1} onClick={() => setPage(p + 1)}><ChevronRight className="size-4" /></button>
+          <button className="btn-ghost px-2 py-1" disabled={p === 0} onClick={() => setPage(p - 1)}><ChevronLeft className="size-3.5" /></button>
+          <span className="px-1.5">Page {p + 1} / {pages}</span>
+          <button className="btn-ghost px-2 py-1" disabled={p >= pages - 1} onClick={() => setPage(p + 1)}><ChevronRight className="size-3.5" /></button>
         </div>
       </div>
     </div>
@@ -134,17 +134,17 @@ export function DateRange({ from, to, onChange }: { from: string; to: string; on
     ["This FY", `${fy}-04-01`, iso(today)],
   ];
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <div className="flex items-center gap-1 rounded-xl border border-line bg-white p-1">
+    <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex items-center gap-0.5 rounded-lg border border-line bg-white p-0.5">
         {presets.map(([l, f, t]) => (
-          <button key={l} onClick={() => onChange(f, t)} className={clsx("rounded-lg px-3 py-1.5 text-xs font-semibold transition", from === f && to === t ? "bg-brand-500 text-white shadow" : "text-muted hover:bg-slate-100")}>
+          <button key={l} onClick={() => onChange(f, t)} className={clsx("rounded-md px-2 py-1 text-[11px] font-semibold transition", from === f && to === t ? "bg-brand-500 text-white shadow" : "text-muted hover:bg-slate-100")}>
             {l}
           </button>
         ))}
       </div>
-      <DateInput className="w-auto py-2" value={from} onChange={(f) => f && onChange(f, f > to ? f : to)} required />
-      <span className="text-muted">→</span>
-      <DateInput className="w-auto py-2" value={to} onChange={(t) => t && onChange(t < from ? t : from, t)} required />
+      <DateInput className="w-auto py-1 text-xs" value={from} onChange={(f) => f && onChange(f, f > to ? f : to)} required />
+      <span className="text-xs text-muted">→</span>
+      <DateInput className="w-auto py-1 text-xs" value={to} onChange={(t) => t && onChange(t < from ? t : from, t)} required />
     </div>
   );
 }

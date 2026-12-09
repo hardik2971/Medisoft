@@ -135,3 +135,35 @@ export function downloadCsv(filename: string, rows: Record<string, unknown>[], c
 }
 
 export const todayKey = () => new Date().toISOString().slice(0, 10);
+
+export function whatsappUrl(mobile: unknown, text: string): string {
+  const digits = String(mobile ?? "").replace(/\D/g, "");
+  const phone = digits.length === 10 ? `91${digits}` : digits;
+  const q = encodeURIComponent(text);
+  return phone ? `https://wa.me/${phone}?text=${q}` : `https://wa.me/?text=${q}`;
+}
+
+export function buildPaymentWhatsAppText(opts: {
+  partyName: string;
+  amount: number;
+  date?: unknown;
+  mode?: string;
+  reference?: string;
+  bills?: Array<{ billNo: string; amount: number }>;
+  pending?: boolean;
+  isSupplier?: boolean;
+  remainingOutstanding?: number;
+}) {
+  const lines = [
+    `Dear ${opts.partyName},`,
+    opts.isSupplier
+      ? `Payment of *${inr(opts.amount)}* has been recorded${opts.pending ? " (pending approval)" : ""}.`
+      : `Thank you! Payment receipt of *${inr(opts.amount)}* has been recorded${opts.pending ? " (awaiting admin approval)" : ""}.`,
+    `Date: ${fmtDate(opts.date ?? new Date())}`,
+    opts.mode ? `Mode: ${opts.mode}${opts.reference ? ` (${opts.reference})` : ""}` : "",
+    opts.bills?.length ? `Bills: ${opts.bills.map((b) => `${b.billNo} (${inr(b.amount)})`).join(", ")}` : "",
+    opts.remainingOutstanding !== undefined ? `${opts.isSupplier ? "Balance payable" : "Remaining balance"}: *${inr(Math.max(0, opts.remainingOutstanding))}*` : "",
+    "— Mediport Pharma",
+  ];
+  return lines.filter(Boolean).join("\n");
+}

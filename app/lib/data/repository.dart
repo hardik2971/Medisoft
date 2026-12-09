@@ -231,6 +231,7 @@ class Repo {
 
   // ---------------------------------------------------------------- Products
   Stream<List<Product>> products() => _products.where('active', isEqualTo: true).orderBy('nameLower').snapshots().map((s) => s.docs.map(Product.fromDoc).toList());
+  Stream<SaleControls> saleControls() => db.collection('settings').doc('saleControls').snapshots().map((d) => SaleControls.fromMap(d.data() ?? const {}));
   /// New products start at stock 0; afterwards stock is owned by purchase bills (batches), so it is never written here.
   Future<void> saveProduct(Product p) => p.id.isEmpty
       ? _products.add({...p.toMap(includeStock: true), 'stock': 0, 'batchCount': 0, 'createdAt': FieldValue.serverTimestamp()})
@@ -255,21 +256,95 @@ class Repo {
 
   Stream<SalesOrder?> order(String id) => _orders.doc(id).snapshots().map((d) => d.exists ? SalesOrder.fromDoc(d) : null);
 
-  /// Last 5 purchases of a product by a party (falling back to sibling doctor parties if given).
+  /// Last 5 purchases of a product by a party (falling back to sibling doctor parties & recent orders).
   Future<List<ProductHistoryEntry>> productHistory(String partyId, String productId, {List<String> doctorPartyIds = const []}) async {
     Future<List<ProductHistoryEntry>> readOne(String pid) async {
-      final d = await db.collection('partyProductHistory').doc('${pid}_$productId').get();
-      final list = (d.data()?['entries'] as List?) ?? const [];
-      return list.map((e) => ProductHistoryEntry.fromMap(Map<String, dynamic>.from(e))).toList();
+      try {
+        final d = await db.collection('partyProductHistory').doc('${pid}_$productId').get();
+        final list = (d.data()?['entries'] as List?) ?? const [];
+        return list.map((e) => ProductHistoryEntry.fromMap(Map<String, dynamic>.from(e))).toList();
+      } catch (_) {
+        return const [];
+      }
     }
 
     final own = await readOne(partyId);
-    if (own.isNotEmpty || doctorPartyIds.isEmpty) return own;
-    final lists = await Future.wait([
-      for (final pid in doctorPartyIds.where((id) => id != partyId)) readOne(pid),
-    ]);
-    final merged = [for (final l in lists) ...l]..sort((a, b) => b.date.compareTo(a.date));
-    return merged.take(5).toList();
+    if (own.isNotEmpty) return own;
+    if (doctorPartyIds.isNotEmpty) {
+      final lists = await Future.wait([
+        for (final pid in doctorPartyIds.where((id) => id != partyId)) readOne(pid),
+      ]);
+      final merged = [for (final l in lists) ...l]..sort((a, b) => b.date.compareTo(a.date));
+      if (merged.isNotEmpty) return merged.take(5).toList();
+    }
+    try {
+      final os = await _orders.where('partyId', isEqualTo: partyId).orderBy('createdAt', descending: true).limit(40).get();
+      final out = <ProductHistoryEntry>[];
+      for (final d in os.docs) {
+        final o = SalesOrder.fromDoc(d);
+        if (o.status == OrderStatus.cancelled) continue;
+        final it = o.items.where((x) => x.productId == productId && x.rate > 0).firstOrNull;
+        if (it != null) {
+          out.add(ProductHistoryEntry(orderId: o.id, orderNo: o.orderNo, date: o.createdAt, qty: it.qty, free: it.free, rate: it.rate));
+          if (out.length >= 5) break;
+        }
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Preload all known last-rate entries for a party (and linked doctor's parties).
+  Future<Map<String, List<ProductHistoryEntry>>> allPartyProductHistories(String partyId, {List<String> doctorPartyIds = const []}) async {
+    final map = <String, List<ProductHistoryEntry>>{};
+    try {
+      final own = await db.collection('partyProductHistory').where('partyId', isEqualTo: partyId).orderBy('lastDate', descending: true).limit(1000).get();
+      for (final d in own.docs) {
+        final m = d.data();
+        final pid = '${m['productId'] ?? ''}';
+        if (pid.isEmpty) continue;
+        final entries = ((m['entries'] as List?) ?? const []).map((e) => ProductHistoryEntry.fromMap(Map<String, dynamic>.from(e))).toList();
+        if (entries.isNotEmpty) map[pid] = entries;
+      }
+      final sibIds = doctorPartyIds.where((id) => id != partyId).take(10).toList();
+      if (sibIds.isNotEmpty) {
+        final sib = await db.collection('partyProductHistory').where('partyId', whereIn: sibIds).orderBy('lastDate', descending: true).limit(200).get();
+        for (final d in sib.docs) {
+          final m = d.data();
+          final pid = '${m['productId'] ?? ''}';
+          if (pid.isEmpty || map.containsKey(pid)) continue;
+          final entries = ((m['entries'] as List?) ?? const []).map((e) => ProductHistoryEntry.fromMap(Map<String, dynamic>.from(e))).toList();
+          if (entries.isNotEmpty) map[pid] = entries;
+        }
+      }
+    } catch (_) {
+      // Fall back cleanly to per-product queries.
+    }
+    return map;
+  }
+
+  // ---------------------------------------------------------------- Order drafts
+  Stream<List<OrderDraft>> orderDrafts(String? mrId) {
+    Query<Map<String, dynamic>> q = db.collection('orderDrafts');
+    if (mrId != null && mrId.isNotEmpty) q = q.where('mrId', isEqualTo: mrId);
+    return q.snapshots().map((s) {
+      final list = s.docs.map((d) => OrderDraft.fromMap({...d.data(), 'id': d.id})).toList()
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      return list;
+    });
+  }
+
+  Future<void> saveOrderDraft(OrderDraft d) async {
+    try {
+      await db.collection('orderDrafts').doc(d.id).set(d.toMap(), SetOptions(merge: true));
+    } catch (_) {}
+  }
+
+  Future<void> deleteOrderDraft(String id) async {
+    try {
+      await db.collection('orderDrafts').doc(id).delete();
+    } catch (_) {}
   }
 
   /// All products a party has bought before, newest first (for "Product last history").
@@ -305,8 +380,22 @@ class Repo {
 
   // ---------------------------------------------------------------- Payments / outstanding
   Stream<List<Payment>> payments(String partyId) => _payments.where('partyId', isEqualTo: partyId).orderBy('date', descending: true).limit(50).snapshots().map((s) => s.docs.map(Payment.fromDoc).toList());
-  Future<void> recordPayment({required String partyId, required double amount, required String mode, String reference = ''}) =>
-      call('recordPayment', {'partyId': partyId, 'amount': amount, 'mode': mode, 'reference': reference});
+  Future<Map<String, dynamic>> recordPayment({
+    required String partyId,
+    required double amount,
+    required String mode,
+    String reference = '',
+    List<Map<String, dynamic>>? billAllocations,
+    bool? requireApproval,
+  }) =>
+      call('recordPayment', {
+        'partyId': partyId,
+        'amount': amount,
+        'mode': mode,
+        'reference': reference,
+        if (billAllocations != null && billAllocations.isNotEmpty) 'billAllocations': billAllocations,
+        if (requireApproval != null) 'requireApproval': requireApproval,
+      });
 
   // ---------------------------------------------------------------- Reports (server aggregated)
   Future<Map<String, dynamic>> report(String type, {required DateTime from, required DateTime to, String? mrId}) =>

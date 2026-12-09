@@ -16,10 +16,11 @@ import '../../data/providers.dart';
 /// When a product is added, its last 4–5 purchases by this party are shown.
 /// Rates are always taken live from the product master (and re-validated server-side).
 class PlaceOrderScreen extends ConsumerStatefulWidget {
-  const PlaceOrderScreen({super.key, this.partyId, this.productId, this.editOrder});
+  const PlaceOrderScreen({super.key, this.partyId, this.productId, this.editOrder, this.draft});
   final String? partyId;
   final String? productId;
   final SalesOrder? editOrder;
+  final OrderDraft? draft;
   @override
   ConsumerState<PlaceOrderScreen> createState() => _PlaceOrderScreenState();
 }
@@ -32,6 +33,57 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
   final _remarks = TextEditingController();
   bool _busy = false;
   bool _init = false;
+  late String _draftId = widget.draft?.id ?? '${ref.read(authStateProvider).value?.uid ?? 'local'}_${DateTime.now().millisecondsSinceEpoch}';
+  Map<String, List<ProductHistoryEntry>> _partyHistory = const {};
+  String _loadedHistPartyId = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _remarks.addListener(_onDraftDirty);
+  }
+
+  @override
+  void dispose() {
+    _remarks.removeListener(_onDraftDirty);
+    _remarks.dispose();
+    super.dispose();
+  }
+
+  void _onDraftDirty() {
+    if (_init && widget.editOrder == null && _party != null && _items.isNotEmpty) {
+      _saveDraft();
+    }
+  }
+
+  void _saveDraft() {
+    if (widget.editOrder != null || _party == null || _items.isEmpty) return;
+    final me = ref.read(currentUserProvider).value;
+    final products = ref.read(productsProvider).value ?? const <Product>[];
+    final priced = _priced(products);
+    final total = priced.fold<double>(0, (s, e) => s + e.taxable + e.gst);
+    ref.read(localOrderDraftsProvider.notifier).upsert(OrderDraft(
+          id: _draftId,
+          partyId: _party!.id,
+          partyName: _party!.name,
+          mrId: me?.id ?? '',
+          rateType: _rate,
+          ptrToNet: _ptrToNet,
+          remarks: _remarks.text.trim(),
+          items: List<OrderItem>.from(priced),
+          estimatedTotal: total,
+          updatedAt: DateTime.now(),
+        ));
+  }
+
+  void _loadPartyHistory(Party p, List<Party> parties) {
+    if (_loadedHistPartyId == p.id) return;
+    _loadedHistPartyId = p.id;
+    ref.read(repoProvider).allPartyProductHistories(p.id, doctorPartyIds: _siblingPartyIds(p, parties)).then((map) {
+      if (!mounted || _party?.id != p.id) return;
+      setState(() => _partyHistory = map);
+    });
+  }
 
   double _ptrAdjustedNet(Product p, Party party) {
     final sch = parseScheme(party.scheme);
@@ -53,11 +105,25 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
       _ptrToNet = e.items.any((it) => it.ptrToNet);
       _items.addAll(e.items);
       _remarks.text = e.remarks;
+      if (_party != null) _loadPartyHistory(_party!, parties);
+      return;
+    }
+    final d = widget.draft;
+    if (d != null) {
+      _party = parties.where((p) => p.id == d.partyId).firstOrNull;
+      _rate = d.rateType == RateType.custom ? RateType.net : d.rateType;
+      _ptrToNet = d.ptrToNet;
+      _items.addAll(d.items);
+      _remarks.text = d.remarks;
+      if (_party != null) _loadPartyHistory(_party!, parties);
       return;
     }
     if (widget.partyId != null) {
       _party = parties.where((p) => p.id == widget.partyId).firstOrNull;
-      if (_party != null) _rate = _party!.rateType == RateType.custom ? RateType.net : _party!.rateType;
+      if (_party != null) {
+        _rate = _party!.rateType == RateType.custom ? RateType.net : _party!.rateType;
+        _loadPartyHistory(_party!, parties);
+      }
     }
     if (widget.productId != null) {
       final prod = products.where((p) => p.id == widget.productId).firstOrNull;
@@ -84,7 +150,10 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
       toast(context, 'Select a party first', error: true);
       return;
     }
-    if (p.saleBlocked) {
+    final me = ref.read(currentUserProvider).value;
+    final sc = ref.read(saleControlsProvider).value;
+    final allowed = sc?.isProductAllowed(p, me?.isAdmin == true ? null : me?.id) ?? (p.active && !p.saleBlocked);
+    if (!allowed) {
       toast(context, '${p.name} is blocked from sale', error: true);
       return;
     }
@@ -97,8 +166,10 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
         party: _party!,
         rateType: _rate,
         ptrToNet: _ptrToNet,
+        isAdmin: me?.isAdmin == true,
         totalStock: totalStock,
         siblingPartyIds: siblingPartyIds,
+        prefetchedHistory: _partyHistory[p.id],
         initial: existing >= 0 ? _items[existing] : null,
       ),
     );
@@ -109,9 +180,10 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
       if (matchIdx >= 0) {
         _items[matchIdx] = res;
       } else {
-        _items.add(res);
+        _items.insert(0, res);
       }
     });
+    _saveDraft();
   }
 
   Future<void> _submit(List<OrderItem> priced) async {
@@ -120,6 +192,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
     try {
       final payload = _rate == RateType.custom ? priced.map((e) => e.copyWith(customRate: true)).toList() : priced;
       final res = await ref.read(repoProvider).placeOrder(orderId: widget.editOrder?.id, partyId: _party!.id, rateType: _rate, items: payload, remarks: _remarks.text.trim());
+      if (widget.editOrder == null) ref.read(localOrderDraftsProvider.notifier).remove(_draftId);
       if (!mounted) return;
       HapticFeedback.heavyImpact();
       await showDialog(
@@ -136,9 +209,14 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final me = ref.watch(currentUserProvider).value;
+    final isAdmin = me?.isAdmin == true;
     final parties = ref.watch(partiesProvider).value ?? const <Party>[];
     final products = ref.watch(productsProvider).value ?? const <Product>[];
+    final saleControls = ref.watch(saleControlsProvider).value;
+    final drafts = ref.watch(orderDraftsProvider);
     final batches = ref.watch(stockBatchesProvider).value ?? const <Batch>[];
+    final prodById = {for (final p in products) p.id: p};
     final stockByProd = <String, int>{};
     for (final b in batches) {
       if (b.expiryLevel == 2 || b.stock <= 0) continue;
@@ -150,7 +228,13 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
     final gst = priced.fold<double>(0, (s, e) => s + e.gst);
     final total = sub + gst;
 
-    return PremiumPage(
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop && widget.editOrder == null && _party != null && _items.isNotEmpty) {
+          _saveDraft();
+        }
+      },
+      child: PremiumPage(
       title: widget.editOrder == null ? 'Place order' : 'Update order #${widget.editOrder!.orderNo}',
       subtitle: _party?.name ?? 'Select party',
       bottom: SafeArea(
@@ -187,7 +271,16 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                       ? () {}
                       : () async {
                           final p = await showPickerSheet<Party>(context, title: 'Select party', items: parties, label: (p) => p.name, subtitle: (p) => '${p.areaName} · O/S ${inrCompact(p.outstanding)}${p.isPending ? ' · awaiting approval' : (p.isRejected ? ' · rejected' : '')}');
-                          if (p != null) setState(() { _party = p; _rate = p.rateType == RateType.custom ? RateType.net : p.rateType; _ptrToNet = false; });
+                          if (p != null) {
+                            setState(() {
+                              _party = p;
+                              _rate = p.rateType == RateType.custom ? RateType.net : p.rateType;
+                              _ptrToNet = false;
+                              _partyHistory = const {};
+                              _loadedHistPartyId = '';
+                            });
+                            _loadPartyHistory(p, parties);
+                          }
                         },
                 ),
                 SegmentedButton<RateType>(
@@ -249,7 +342,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
             const SizedBox(height: 14),
             Pressable(
               onTap: () async {
-                final saleProds = products.where((p) => p.active && !p.saleBlocked).toList();
+                final saleProds = products.where((p) => saleControls?.isProductAllowed(p, isAdmin ? null : me?.id) ?? (p.active && !p.saleBlocked)).toList();
                 final pick = await showPickerSheet<Product>(
                   context,
                   title: 'Add product',
@@ -257,8 +350,12 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                   label: (p) => p.name,
                   subtitle: (p) {
                     final st = stockByProd[p.id] ?? p.stock;
-                    final shownRate = _ptrToNet && _party != null ? _ptrAdjustedNet(p, _party!) : p.rateFor(_rate);
-                    return '${p.packing} · ${_ptrToNet ? 'Net (sch.)' : _rate.short} ${inr(shownRate)} · MRP ${inr(p.mrp)} · Total stock $st';
+                    final last = _partyHistory[p.id]?.firstOrNull;
+                    final ratePart = last != null && last.rate > 0
+                        ? 'Prev ${inr(last.rate)}'
+                        : '${_ptrToNet ? 'Net (sch.)' : _rate.short} ${inr(_ptrToNet && _party != null ? _ptrAdjustedNet(p, _party!) : p.rateFor(_rate))}';
+                    final purPart = isAdmin && p.purchaseRate > 0 ? ' · Pur ${inr(p.purchaseRate)}' : '';
+                    return '${p.packing} · $ratePart · MRP ${inr(p.mrp)} · Stock $st$purPart';
                   },
                 );
                 if (pick != null) _addProduct(pick, totalStock: stockByProd[pick.id] ?? pick.stock, siblingPartyIds: _party != null ? _siblingPartyIds(_party!, parties) : const []);
@@ -283,7 +380,14 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                     decoration: BoxDecoration(color: AppColors.danger.withValues(alpha: 0.25), borderRadius: BorderRadius.circular(22)),
                     child: const Icon(Icons.delete_outline_rounded, color: AppColors.danger),
                   ),
-                  onDismissed: (_) => setState(() => _items.removeWhere((e) => e.productId == it.productId && e.batchId == it.batchId)),
+                  onDismissed: (_) {
+                    setState(() => _items.removeWhere((e) => e.productId == it.productId && e.batchId == it.batchId));
+                    if (_items.isEmpty) {
+                      ref.read(localOrderDraftsProvider.notifier).remove(_draftId);
+                    } else {
+                      _saveDraft();
+                    }
+                  },
                   child: GlassCard(
                     padding: const EdgeInsets.all(14),
                     onTap: () {
@@ -303,16 +407,80 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                           Text('${it.qty}${it.free > 0 ? ' + ${it.free} free' : ''} × ₹${it.rate}${it.customRate || _rate == RateType.custom ? ' (Prev rate)' : ''}${it.discPct > 0 ? ' · ${it.discPct}% off' : ''} · GST ${it.gstPct}%', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
                         ]),
                       ),
-                      Text(inr(it.amount), style: const TextStyle(fontWeight: FontWeight.w800)),
+                      Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                        Text(inr(it.amount), style: const TextStyle(fontWeight: FontWeight.w800)),
+                        if (isAdmin && (prodById[it.productId]?.purchaseRate ?? 0) > 0) ...[
+                          const SizedBox(height: 3),
+                          Pill('Pur ${inr(prodById[it.productId]!.purchaseRate)}', color: AppColors.accent),
+                        ],
+                      ]),
                     ]),
                   ),
                 ),
               ).animate().fadeIn(duration: 300.ms).slideX(begin: 0.1, delay: (i * 20).ms),
-            if (priced.isEmpty) const EmptyState(icon: Icons.shopping_basket_outlined, title: 'Cart is empty', message: 'Add products — their last purchase history for this party will appear.'),
+            if (priced.isEmpty) const EmptyState(icon: Icons.shopping_basket_outlined, title: 'Cart is empty', message: 'Add products — newly added items appear at the top with their last party rate.'),
             if (priced.isNotEmpty) AppField(label: 'Remarks', controller: _remarks, icon: Icons.notes_rounded, maxLines: 2, caps: TextCapitalization.sentences),
+            if (widget.editOrder == null && drafts.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              GlassCard(
+                borderColor: AppColors.warning.withValues(alpha: 0.45),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [
+                    const Icon(Icons.edit_document, size: 16, color: AppColors.warning),
+                    const SizedBox(width: 6),
+                    Text('Saved Drafts (${drafts.length})', style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.warning, fontSize: 13)),
+                    const Spacer(),
+                    if (_items.isNotEmpty)
+                      TextButton(
+                        onPressed: () {
+                          ref.read(localOrderDraftsProvider.notifier).remove(_draftId);
+                          setState(() {
+                            _items.clear();
+                            _remarks.clear();
+                          });
+                        },
+                        child: const Text('Discard', style: TextStyle(color: AppColors.danger, fontSize: 12)),
+                      ),
+                  ]),
+                  const SizedBox(height: 6),
+                  for (final d in drafts)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(d.partyName, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                      subtitle: Text('${d.items.length} items · ${inr(d.estimatedTotal)} · ${fmtDateTime(d.updatedAt)}', style: const TextStyle(fontSize: 11.5)),
+                      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                        TextButton(
+                          onPressed: () {
+                            final p = parties.where((x) => x.id == d.partyId).firstOrNull;
+                            setState(() {
+                              _draftId = d.id;
+                              if (p != null) _party = p;
+                              _rate = d.rateType == RateType.custom ? RateType.net : d.rateType;
+                              _ptrToNet = d.ptrToNet;
+                              _items
+                                ..clear()
+                                ..addAll(d.items);
+                              _remarks.text = d.remarks;
+                              _loadedHistPartyId = '';
+                            });
+                            if (p != null) _loadPartyHistory(p, parties);
+                          },
+                          child: const Text('Resume'),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close_rounded, size: 18, color: AppColors.danger),
+                          onPressed: () => ref.read(localOrderDraftsProvider.notifier).remove(d.id),
+                        ),
+                      ]),
+                    ),
+                ]),
+              ),
+            ],
           ]),
         ),
       ],
+      ),
     );
   }
 }
@@ -323,16 +491,20 @@ class _QtySheet extends ConsumerStatefulWidget {
     required this.party,
     required this.rateType,
     this.ptrToNet = false,
+    this.isAdmin = false,
     this.totalStock,
     this.siblingPartyIds = const [],
+    this.prefetchedHistory,
     this.initial,
   });
   final Product product;
   final Party party;
   final RateType rateType;
   final bool ptrToNet;
+  final bool isAdmin;
   final int? totalStock;
   final List<String> siblingPartyIds;
+  final List<ProductHistoryEntry>? prefetchedHistory;
   final OrderItem? initial;
   @override
   ConsumerState<_QtySheet> createState() => _QtySheetState();
@@ -343,22 +515,31 @@ class _QtySheetState extends ConsumerState<_QtySheet> {
   late final _free = TextEditingController(text: '${widget.initial?.free ?? (widget.ptrToNet ? 0 : schemeFreeFor(widget.party.scheme, _qty))}');
   /// Once the user types a free qty (or picks history) we stop auto-filling it from the party scheme.
   late bool _freeTouched = widget.ptrToNet || (widget.initial != null && widget.initial!.free != schemeFreeFor(widget.party.scheme, widget.initial!.qty));
-  late bool _customRate = widget.initial?.customRate == true || widget.rateType == RateType.custom;
+  late final bool _prefetchedHasRate = widget.prefetchedHistory != null && widget.prefetchedHistory!.isNotEmpty && widget.prefetchedHistory!.first.rate > 0;
+  late bool _customRate = widget.initial != null
+      ? widget.initial!.customRate || widget.rateType == RateType.custom
+      : (widget.rateType == RateType.custom || _prefetchedHasRate);
   late bool _customTouched = widget.initial != null;
   late bool _rateTouched = widget.initial?.customRate == true;
   late final _disc = TextEditingController(text: '${widget.initial?.discPct ?? widget.party.discountPct}');
   late final _rateCtrl = TextEditingController(
-    text: _fmtNum(widget.initial?.customRate == true ? widget.initial!.rate : widget.product.mrp),
+    text: _fmtNum(
+      widget.initial?.customRate == true
+          ? widget.initial!.rate
+          : (_prefetchedHasRate ? widget.prefetchedHistory!.first.rate : widget.product.mrp),
+    ),
   );
   late final Future<List<ProductHistoryEntry>> _history;
-  List<ProductHistoryEntry>? _historyEntries;
+  late List<ProductHistoryEntry>? _historyEntries = widget.prefetchedHistory;
 
   String _fmtNum(double v) => v == v.roundToDouble() ? '${v.toInt()}' : v.toStringAsFixed(2);
 
   @override
   void initState() {
     super.initState();
-    _history = ref.read(repoProvider).productHistory(widget.party.id, widget.product.id, doctorPartyIds: widget.siblingPartyIds);
+    _history = widget.prefetchedHistory != null && widget.prefetchedHistory!.isNotEmpty
+        ? Future.value(widget.prefetchedHistory!)
+        : ref.read(repoProvider).productHistory(widget.party.id, widget.product.id, doctorPartyIds: widget.siblingPartyIds);
     _history.then((list) {
       if (!mounted) return;
       setState(() {
@@ -409,8 +590,18 @@ class _QtySheetState extends ConsumerState<_QtySheet> {
       padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.viewInsetsOf(context).bottom + 16),
       child: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(p.name, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
-          Text('${p.packing} · ${p.company} · MRP ₹$activeMrp · $rateLabel ₹${_fmtNum(activeRate)} · Total stock $activeStock', style: const TextStyle(color: AppColors.textMuted)),
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(p.name, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+                Text('${p.packing} · ${p.company} · MRP ₹$activeMrp · $rateLabel ₹${_fmtNum(activeRate)} · Total stock $activeStock', style: const TextStyle(color: AppColors.textMuted)),
+              ]),
+            ),
+            if (widget.isAdmin && p.purchaseRate > 0) ...[
+              const SizedBox(width: 8),
+              Pill('Pur ₹${_fmtNum(p.purchaseRate)}', color: AppColors.accent),
+            ],
+          ]),
           const SizedBox(height: 16),
         const Text('LAST PURCHASES', style: TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1.2)),
         const SizedBox(height: 8),

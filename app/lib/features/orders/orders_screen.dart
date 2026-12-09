@@ -33,6 +33,7 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
   Widget build(BuildContext context) {
     final me = ref.watch(currentUserProvider).value;
     final scope = ref.watch(scopeMrIdProvider);
+    final drafts = ref.watch(orderDraftsProvider);
     final users = me?.canSeeAll == true ? (ref.watch(usersProvider).value ?? const <AppUser>[]) : const <AppUser>[];
     final orders = ref.watch(_ordersProvider((mrId: scope ?? _mrId, from: dayKey(_from), to: dayKey(_to))));
 
@@ -86,6 +87,38 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
             ]);
           },
         ),
+        if (drafts.isNotEmpty) ...[
+          SliverToBoxAdapter(child: SectionHeader('Drafts (${drafts.length}) · Tap to resume')),
+          SliverList.builder(
+            itemCount: drafts.length,
+            itemBuilder: (_, i) {
+              final d = drafts[i];
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: GlassCard(
+                  padding: const EdgeInsets.all(14),
+                  borderColor: AppColors.warning.withValues(alpha: 0.45),
+                  onTap: () => context.push('/order/new', extra: d),
+                  child: Row(children: [
+                    const IconBubble(icon: Icons.edit_document, gradient: AppColors.goldGradient, size: 42),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(d.partyName, style: const TextStyle(fontWeight: FontWeight.w800)),
+                        Text('${d.items.length} items · ${inr(d.estimatedTotal)} · ${fmtDateTime(d.updatedAt)}', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                      ]),
+                    ),
+                    IconButton(
+                      tooltip: 'Delete draft',
+                      icon: const Icon(Icons.delete_outline_rounded, color: AppColors.danger),
+                      onPressed: () => ref.read(localOrderDraftsProvider.notifier).remove(d.id),
+                    ),
+                  ]),
+                ),
+              );
+            },
+          ),
+        ],
       ],
     );
   }

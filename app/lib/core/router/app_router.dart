@@ -92,7 +92,15 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         parentNavigatorKey: _rootKey,
         path: '/order/new',
-        pageBuilder: (c, s) => slideUpPage(s, PlaceOrderScreen(partyId: s.uri.queryParameters['partyId'], productId: s.uri.queryParameters['productId'], editOrder: s.extra is SalesOrder ? s.extra as SalesOrder : null)),
+        pageBuilder: (c, s) => slideUpPage(
+          s,
+          PlaceOrderScreen(
+            partyId: s.uri.queryParameters['partyId'],
+            productId: s.uri.queryParameters['productId'],
+            editOrder: s.extra is SalesOrder ? s.extra as SalesOrder : null,
+            draft: s.extra is OrderDraft ? s.extra as OrderDraft : null,
+          ),
+        ),
       ),
       GoRoute(parentNavigatorKey: _rootKey, path: '/order/:id', pageBuilder: (c, s) => zoomPage(s, OrderDetailScreen(id: s.pathParameters['id']!))),
       GoRoute(parentNavigatorKey: _rootKey, path: '/outstanding', pageBuilder: (c, s) => sharedAxisPage(s, const OutstandingScreen())),

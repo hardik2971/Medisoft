@@ -1,17 +1,18 @@
 import clsx from "clsx";
 import { motion } from "framer-motion";
-import { CheckCircle2, HandCoins, Plus, Receipt, ShoppingCart, Wallet, XCircle } from "lucide-react";
-import { useMemo, useState } from "react";
+import { CheckCircle2, FileText, HandCoins, MessageCircle, Plus, Receipt, ShoppingCart, Trash2, Wallet, XCircle } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
-import { BillPaymentModal } from "./Accounts";
+import { BillPaymentModal, PendingPaymentApprovals } from "./Accounts";
 
 import { DataTable, DateRange, type Column } from "../components/DataTable";
 import { RATE_LABEL, useForms } from "../components/Forms";
 import { OrderFlow } from "../components/OrderFlow";
 import { Avatar, Badge, Card, Drawer, ErrorBox, FLOW_LABEL, KV, ORDER_FLOW, PageHeader, StatCard, statusColor, Toast } from "../components/ui";
-import { useCollection, useRange, type Doc } from "../lib/data";
-import { fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, num, toDate } from "../lib/format";
+import { byId, useCollection, useRange, type Doc } from "../lib/data";
+import { buildPaymentWhatsAppText, fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, num, toDate, whatsappUrl } from "../lib/format";
+import { deleteOrderDraft, loadOrderDrafts, type OrderDraft } from "../lib/orderDrafts";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const monthStart = () => { const d = new Date(); return iso(new Date(d.getFullYear(), d.getMonth(), 1)); };
@@ -23,6 +24,12 @@ export function Invoices() {
   const [status, setStatus] = useState<string>("all");
   const [open, setOpen] = useState<Doc | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<OrderDraft[]>(() => loadOrderDrafts());
+  useEffect(() => {
+    const onD = () => setDrafts(loadOrderDrafts());
+    window.addEventListener("order-drafts-changed", onD);
+    return () => window.removeEventListener("order-drafts-changed", onD);
+  }, []);
   const { data, error, refresh } = useRange("orders", "createdAt", from, to);
   const { open: openForm } = useForms();
 
@@ -44,7 +51,7 @@ export function Invoices() {
     <>
       <PageHeader title="Invoices & Orders" icon={Receipt} subtitle="Sales bills, returns and orders placed from the MR app"
         actions={<button className="btn-primary" onClick={() => openForm("order")}><ShoppingCart className="size-4" /> Place order</button>} />
-      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Net sales" value={sum(() => true)} money icon={Receipt} tone="emerald" />
         <StatCard label="Bills" value={(data ?? []).filter((o) => !o.isReturn).length} icon={CheckCircle2} tone="sky" delay={0.05} />
         <StatCard label="Returns" value={-sum((o) => !!o.isReturn)} money icon={XCircle} tone="violet" delay={0.1} />
@@ -80,6 +87,9 @@ export function Invoices() {
               <KV label="Rate type" value={RATE_LABEL[open.rateType] ?? "Net"} />
               <KV label="Scheme" value={open.scheme} />
               <KV label="Status" value={<Badge color={statusColor(open.status)}>{FLOW_LABEL[open.status] ?? open.status}</Badge>} />
+              {Number(open.paidAmount) > 0 && (
+                <KV label="Payment" value={<span className="font-semibold">Paid {inr(open.paidAmount)} · Due {inr(Math.max(0, Number(open.total) - Number(open.paidAmount)))}</span>} />
+              )}
               <KV label="Remarks" value={open.remarks} />
             </div>
             <div className="overflow-x-auto rounded-xl border border-line">
@@ -95,7 +105,7 @@ export function Invoices() {
                           <div className="space-y-0.5">
                             {it.alloc.map((a: Doc, j: number) => (
                               <div key={j}>
-                                <span className="font-semibold">{a.batchNo}</span> ({num(a.qty)})
+                                <span className="font-semibold">{a.batchNo}</span> ({num(a.qty)} pcs)
                                 {a.expiry ? <span className="text-muted"> · Exp {fmtExpiry(a.expiry)}</span> : null}
                               </div>
                             ))}
@@ -128,6 +138,28 @@ export function Invoices() {
         )}
       </Drawer>
       <Toast message={toast} onDone={() => setToast(null)} />
+      {drafts.length > 0 && (
+        <Card className="mt-5 border-amber-200 bg-amber-50/50 p-4">
+          <div className="mb-3 flex items-center justify-between">
+            <div className="flex items-center gap-2 font-extrabold text-amber-900">
+              <FileText className="size-4 text-amber-600" /> Order Drafts ({drafts.length})
+              <span className="text-xs font-medium text-muted">— resume incomplete orders</span>
+            </div>
+          </div>
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {drafts.map((d) => (
+              <div key={d.id} className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white p-3 text-sm">
+                <button type="button" className="min-w-0 flex-1 text-left" onClick={() => openForm("order", null, { draft: d })}>
+                  <div className="truncate font-bold text-ink hover:text-brand-700">{d.partyName || "Draft order"}</div>
+                  <div className="text-xs text-muted">{d.lines.length} items · {inr(d.estimatedTotal)} · {fmtDateTime(new Date(d.updatedAt))}</div>
+                </button>
+                <button type="button" className="btn-ghost px-2.5 py-1 text-xs" onClick={() => openForm("order", null, { draft: d })}>Resume</button>
+                <button type="button" title="Delete draft" onClick={() => deleteOrderDraft(d.id)} className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="size-3.5" /></button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
     </>
   );
 }
@@ -141,8 +173,27 @@ export function Receipts() {
   const [payOpen, setPayOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const { data, error, refresh } = useRange("payments", "date", from, to);
-  const total = (data ?? []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
-  const cash = (data ?? []).filter((p) => p.mode === "Cash").reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const { data: parties } = useCollection("parties");
+  const partyBy = useMemo(() => byId(parties), [parties]);
+  const approvalOf = (p: Doc) => (p.approval ?? "approved") as string;
+  const activeRows = (data ?? []).filter((p) => approvalOf(p) !== "rejected");
+  const total = activeRows.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const cash = activeRows.filter((p) => p.mode === "Cash").reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const shareWhatsApp = (p: Doc) => {
+    const party = partyBy.get(p.partyId);
+    const bills = Array.isArray(p.billAllocations) ? (p.billAllocations as { billNo?: string; amount?: number }[]) : [];
+    const text = buildPaymentWhatsAppText({
+      partyName: p.partyName || party?.name || "Party",
+      amount: Number(p.amount) || 0,
+      mode: p.mode || "Cash",
+      date: toDate(p.date) ?? new Date(),
+      reference: p.reference,
+      bills: bills.map((b) => ({ billNo: String(b.billNo ?? ""), amount: Number(b.amount) || 0 })),
+      pending: approvalOf(p) === "pending",
+      remainingOutstanding: party ? Number(party.outstanding) || 0 : undefined,
+    });
+    window.open(whatsappUrl(party?.mobile, text), "_blank", "noopener,noreferrer");
+  };
   const cols: Column<Doc>[] = [
     { key: "date", label: "Date", value: (p) => toDate(p.date)?.getTime() ?? 0, render: (p) => fmtDate(p.date) },
     { key: "partyName", label: "Party", render: (p) => <span className="font-semibold">{p.partyName}</span> },
@@ -164,23 +215,43 @@ export function Receipts() {
         </div>
       ),
     },
+    {
+      key: "approval",
+      label: "Status",
+      value: approvalOf,
+      render: (p) => {
+        const st = approvalOf(p);
+        return <Badge color={st === "pending" ? "amber" : st === "rejected" ? "red" : "green"}>{st === "pending" ? "Pending approval" : st === "rejected" ? "Rejected" : "Approved"}</Badge>;
+      },
+    },
     { key: "source", label: "Source", value: (p) => (p.source ? "Imported" : "MR App"), render: (p) => <Badge color={p.source ? "gray" : "green"}>{p.source ? "Imported" : "MR App"}</Badge> },
-    { key: "amount", label: "Amount", align: "right", value: (p) => Number(p.amount) || 0, render: (p) => <b>{inr(p.amount)}</b> },
+    { key: "amount", label: "Amount", align: "right", value: (p) => Number(p.amount) || 0, render: (p) => <b className={approvalOf(p) === "rejected" ? "line-through text-muted" : ""}>{inr(p.amount)}</b> },
+    {
+      key: "wa",
+      label: "",
+      render: (p) => approvalOf(p) !== "rejected" && (
+        <button type="button" title="Share payment receipt on WhatsApp" className="rounded-lg p-1.5 text-emerald-700 hover:bg-emerald-50"
+          onClick={(e) => { e.stopPropagation(); shareWhatsApp(p); }}>
+          <MessageCircle className="size-4" />
+        </button>
+      ),
+    },
   ];
   return (
     <>
       <PageHeader title="Receipts" icon={HandCoins} subtitle="Collections from parties — cash, cheque and bank"
         actions={<button className="btn-primary" onClick={() => setPayOpen(true)}><Plus className="size-4" /> Bill-wise receipt</button>} />
-      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <PendingPaymentApprovals filterKind="party" onChanged={refresh} onMessage={(m) => { setToast(m); refresh(); }} />
+      <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Total collected" value={total} money icon={HandCoins} tone="emerald" />
         <StatCard label="Cash" value={cash} money icon={Wallet} tone="amber" delay={0.05} />
         <StatCard label="Bank / cheque" value={total - cash} money icon={Receipt} tone="sky" delay={0.1} />
-        <StatCard label="Receipts" value={(data ?? []).length} icon={CheckCircle2} tone="violet" delay={0.15} />
+        <StatCard label="Receipts" value={activeRows.length} icon={CheckCircle2} tone="violet" delay={0.15} />
       </div>
       {error && <ErrorBox error={error} />}
       <DataTable rows={data} columns={cols} exportName={`receipts_${from}_${to}`} initialSort={{ key: "date", dir: "desc" }} searchPlaceholder="Search party, cheque no…"
         toolbar={<DateRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />}
-        footer={(r) => <span className="font-semibold text-ink">Total {inr(r.reduce((s, p) => s + (Number(p.amount) || 0), 0))}</span>} />
+        footer={(r) => <span className="font-semibold text-ink">Total {inr(r.filter((p) => approvalOf(p) !== "rejected").reduce((s, p) => s + (Number(p.amount) || 0), 0))}</span>} />
       <BillPaymentModal open={payOpen} mode="party" onClose={() => setPayOpen(false)} onDone={(m) => { setPayOpen(false); setToast(m); refresh(); }} />
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
@@ -222,8 +293,8 @@ export function Outstanding() {
     <>
       <PageHeader title="Outstanding" icon={Wallet} tone="rose" subtitle={`${inr(total)} receivable from ${num(due.length)} parties`} />
       {error && <ErrorBox error={error} />}
-      <div className="mb-5 grid gap-4 lg:grid-cols-3">
-        <Card className="p-5 lg:col-span-2">
+      <div className="mb-3 grid gap-2.5 lg:grid-cols-3">
+        <Card className="p-3.5 lg:col-span-2">
           <div className="mb-3 font-bold">By salesman <span className="text-xs font-medium text-muted">— click a bar to filter</span></div>
           <ResponsiveContainer width="100%" height={260}>
             <BarChart data={groups}>

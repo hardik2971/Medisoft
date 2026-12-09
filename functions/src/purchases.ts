@@ -86,7 +86,10 @@ export const savePurchase = onCall(async (req) => {
         gross: round2(gross), discount: round2(disc), taxable: round2(taxable), gst: round2(gst), amount: round2(taxable + gst),
       };
     });
-    const total = round2(lines.reduce((s, l) => s + l.amount, 0));
+    const totalRaw = round2(lines.reduce((s, l) => s + l.amount, 0));
+    const useRoundOff = d.roundOff !== false;
+    const total = useRoundOff ? Math.round(totalRaw) : totalRaw;
+    const roundOff = round2(total - totalRaw);
     const alerts: string[] = [];
 
     for (const l of lines) {
@@ -129,7 +132,8 @@ export const savePurchase = onCall(async (req) => {
       supplierId, supplierName: str(sup.name), billNo, billDate: Timestamp.fromDate(billDate),
       items: lines, productIds: [...new Set(lines.map((l) => l.productId))],
       gross: round2(lines.reduce((s, l) => s + l.gross, 0)), discount: round2(lines.reduce((s, l) => s + l.discount, 0)),
-      taxable: round2(lines.reduce((s, l) => s + l.taxable, 0)), gst: round2(lines.reduce((s, l) => s + l.gst, 0)), total,
+      taxable: round2(lines.reduce((s, l) => s + l.taxable, 0)), gst: round2(lines.reduce((s, l) => s + l.gst, 0)),
+      rawTotal: totalRaw, roundOff, total,
       remarks: str(d.remarks).slice(0, 300), source: str(d.source) || "Manual", priceAlerts: alerts.length,
       createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp(),
     });

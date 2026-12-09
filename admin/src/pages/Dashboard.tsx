@@ -57,27 +57,27 @@ export default function Dashboard() {
   const collectionPct = k.fySales ? Math.min(100, Math.round((k.receipts / k.fySales) * 100)) : 0;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3.5">
       {/* Hero */}
-      <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5 }}
-        className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-500 via-teal-500 to-sky-600 p-6 text-white shadow-[0_24px_60px_-20px_rgb(14_165_233/0.6)] lg:p-8">
-        <motion.div className="absolute -top-24 -right-16 size-80 rounded-full bg-white/10" animate={{ scale: [1, 1.08, 1] }} transition={{ duration: 8, repeat: Infinity }} />
-        <motion.div className="absolute -bottom-32 left-1/3 size-72 rounded-full bg-white/10" animate={{ scale: [1, 1.12, 1] }} transition={{ duration: 10, repeat: Infinity }} />
-        <div className="relative flex flex-wrap items-end gap-6">
+      <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }}
+        className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-500 via-teal-500 to-sky-600 p-4 text-white shadow-[0_18px_40px_-20px_rgb(14_165_233/0.55)] lg:p-5">
+        <motion.div className="absolute -top-24 -right-16 size-64 rounded-full bg-white/10" animate={{ scale: [1, 1.08, 1] }} transition={{ duration: 8, repeat: Infinity }} />
+        <motion.div className="absolute -bottom-32 left-1/3 size-56 rounded-full bg-white/10" animate={{ scale: [1, 1.12, 1] }} transition={{ duration: 10, repeat: Infinity }} />
+        <div className="relative flex flex-wrap items-end gap-4">
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold text-white/80">{greet} 👋 · {new Date().toLocaleDateString("en-IN", { weekday: "long" })} · {fmtDate(new Date())}</div>
-            <div className="mt-3 text-sm text-white/80">Sales this financial year</div>
-            <div className="text-4xl font-extrabold tracking-tight lg:text-5xl">{d ? inrShort(k.fySales) : "—"}</div>
-            <div className="mt-4 flex flex-wrap gap-2 text-xs font-semibold">
-              <span className="rounded-full bg-white/20 px-3 py-1 backdrop-blur">This month {d ? inrShort(k.monthSales) : "—"}</span>
-              <span className="rounded-full bg-white/20 px-3 py-1 backdrop-blur">{d ? num(k.invoices) : "—"} invoices</span>
-              <span className="rounded-full bg-white/20 px-3 py-1 backdrop-blur">Avg bill {d ? inrShort(k.avgInvoice) : "—"}</span>
+            <div className="text-xs font-semibold text-white/80">{greet} 👋 · {new Date().toLocaleDateString("en-IN", { weekday: "long" })} · {fmtDate(new Date())}</div>
+            <div className="mt-1.5 text-xs text-white/80">Sales this financial year</div>
+            <div className="text-3xl font-extrabold tracking-tight lg:text-4xl">{d ? inrShort(k.fySales) : "—"}</div>
+            <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px] font-semibold">
+              <span className="rounded-full bg-white/20 px-2.5 py-0.5 backdrop-blur">This month {d ? inrShort(k.monthSales) : "—"}</span>
+              <span className="rounded-full bg-white/20 px-2.5 py-0.5 backdrop-blur">{d ? num(k.invoices) : "—"} invoices</span>
+              <span className="rounded-full bg-white/20 px-2.5 py-0.5 backdrop-blur">Avg bill {d ? inrShort(k.avgInvoice) : "—"}</span>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {d && <span className="text-xs text-white/70">Updated {fmtDateTime(d.computedAt)}</span>}
+            {d && <span className="text-[11px] text-white/75">Updated {fmtDateTime(d.computedAt)}</span>}
             <button onClick={() => load(true)} disabled={busy} className="btn border border-white/30 bg-white/15 text-white backdrop-blur hover:bg-white/25">
-              <RefreshCw className={busy ? "size-4 animate-spin" : "size-4"} /> Refresh
+              <RefreshCw className={busy ? "size-3.5 animate-spin" : "size-3.5"} /> Refresh
             </button>
           </div>
         </div>
@@ -86,9 +86,9 @@ export default function Dashboard() {
       {err && <ErrorBox error={err} />}
 
       {/* KPI grid */}
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-6">
         {!d
-          ? Array.from({ length: 12 }).map((_, i) => <Skeleton key={i} className="h-[148px]" />)
+          ? Array.from({ length: 12 }).map((_, i) => <Skeleton key={i} className="h-[88px]" />)
           : [
               <StatCard key="a" label="Outstanding" value={k.outstanding} money icon={Wallet} tone="rose" hint={`${num(k.dueParties)} parties due`} onClick={() => nav("/outstanding")} delay={0.02} />,
               <StatCard key="b" label="Receipts (FY)" value={k.receipts} money icon={HandCoins} tone="emerald" hint={`${collectionPct}% of sales collected`} onClick={() => nav("/receipts")} delay={0.05} />,

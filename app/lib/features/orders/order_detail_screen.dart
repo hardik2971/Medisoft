@@ -535,11 +535,11 @@ class _BillBatchSheetState extends ConsumerState<_BillBatchSheet> {
                         Expanded(
                           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                             Text(it.productName, style: const TextStyle(fontWeight: FontWeight.w700)),
-                            Text('Ordered ${it.qty}${it.free > 0 ? '+${it.free}' : ''} = $need pcs', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                            Text('Bill qty ${it.qty}${it.free > 0 ? ' · Free ${it.free} · Stock to pick $need pcs' : ''}', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
                           ]),
                         ),
                         Pill(
-                          picked > need ? 'Over ${picked - need}' : picked < need ? 'Picked $picked/$need' : 'Allocated $picked/$need',
+                          picked > need ? 'Over ${picked - need}' : picked < need ? 'Stock $picked/$need' : 'Stock $picked/$need pcs',
                           color: picked > need ? AppColors.danger : picked < need ? AppColors.warning : AppColors.primary,
                         ),
                       ]),

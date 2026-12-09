@@ -500,6 +500,7 @@ class Product {
   final int stock;
   final bool active;
   final bool saleBlocked;
+  final List<String> blockedMrIds;
 
   const Product({
     this.id = '',
@@ -524,6 +525,7 @@ class Product {
     this.stock = 0,
     this.active = true,
     this.saleBlocked = false,
+    this.blockedMrIds = const [],
   });
 
   double rateFor(RateType t) => switch (t) { RateType.net => netRate, RateType.retail => ptr, RateType.pts => pts, RateType.custom => mrp };
@@ -553,6 +555,7 @@ class Product {
       stock: _i(m['stock']),
       active: m['active'] != false,
       saleBlocked: m['saleBlocked'] == true,
+      blockedMrIds: List<String>.from(m['blockedMrIds'] ?? const []),
     );
   }
 
@@ -577,7 +580,130 @@ class Product {
         if (includeStock) 'stock': stock,
         'active': active,
         'saleBlocked': saleBlocked,
+        'blockedMrIds': blockedMrIds,
         'updatedAt': FieldValue.serverTimestamp(),
+      };
+}
+
+class MrSaleRule {
+  final String mode; // 'all' | 'onlySelected'
+  final List<String> blockedProductIds;
+  final List<String> allowedProductIds;
+  final List<String> blockedCompanies;
+  final List<String> allowedCompanies;
+  const MrSaleRule({
+    this.mode = 'all',
+    this.blockedProductIds = const [],
+    this.allowedProductIds = const [],
+    this.blockedCompanies = const [],
+    this.allowedCompanies = const [],
+  });
+
+  factory MrSaleRule.fromMap(Map<String, dynamic> m) => MrSaleRule(
+        mode: _s(m['mode']) == 'onlySelected' ? 'onlySelected' : 'all',
+        blockedProductIds: List<String>.from(m['blockedProductIds'] ?? const []),
+        allowedProductIds: List<String>.from(m['allowedProductIds'] ?? const []),
+        blockedCompanies: List<String>.from(m['blockedCompanies'] ?? const []),
+        allowedCompanies: List<String>.from(m['allowedCompanies'] ?? const []),
+      );
+}
+
+class SaleControls {
+  final String mode; // 'all' | 'onlySelected'
+  final List<String> allowedProductIds;
+  final List<String> blockedCompanies;
+  final Map<String, MrSaleRule> mrRules;
+
+  const SaleControls({
+    this.mode = 'all',
+    this.allowedProductIds = const [],
+    this.blockedCompanies = const [],
+    this.mrRules = const {},
+  });
+
+  factory SaleControls.fromMap(Map<String, dynamic> m) {
+    final rawMr = (m['mrRules'] as Map?) ?? const {};
+    final parsedMr = <String, MrSaleRule>{};
+    rawMr.forEach((k, v) {
+      if (v is Map) parsedMr[k.toString()] = MrSaleRule.fromMap(Map<String, dynamic>.from(v));
+    });
+    return SaleControls(
+      mode: _s(m['mode']) == 'onlySelected' ? 'onlySelected' : 'all',
+      allowedProductIds: List<String>.from(m['allowedProductIds'] ?? const []),
+      blockedCompanies: List<String>.from(m['blockedCompanies'] ?? const []),
+      mrRules: parsedMr,
+    );
+  }
+
+  bool isProductAllowed(Product p, String? mrId) {
+    if (!p.active || p.saleBlocked) return false;
+    if (mrId != null && mrId.isNotEmpty && p.blockedMrIds.contains(mrId)) return false;
+    final co = p.company.trim().toLowerCase();
+    if (co.isNotEmpty && blockedCompanies.any((c) => c.trim().toLowerCase() == co)) return false;
+    if (mode == 'onlySelected' && !allowedProductIds.contains(p.id)) return false;
+    if (mrId != null && mrId.isNotEmpty && mrRules.containsKey(mrId)) {
+      final r = mrRules[mrId]!;
+      if (r.blockedProductIds.contains(p.id)) return false;
+      if (co.isNotEmpty && r.blockedCompanies.any((c) => c.trim().toLowerCase() == co)) return false;
+      if (r.mode == 'onlySelected') {
+        final okProd = r.allowedProductIds.contains(p.id);
+        final okCo = co.isNotEmpty && r.allowedCompanies.any((c) => c.trim().toLowerCase() == co);
+        if (!okProd && !okCo) return false;
+      }
+    }
+    return true;
+  }
+}
+
+class OrderDraft {
+  final String id;
+  final String partyId;
+  final String partyName;
+  final String mrId;
+  final RateType rateType;
+  final bool ptrToNet;
+  final String remarks;
+  final List<OrderItem> items;
+  final double estimatedTotal;
+  final DateTime updatedAt;
+
+  const OrderDraft({
+    required this.id,
+    required this.partyId,
+    required this.partyName,
+    this.mrId = '',
+    this.rateType = RateType.net,
+    this.ptrToNet = false,
+    this.remarks = '',
+    this.items = const [],
+    this.estimatedTotal = 0,
+    required this.updatedAt,
+  });
+
+  factory OrderDraft.fromMap(Map<String, dynamic> m) => OrderDraft(
+        id: _s(m['id']),
+        partyId: _s(m['partyId']),
+        partyName: _s(m['partyName']),
+        mrId: _s(m['mrId']),
+        rateType: rateTypeFrom(m['rateType']),
+        ptrToNet: m['ptrToNet'] == true,
+        remarks: _s(m['remarks']),
+        items: ((m['items'] as List?) ?? const []).whereType<Map>().map((e) => OrderItem.fromMap(Map<String, dynamic>.from(e))).toList(),
+        estimatedTotal: _d(m['estimatedTotal']),
+        updatedAt: m['updatedAtMs'] is num ? DateTime.fromMillisecondsSinceEpoch((m['updatedAtMs'] as num).toInt()) : (_ts(m['updatedAt']) ?? DateTime.now()),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'partyId': partyId,
+        'partyName': partyName,
+        'mrId': mrId,
+        'rateType': rateType.name,
+        'ptrToNet': ptrToNet,
+        'remarks': remarks,
+        'items': items.map((e) => {...e.toMap(), 'mrp': e.mrp}).toList(),
+        'estimatedTotal': estimatedTotal,
+        'updatedAtMs': updatedAt.millisecondsSinceEpoch,
       };
 }
 
@@ -826,6 +952,7 @@ class SalesOrder {
   final double discount;
   final double gst;
   final double total;
+  final double paidAmount;
   final OrderStatus status;
   final String remarks;
   final String scheme;
@@ -852,6 +979,7 @@ class SalesOrder {
     required this.discount,
     required this.gst,
     required this.total,
+    this.paidAmount = 0,
     required this.status,
     required this.remarks,
     this.scheme = '',
@@ -897,6 +1025,7 @@ class SalesOrder {
       discount: _d(m['discount']),
       gst: _d(m['gst']),
       total: _d(m['total']),
+      paidAmount: _d(m['paidAmount']),
       status: OrderStatus.values.firstWhere((s) => s.name == m['status'], orElse: () => OrderStatus.pending),
       remarks: _s(m['remarks']),
       scheme: _s(m['scheme']),
@@ -930,6 +1059,19 @@ class ProductHistoryEntry {
       );
 }
 
+class PaymentBillAllocation {
+  final String billId;
+  final String billNo;
+  final double amount;
+  const PaymentBillAllocation({required this.billId, required this.billNo, required this.amount});
+
+  factory PaymentBillAllocation.fromMap(Map<String, dynamic> m) => PaymentBillAllocation(
+        billId: _s(m['billId']),
+        billNo: _s(m['billNo']),
+        amount: _d(m['amount']),
+      );
+}
+
 class Payment {
   final String id;
   final String partyId;
@@ -939,10 +1081,27 @@ class Payment {
   final String reference;
   final DateTime date;
   final String mrId;
-  const Payment({required this.id, required this.partyId, required this.partyName, required this.amount, required this.mode, required this.reference, required this.date, required this.mrId});
+  final String approval;
+  final List<PaymentBillAllocation> billAllocations;
+  const Payment({
+    required this.id,
+    required this.partyId,
+    required this.partyName,
+    required this.amount,
+    required this.mode,
+    required this.reference,
+    required this.date,
+    required this.mrId,
+    this.approval = 'approved',
+    this.billAllocations = const [],
+  });
+
+  bool get isPending => approval == 'pending';
+  bool get isRejected => approval == 'rejected';
 
   factory Payment.fromDoc(DocumentSnapshot d) {
     final m = (d.data() as Map<String, dynamic>?) ?? {};
+    final app = _s(m['approval']);
     return Payment(
       id: d.id,
       partyId: _s(m['partyId']),
@@ -952,6 +1111,8 @@ class Payment {
       reference: _s(m['reference']),
       date: _ts(m['date']) ?? DateTime.now(),
       mrId: _s(m['mrId']),
+      approval: app.isEmpty ? 'approved' : app,
+      billAllocations: ((m['billAllocations'] as List?) ?? const []).whereType<Map>().map((e) => PaymentBillAllocation.fromMap(Map<String, dynamic>.from(e))).toList(),
     );
   }
 }

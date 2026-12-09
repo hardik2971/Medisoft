@@ -25,12 +25,12 @@ export function Logo({ className }: { className?: string }) {
 
 export function Brand({ compact = false }: { compact?: boolean }) {
   return (
-    <div className="flex items-center gap-3">
-      <Logo className="size-10 shrink-0 drop-shadow-[0_8px_14px_rgb(16_185_129/0.45)]" />
+    <div className="flex items-center gap-2">
+      <Logo className="size-8 shrink-0 drop-shadow-[0_6px_10px_rgb(16_185_129/0.35)]" />
       {!compact && (
         <div className="leading-tight">
-          <div className="text-lg font-extrabold tracking-tight"><span className="bg-gradient-to-r from-emerald-600 to-sky-600 bg-clip-text text-transparent">Medi</span>soft</div>
-          <div className="text-[11px] font-medium text-muted">Admin · Mediport Pharma</div>
+          <div className="text-base font-extrabold tracking-tight"><span className="bg-gradient-to-r from-emerald-600 to-sky-600 bg-clip-text text-transparent">Medi</span>soft</div>
+          <div className="text-[10px] font-medium text-muted">Admin · Mediport</div>
         </div>
       )}
     </div>
@@ -40,28 +40,28 @@ export function Brand({ compact = false }: { compact?: boolean }) {
 function Sidebar({ collapsed, onCollapse, onNavigate }: { collapsed: boolean; onCollapse?: () => void; onNavigate?: () => void }) {
   return (
     <div className="flex h-full flex-col">
-      <div className="flex h-16 items-center justify-between px-4">
+      <div className="flex h-12 items-center justify-between px-3">
         <Brand compact={collapsed} />
         {onCollapse && !collapsed && (
-          <button onClick={onCollapse} className="rounded-lg p-1.5 text-muted hover:bg-slate-100" aria-label="Collapse sidebar"><ChevronsLeft className="size-4" /></button>
+          <button onClick={onCollapse} className="rounded-lg p-1 text-muted hover:bg-slate-100" aria-label="Collapse sidebar"><ChevronsLeft className="size-4" /></button>
         )}
       </div>
-      <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-3">
+      <nav className="flex-1 space-y-2.5 overflow-y-auto px-2 py-2">
         {NAV.map((g) => (
           <div key={g.group}>
-            {!collapsed && <div className="mb-1.5 px-3 text-[10px] font-bold tracking-[0.14em] text-slate-400 uppercase">{g.group}</div>}
+            {!collapsed && <div className="mb-1 px-2.5 text-[9.5px] font-bold tracking-[0.12em] text-slate-400 uppercase">{g.group}</div>}
             <div className="space-y-0.5">
               {g.items.map((it) => (
                 <NavLink key={it.to} to={it.to} end={it.to === "/" || it.to === "/data"} onClick={onNavigate} title={collapsed ? it.label : undefined}
-                  className={({ isActive }) => clsx("group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition",
+                  className={({ isActive }) => clsx("group relative flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] font-semibold transition",
                     isActive ? "text-brand-700" : "text-slate-600 hover:bg-white hover:text-ink", collapsed && "justify-center")}>
                   {({ isActive }) => (
                     <>
                       {isActive && (
-                        <motion.span layoutId="nav-active" className="absolute inset-0 rounded-xl bg-white shadow-[var(--shadow-soft)] ring-1 ring-brand-100"
+                        <motion.span layoutId="nav-active" className="absolute inset-0 rounded-lg bg-white shadow-[var(--shadow-soft)] ring-1 ring-brand-100"
                           transition={{ type: "spring", stiffness: 380, damping: 32 }} />
                       )}
-                      <it.icon className={clsx("relative size-[18px] shrink-0", isActive ? "text-brand-600" : "text-slate-400 group-hover:text-slate-600")} />
+                      <it.icon className={clsx("relative size-4 shrink-0", isActive ? "text-brand-600" : "text-slate-400 group-hover:text-slate-600")} />
                       {!collapsed && <span className="relative truncate">{it.label}</span>}
                     </>
                   )}
@@ -167,8 +167,8 @@ export default function Layout() {
   return (
     <div className="flex h-full">
       {/* Desktop sidebar */}
-      <motion.aside animate={{ width: collapsed ? 84 : 272 }} transition={{ type: "spring", stiffness: 300, damping: 32 }}
-        className="hidden shrink-0 border-r border-white/70 bg-white/55 backdrop-blur-xl lg:block" onDoubleClick={() => collapsed && setCollapsed(false)}>
+      <motion.aside animate={{ width: collapsed ? 64 : 224 }} transition={{ type: "spring", stiffness: 300, damping: 32 }}
+        className="hidden shrink-0 border-r border-white/70 bg-white/60 backdrop-blur-xl lg:block" onDoubleClick={() => collapsed && setCollapsed(false)}>
         <Sidebar collapsed={collapsed} onCollapse={() => setCollapsed(true)} />
       </motion.aside>
 
@@ -177,7 +177,7 @@ export default function Layout() {
         {mobile && (
           <>
             <motion.div className="fixed inset-0 z-40 bg-slate-900/30 lg:hidden" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setMobile(false)} />
-            <motion.aside className="fixed inset-y-0 left-0 z-50 w-72 bg-white shadow-2xl lg:hidden" initial={{ x: -300 }} animate={{ x: 0 }} exit={{ x: -300 }} transition={{ type: "spring", stiffness: 320, damping: 32 }}>
+            <motion.aside className="fixed inset-y-0 left-0 z-50 w-64 bg-white shadow-2xl lg:hidden" initial={{ x: -300 }} animate={{ x: 0 }} exit={{ x: -300 }} transition={{ type: "spring", stiffness: 320, damping: 32 }}>
               <Sidebar collapsed={false} onNavigate={() => setMobile(false)} />
             </motion.aside>
           </>
@@ -185,35 +185,35 @@ export default function Layout() {
       </AnimatePresence>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-white/70 bg-white/60 px-4 backdrop-blur-xl lg:px-8">
-          <button className="rounded-lg p-2 text-muted hover:bg-slate-100 lg:hidden" onClick={() => setMobile(true)} aria-label="Menu"><Menu className="size-5" /></button>
+        <header className="sticky top-0 z-30 flex h-12 items-center gap-2.5 border-b border-white/70 bg-white/65 px-3 backdrop-blur-xl lg:px-5">
+          <button className="rounded-lg p-1.5 text-muted hover:bg-slate-100 lg:hidden" onClick={() => setMobile(true)} aria-label="Menu"><Menu className="size-4" /></button>
           {collapsed && (
-            <button className="hidden rounded-lg p-2 text-muted hover:bg-slate-100 lg:block" onClick={() => setCollapsed(false)} aria-label="Expand sidebar"><Menu className="size-5" /></button>
+            <button className="hidden rounded-lg p-1.5 text-muted hover:bg-slate-100 lg:block" onClick={() => setCollapsed(false)} aria-label="Expand sidebar"><Menu className="size-4" /></button>
           )}
-          <div className="hidden min-w-0 text-sm sm:block">
+          <div className="hidden min-w-0 text-[13px] sm:block">
             <span className="text-muted">Admin</span>
-            <span className="mx-2 text-slate-300">/</span>
+            <span className="mx-1.5 text-slate-300">/</span>
             <span className="font-semibold">{current?.label ?? "Data"}</span>
           </div>
-          <button onClick={() => setPalette(true)} className="ml-auto flex w-full max-w-xs items-center gap-2 rounded-xl border border-line bg-white px-3 py-2 text-sm text-slate-400 transition hover:border-brand-200">
-            <Search className="size-4" /> <span className="flex-1 text-left">Quick search…</span>
-            <kbd className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-500">Ctrl K</kbd>
+          <button onClick={() => setPalette(true)} className="ml-auto flex w-full max-w-[240px] items-center gap-2 rounded-lg border border-line bg-white px-2.5 py-1 text-[13px] text-slate-400 transition hover:border-brand-200">
+            <Search className="size-3.5" /> <span className="flex-1 text-left">Quick search…</span>
+            <kbd className="rounded bg-slate-100 px-1 py-0.5 text-[10px] font-bold text-slate-500">⌘K</kbd>
           </button>
           <QuickCreate />
-          <div className="flex items-center gap-2.5 pl-2">
-            <Avatar name={profile?.name ?? "A"} size={36} />
+          <div className="flex items-center gap-2 pl-1">
+            <Avatar name={profile?.name ?? "A"} size={30} />
             <div className="hidden leading-tight md:block">
-              <div className="text-sm font-bold">{profile?.name}</div>
-              <div className="text-[11px] text-muted capitalize">{profile?.role}</div>
+              <div className="text-[13px] font-bold">{profile?.name}</div>
+              <div className="text-[10px] text-muted capitalize">{profile?.role}</div>
             </div>
-            <button onClick={logout} className="rounded-lg p-2 text-muted transition hover:bg-rose-50 hover:text-rose-600" title="Sign out"><LogOut className="size-[18px]" /></button>
+            <button onClick={logout} className="rounded-lg p-1.5 text-muted transition hover:bg-rose-50 hover:text-rose-600" title="Sign out"><LogOut className="size-4" /></button>
           </div>
         </header>
 
         <main className="flex-1 overflow-y-auto">
           <AnimatePresence mode="wait">
-            <motion.div key={loc.pathname} initial={{ opacity: 0, y: 14, filter: "blur(4px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-              exit={{ opacity: 0, y: -8, filter: "blur(4px)" }} transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }} className="mx-auto max-w-[1500px] p-4 lg:p-8">
+            <motion.div key={loc.pathname} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }} className="w-full p-3 lg:px-5 lg:py-4">
               <Outlet />
             </motion.div>
           </AnimatePresence>

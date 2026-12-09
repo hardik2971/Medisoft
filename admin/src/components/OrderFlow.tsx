@@ -239,14 +239,14 @@ function BillBatchModal({ order, busy, onClose, onConfirm }: {
                       <div>
                         <div className="font-bold">{it.productName}</div>
                         <div className="text-xs text-muted">
-                          Ordered: <b>{it.qty}</b>{Number(it.free) > 0 ? ` + ${it.free} free` : ""} = <b>{need}</b> pcs{it.packing ? ` · ${it.packing}` : ""}
+                          Bill Qty: <b>{it.qty}</b>{Number(it.free) > 0 ? <> · Free: <b>{it.free}</b> · Stock to pick: <b>{need}</b> pcs</> : null}{it.packing ? ` · ${it.packing}` : ""}
                         </div>
                       </div>
                       <span className={clsx(
                         "rounded-full px-2.5 py-1 text-xs font-bold",
                         over ? "bg-rose-100 text-rose-700" : short > 0 ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-700",
                       )}>
-                        {over ? `Over by ${picked - need}` : short > 0 ? `Picked ${picked}/${need} · Short ${short}` : `Allocated ${picked}/${need}`}
+                        {over ? `Over by ${picked - need}` : short > 0 ? `Stock ${picked}/${need} · Short ${short}` : `Stock ${picked}/${need} pcs`}
                       </span>
                     </div>
 
@@ -271,8 +271,13 @@ function BillBatchModal({ order, busy, onClose, onConfirm }: {
                                   {b.batchNo}
                                   {bi === 0 && <span className="ml-1.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-700">Nearest expiry</span>}
                                 </div>
-                                <div className="text-muted">
-                                  Exp {fmtExpiry(b.expiryLabel, b.expiry)} · Stock {maxBatchAvail}{b.mrp ? ` · MRP ${inr(b.mrp)}` : ""}
+                                <div className="flex flex-wrap items-center gap-1.5 text-muted">
+                                  <span>Exp {fmtExpiry(b.expiryLabel, b.expiry)}</span>
+                                  <span>·</span>
+                                  <span className={clsx("font-bold", maxBatchAvail > 0 ? "text-emerald-700" : "text-rose-700")}>
+                                    {maxBatchAvail > 0 ? `Stock ${maxBatchAvail}` : "Out of stock"}
+                                  </span>
+                                  {b.mrp ? <span>· MRP {inr(b.mrp)}</span> : null}
                                 </div>
                               </div>
                               <div className="flex items-center gap-1.5">

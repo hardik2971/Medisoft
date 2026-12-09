@@ -2,7 +2,7 @@ import clsx from "clsx";
 import { collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, Timestamp, updateDoc, where } from "firebase/firestore";
 import { motion } from "framer-motion";
 import {
-  ArrowDownCircle, ArrowLeftRight, ArrowUpCircle, Banknote, Copy, Download, Landmark, Minus, Pencil, Plus, ReceiptText, Save, Settings2, Tags, Target, Trash2, Wallet,
+  ArrowDownCircle, ArrowLeftRight, ArrowUpCircle, Banknote, CheckCircle2, Clock3, Copy, Download, Landmark, MessageCircle, Minus, Pencil, Plus, ReceiptText, Save, Settings2, Tags, Target, Trash2, Wallet, XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -13,7 +13,7 @@ import { SearchSelect } from "../components/Forms";
 import { Badge, Card, ChartCard, Empty, ErrorBox, Modal, PageHeader, StatCard, Toast } from "../components/ui";
 import { api, db } from "../firebase";
 import { notifyChanged, useCollection, type Doc } from "../lib/data";
-import { downloadCsv, fmtDate, inr, inrShort, toDate } from "../lib/format";
+import { buildPaymentWhatsAppText, downloadCsv, fmtDate, inr, inrShort, toDate, whatsappUrl } from "../lib/format";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const thisMonth = () => iso(new Date()).slice(0, 7);
@@ -312,6 +312,11 @@ export function Expenses() {
       label: "",
       render: (e) => !String(e.source ?? "").startsWith("NeoSoft") && (
         <div className="flex items-center justify-end gap-1">
+          {(e.accountKind === "party" || e.accountKind === "supplier") && (
+            <button type="button" title="Share on WhatsApp" className="rounded-lg p-1.5 text-emerald-600 hover:bg-emerald-50" onClick={(ev) => { ev.stopPropagation(); shareEntryWhatsApp(e); }}>
+              <MessageCircle className="size-4" />
+            </button>
+          )}
           <button type="button" title="Edit entry" className="rounded-lg p-1.5 text-slate-400 hover:bg-brand-50 hover:text-brand-700" onClick={(ev) => { ev.stopPropagation(); setModal({ mode: e.type, entry: e }); }}>
             <Pencil className="size-4" />
           </button>
@@ -333,6 +338,29 @@ export function Expenses() {
   }, [catFilter, calc.byCat, catList]);
 
   const pieData = calc.byCat.map((c) => ({ name: c.name, value: c.cashOut + c.bankOut })).filter((c) => c.value > 0);
+
+  const partiesQ = useCollection("parties");
+  const suppliersQ = useCollection("suppliers");
+  const partyPhoneMap = useMemo(() => new Map((partiesQ.data ?? []).map((p) => [p.id, String(p.mobile ?? "")])), [partiesQ.data]);
+  const supplierPhoneMap = useMemo(() => new Map((suppliersQ.data ?? []).map((s) => [s.id, String(s.mobile ?? "")])), [suppliersQ.data]);
+
+  const shareEntryWhatsApp = (e: UnifiedEntry) => {
+    const isSup = e.accountKind === "supplier";
+    const phone = isSup ? supplierPhoneMap.get(String(e.accountId)) : partyPhoneMap.get(String(e.accountId));
+    const bills = Array.isArray(e.billAllocations)
+      ? (e.billAllocations as Array<Record<string, unknown>>).map((b) => ({ billNo: String(b.billNo ?? ""), amount: Number(b.amount) || 0 }))
+      : undefined;
+    const msg = buildPaymentWhatsAppText({
+      partyName: String(e.accountName || "Party"),
+      amount: e.amount,
+      date: e.date ?? e.dateKey,
+      mode: String(e.mode ?? ""),
+      reference: String(e.chequeNo ?? ""),
+      bills,
+      isSupplier: isSup,
+    });
+    window.open(whatsappUrl(phone, msg), "_blank", "noopener,noreferrer");
+  };
   const error = booksQ.error || expensesQ.error || accounts.error;
 
   return (
@@ -349,7 +377,7 @@ export function Expenses() {
       />
 
       {/* Period & Book Filters */}
-      <Card className="mb-5 flex flex-wrap items-center gap-3 p-3.5">
+      <Card className="mb-3 flex flex-wrap items-center gap-2 p-2.5">
         <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
           {([["month", "Month-wise"], ["range", "Date-wise"]] as const).map(([k, l]) => (
             <button type="button" key={k} onClick={() => setMode(k)} className={clsx("rounded-lg px-3 py-1.5 text-sm font-bold transition", mode === k ? "bg-white text-brand-700 shadow" : "text-muted")}>{l}</button>
@@ -383,8 +411,10 @@ export function Expenses() {
         </span>
       </Card>
 
+      <PendingPaymentApprovals onChanged={() => notifyChanged("bookEntries", "expenses", "parties", "suppliers", "payments", "supplierPayments", "orders", "purchases")} onMessage={setToast} />
+
       {/* Cash & Bank KPI cards */}
-      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard
           label="Cash Balance"
           value={calc.cashClosing}
@@ -659,7 +689,7 @@ export function Expenses() {
             onDone={(msg) => {
               setModal(null);
               setToast(msg);
-              notifyChanged("bookEntries", "expenses", "parties", "suppliers", "payments", "orders", "purchases");
+              notifyChanged("bookEntries", "expenses", "parties", "suppliers", "payments", "supplierPayments", "orders", "purchases");
             }}
           />
         )}
@@ -679,6 +709,298 @@ export function Expenses() {
 }
 
 const SOLD_STATUSES = new Set(["billed", "ready", "dispatched", "delivered"]);
+
+/** Reconciles open bill dues against party/supplier ledger outstanding FIFO so historically settled old bills drop off cleanly. */
+function computeEffectiveBillDues(
+  bills: Doc[],
+  prevAllocMap: Map<string, number>,
+  ledgerOutstanding: number | undefined,
+) {
+  const raw = bills.map((b) => {
+    const total = Number(b.total) || 0;
+    const paidOther = Math.max(0, (Number(b.paidAmount) || 0) - (prevAllocMap.get(b.id) ?? 0));
+    return { id: b.id, total, paidOther, rawDue: Math.max(0, Math.round((total - paidOther) * 100) / 100) };
+  });
+  const map = new Map<string, { total: number; paidOther: number; due: number }>();
+  if (ledgerOutstanding === undefined) {
+    for (const r of raw) map.set(r.id, { total: r.total, paidOther: r.paidOther, due: r.rawDue });
+    return map;
+  }
+  const rawSum = raw.reduce((s, r) => s + r.rawDue, 0);
+  let priorCredit = Math.max(0, Math.round((rawSum - Math.max(0, ledgerOutstanding)) * 100) / 100);
+  for (const r of raw) {
+    const absorbed = Math.min(r.rawDue, priorCredit);
+    priorCredit = Math.max(0, Math.round((priorCredit - absorbed) * 100) / 100);
+    map.set(r.id, { total: r.total, paidOther: r.paidOther + absorbed, due: Math.max(0, Math.round((r.rawDue - absorbed) * 100) / 100) });
+  }
+  return map;
+}
+
+export function PendingPaymentApprovals({
+  filterKind = "all",
+  onChanged,
+  onMessage,
+}: {
+  filterKind?: "all" | "party" | "supplier";
+  onChanged?: () => void;
+  onMessage?: (m: string) => void;
+}) {
+  const payQ = useCollection("payments");
+  const supPayQ = useCollection("supplierPayments");
+  const partiesQ = useCollection("parties");
+  const suppliersQ = useCollection("suppliers");
+  const accountsQ = useCollection("cashBankAccounts");
+
+  const [review, setReview] = useState<(Doc & { _col: "payments" | "supplierPayments" }) | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [reviewBook, setReviewBook] = useState<Book>("cash");
+  const [reviewBankId, setReviewBankId] = useState("");
+  const [reviewBills, setReviewBills] = useState<Doc[] | null>(null);
+  const [reviewAllocs, setReviewAllocs] = useState<Record<string, number>>({});
+
+  const bankAccs = useMemo(() => (accountsQ.data ?? []).filter((a) => a.book === "bank" && a.active !== false), [accountsQ.data]);
+  const partyMap = useMemo(() => new Map((partiesQ.data ?? []).map((p) => [p.id, p])), [partiesQ.data]);
+  const supMap = useMemo(() => new Map((suppliersQ.data ?? []).map((s) => [s.id, s])), [suppliersQ.data]);
+
+  const pending = useMemo(() => {
+    const out: Array<Doc & { _col: "payments" | "supplierPayments"; _kind: "party" | "supplier" }> = [];
+    if (filterKind !== "supplier") {
+      for (const p of payQ.data ?? []) {
+        if (p.approval === "pending") out.push({ ...p, _col: "payments", _kind: "party" });
+      }
+    }
+    if (filterKind !== "party") {
+      for (const s of supPayQ.data ?? []) {
+        if (s.approval === "pending") out.push({ ...s, _col: "supplierPayments", _kind: "supplier" });
+      }
+    }
+    return out.sort((a, b) => (toDate(b.date ?? b.createdAt)?.getTime() ?? 0) - (toDate(a.date ?? a.createdAt)?.getTime() ?? 0));
+  }, [payQ.data, supPayQ.data, filterKind]);
+
+  const openReview = async (item: Doc & { _col: "payments" | "supplierPayments"; _kind: "party" | "supplier" }) => {
+    setReview(item);
+    setReviewBook(item.book === "bank" ? "bank" : /^cash$/i.test(String(item.mode ?? "")) ? "cash" : "bank");
+    setReviewBankId(String(item.accountBookId ?? bankAccs[0]?.id ?? ""));
+    setReviewBills(null);
+    const seed: Record<string, number> = {};
+    if (Array.isArray(item.billAllocations)) {
+      for (const a of item.billAllocations as Array<Record<string, unknown>>) {
+        const bid = String(a.billId ?? "");
+        const q = Number(a.amount) || 0;
+        if (bid && q > 0) seed[bid] = q;
+      }
+    }
+    setReviewAllocs(seed);
+    const colName = item._kind === "party" ? "orders" : "purchases";
+    const field = item._kind === "party" ? "partyId" : "supplierId";
+    const accId = item._kind === "party" ? item.partyId : item.supplierId;
+    const snap = await getDocs(query(collection(db, colName), where(field, "==", accId)));
+    const list = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }) as Doc)
+      .filter((b) => (item._kind === "party" ? !b.isReturn && SOLD_STATUSES.has(String(b.status)) : true))
+      .sort((a, b) => (toDate(a.billedAt ?? a.billDate ?? a.createdAt)?.getTime() ?? 0) - (toDate(b.billedAt ?? b.billDate ?? b.createdAt)?.getTime() ?? 0));
+    setReviewBills(list);
+    if (!Object.keys(seed).length && list.length) {
+      const accDoc = item._kind === "party" ? partyMap.get(item.partyId) : supMap.get(item.supplierId);
+      const dueMap = computeEffectiveBillDues(list, new Map(), accDoc ? Number(accDoc.outstanding) : undefined);
+      let rem = Number(item.amount) || 0;
+      const autoSeed: Record<string, number> = {};
+      for (const b of list) {
+        if (rem <= 0) break;
+        const due = dueMap.get(b.id)?.due ?? 0;
+        if (due <= 0) continue;
+        const q = Math.min(due, Math.round(rem * 100) / 100);
+        if (q > 0) {
+          autoSeed[b.id] = q;
+          rem = Math.round((rem - q) * 100) / 100;
+        }
+      }
+      setReviewAllocs(autoSeed);
+    }
+  };
+
+  const reviewKind: "party" | "supplier" = review?._col === "supplierPayments" ? "supplier" : "party";
+  const reviewAccDoc = review ? (reviewKind === "party" ? partyMap.get(review.partyId) : supMap.get(review.supplierId)) : undefined;
+  const reviewDueMap = useMemo(() => {
+    if (!reviewBills) return new Map<string, { total: number; paidOther: number; due: number }>();
+    return computeEffectiveBillDues(reviewBills, new Map(), reviewAccDoc ? Number(reviewAccDoc.outstanding) : undefined);
+  }, [reviewBills, reviewAccDoc]);
+
+  const decide = async (item: Doc & { _col: "payments" | "supplierPayments" }, approve: boolean, allocs?: Array<{ id: string; amount: number }>, book?: Book, accBookId?: string) => {
+    setBusyId(item.id);
+    try {
+      await api("decidePaymentApproval", {
+        id: item.id,
+        col: item._col,
+        approve,
+        ...(allocs ? { billAllocations: allocs } : {}),
+        ...(book ? { book } : {}),
+        ...(accBookId ? { accountBookId: accBookId } : {}),
+      });
+      notifyChanged("payments", "supplierPayments", "bookEntries", "parties", "suppliers", "orders", "purchases");
+      setReview(null);
+      onChanged?.();
+      onMessage?.(approve ? "Payment approved & bills cleared ✓" : "Payment rejected");
+    } catch (e: unknown) {
+      onMessage?.(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  if (!pending.length) return null;
+
+  return (
+    <Card className="mb-5 border-amber-200 bg-amber-50/50 p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm font-extrabold text-amber-900">
+          <Clock3 className="size-4 text-amber-600" />
+          Pending payment approvals ({pending.length})
+          <span className="text-xs font-normal text-amber-800">— approve after deposit to clear bills &amp; balance</span>
+        </div>
+      </div>
+      <div className="grid gap-2.5 lg:grid-cols-2">
+        {pending.map((item) => {
+          const isSup = item._kind === "supplier";
+          const name = isSup ? item.supplierName : item.partyName;
+          const phone = isSup ? supMap.get(item.supplierId)?.mobile : partyMap.get(item.partyId)?.mobile;
+          const allocs = Array.isArray(item.billAllocations) ? (item.billAllocations as Array<Record<string, unknown>>) : [];
+          return (
+            <div key={`${item._col}-${item.id}`} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-white p-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-bold text-ink">{name}</span>
+                  <Badge color={isSup ? "blue" : "violet"}>{isSup ? "Purchase" : "Sale"}</Badge>
+                  <Badge color={item.mode === "Cash" ? "green" : "blue"}>{item.mode}</Badge>
+                </div>
+                <div className="mt-0.5 text-xs text-muted">
+                  {fmtDate(item.date ?? item.createdAt)} · by {item.mrName || item.createdByName || "User"}
+                  {item.reference ? ` · Ref ${item.reference}` : ""}
+                </div>
+                {!!allocs.length && (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {allocs.map((a, idx) => (
+                      <Badge key={idx} color="amber">{String(a.billNo ?? "")} ({inr(Number(a.amount) || 0)})</Badge>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="text-right font-extrabold text-emerald-700 tabular-nums">{inr(item.amount)}</div>
+                <button
+                  type="button"
+                  title="Share on WhatsApp"
+                  className="rounded-lg p-1.5 text-emerald-600 hover:bg-emerald-50"
+                  onClick={() => {
+                    const msg = buildPaymentWhatsAppText({
+                      partyName: String(name || "Party"),
+                      amount: Number(item.amount) || 0,
+                      date: item.date ?? item.createdAt,
+                      mode: String(item.mode ?? ""),
+                      reference: String(item.reference ?? ""),
+                      bills: allocs.map((a) => ({ billNo: String(a.billNo ?? ""), amount: Number(a.amount) || 0 })),
+                      pending: true,
+                      isSupplier: isSup,
+                    });
+                    window.open(whatsappUrl(phone, msg), "_blank", "noopener,noreferrer");
+                  }}
+                >
+                  <MessageCircle className="size-4" />
+                </button>
+                <button type="button" className="btn-primary py-1.5 text-xs" disabled={busyId === item.id} onClick={() => openReview(item)}>
+                  <CheckCircle2 className="size-3.5" /> Approve
+                </button>
+                <button type="button" className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-50" title="Reject" disabled={busyId === item.id} onClick={() => confirm("Reject this pending payment?") && decide(item, false)}>
+                  <XCircle className="size-4" />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <Modal open={!!review} onClose={() => setReview(null)} width={680} title={review ? `Approve payment · ${reviewKind === "party" ? review.partyName : review.supplierName}` : ""} subtitle="Verify deposit book & bills to clear">
+        {review && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-xl bg-emerald-50 p-3">
+                <div className="text-xs text-emerald-700">Payment amount</div>
+                <div className="text-lg font-extrabold text-emerald-800">{inr(review.amount)}</div>
+              </div>
+              <div className="rounded-xl bg-slate-50 p-3">
+                <div className="text-xs text-muted">Mode · Date</div>
+                <div className="font-bold">{review.mode} · {fmtDate(review.date ?? review.createdAt)}</div>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => setReviewBook("cash")} className={clsx("flex items-center justify-center gap-2 rounded-xl border p-2 text-xs font-bold", reviewBook === "cash" ? "border-emerald-400 bg-emerald-50 text-emerald-700" : "border-line text-muted")}>
+                <Banknote className="size-4" /> Deposit in Cash
+              </button>
+              <button type="button" onClick={() => setReviewBook("bank")} className={clsx("flex items-center justify-center gap-2 rounded-xl border p-2 text-xs font-bold", reviewBook === "bank" ? "border-sky-400 bg-sky-50 text-sky-700" : "border-line text-muted")}>
+                <Landmark className="size-4" /> Deposit in Bank
+              </button>
+            </div>
+            {reviewBook === "bank" && bankAccs.length > 1 && (
+              <select className="input" value={reviewBankId} onChange={(e) => setReviewBankId(e.target.value)}>
+                {bankAccs.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            )}
+            <div>
+              <div className="mb-1.5 text-xs font-extrabold text-brand-700 uppercase">Bills to clear</div>
+              {reviewBills === null ? (
+                <div className="shimmer h-16 rounded-lg" />
+              ) : (() => {
+                const open = reviewBills.filter((b) => (reviewDueMap.get(b.id)?.due ?? 0) > 0.01 || (reviewAllocs[b.id] ?? 0) > 0);
+                if (!open.length) return <div className="text-xs text-muted">No open unpaid bills — will reduce balance on-account.</div>;
+                return (
+                  <div className="max-h-52 overflow-auto rounded-lg border border-line">
+                    <table className="w-full text-xs">
+                      <thead><tr className="border-b border-line bg-slate-50 text-left text-muted"><th className="px-2 py-1.5"></th><th className="px-2 py-1.5">Bill</th><th className="px-2 py-1.5">Date</th><th className="px-2 py-1.5 text-right">Due</th><th className="px-2 py-1.5 text-right">Clear ₹</th></tr></thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {open.map((b) => {
+                          const due = reviewDueMap.get(b.id)?.due ?? 0;
+                          const picked = reviewAllocs[b.id] ?? 0;
+                          return (
+                            <tr key={b.id}>
+                              <td className="px-2 py-1.5"><input type="checkbox" checked={picked > 0} onChange={() => setReviewAllocs((p) => { const n = { ...p }; if (picked > 0) delete n[b.id]; else n[b.id] = due; return n; })} className="size-3.5 accent-emerald-600" /></td>
+                              <td className="px-2 py-1.5 font-bold text-brand-700">{reviewKind === "party" ? (b.billNo || `#${b.orderNo}`) : b.billNo}</td>
+                              <td className="px-2 py-1.5 text-muted">{fmtDate(b.billedAt ?? b.billDate ?? b.createdAt)}</td>
+                              <td className="px-2 py-1.5 text-right text-rose-600 tabular-nums">{inr(due)}</td>
+                              <td className="px-2 py-1.5 text-right">
+                                <input type="number" min={0} step="0.01" value={picked || ""} placeholder="0" onChange={(e) => setReviewAllocs((p) => ({ ...p, [b.id]: Math.max(0, Number(e.target.value) || 0) }))} className="w-24 rounded border border-line px-2 py-1 text-right font-bold tabular-nums" />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
+            </div>
+            <div className="flex gap-2 border-t border-line pt-3">
+              <button type="button" className="btn-danger" disabled={busyId === review.id} onClick={() => decide(review, false)}>Reject</button>
+              <button
+                type="button"
+                className="btn-primary flex-1"
+                disabled={busyId === review.id}
+                onClick={() => decide(
+                  review,
+                  true,
+                  Object.entries(reviewAllocs).filter(([, v]) => v > 0).map(([id, amount]) => ({ id, amount })),
+                  reviewBook,
+                  reviewBook === "bank" ? (reviewBankId || bankAccs[0]?.id) : undefined,
+                )}
+              >
+                <CheckCircle2 className="size-4" /> Confirm &amp; clear bills
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </Card>
+  );
+}
 
 export function BillPaymentModal({
   open,
@@ -771,6 +1093,20 @@ function ExpenseEntryForm({
     const raw = String(initialEntry?.narration ?? "");
     return initialEntry?._fromExpenseOnly && raw.includes(" · ") ? raw.split(" · ").slice(1).join(" · ") : raw;
   });
+  const [requireApproval, setRequireApproval] = useState(false);
+  const [savedReceipt, setSavedReceipt] = useState<{
+    partyName: string;
+    phone: string;
+    amount: number;
+    dateStr: string;
+    mode: string;
+    reference: string;
+    bills: Array<{ billNo: string; amount: number }>;
+    pending: boolean;
+    isSupplier: boolean;
+    remainingOutstanding: number;
+    msg: string;
+  } | null>(null);
 
   const [bills, setBills] = useState<Doc[] | null>(null);
   const [showAllBills, setShowAllBills] = useState(false);
@@ -831,11 +1167,20 @@ function ExpenseEntryForm({
     return act(ledgers.data).filter((l) => l.kind !== "expense").map((l) => ({ id: l.id, label: l.name, sub: l.group }));
   }, [accKind, parties.data, suppliers.data, cats, ledgers.data]);
 
-  const billDueOf = (b: Doc) => {
-    const tot = Number(b.total) || 0;
-    const paidOther = Math.max(0, (Number(b.paidAmount) || 0) - (prevBillAllocMap.get(b.id) ?? 0));
-    return { total: tot, paidOther, due: Math.max(0, Math.round((tot - paidOther) * 100) / 100) };
-  };
+  const selectedAccountDoc = useMemo(() => {
+    if (accKind === "party") return (parties.data ?? []).find((p) => p.id === accountId);
+    if (accKind === "supplier") return (suppliers.data ?? []).find((s) => s.id === accountId);
+    return undefined;
+  }, [accKind, accountId, parties.data, suppliers.data]);
+
+  const effectiveDueMap = useMemo(() => {
+    if (!bills) return new Map<string, { total: number; paidOther: number; due: number }>();
+    const prevEntryAmt = initialEntry ? (Number(initialEntry.amount) || 0) : 0;
+    const ledgerOs = selectedAccountDoc ? (Number(selectedAccountDoc.outstanding) || 0) + prevEntryAmt : undefined;
+    return computeEffectiveBillDues(bills, prevBillAllocMap, ledgerOs);
+  }, [bills, selectedAccountDoc, prevBillAllocMap, initialEntry]);
+
+  const billDueOf = (b: Doc) => effectiveDueMap.get(b.id) ?? { total: Number(b.total) || 0, paidOther: 0, due: Number(b.total) || 0 };
 
   const syncAmountFromAllocs = (next: Record<string, number>) => {
     const sum = Object.values(next).reduce((s, v) => s + (Number(v) || 0), 0);
@@ -935,17 +1280,48 @@ function ExpenseEntryForm({
         chequeNo: targetBook === "bank" ? chequeNo.trim() : "",
         narration: narration.trim(),
         paidTo: paidTo.trim(),
+        ...(!initialEntry && (accKind === "party" || accKind === "supplier") ? { requireApproval } : {}),
         ...(accKind === "party" || accKind === "supplier"
           ? { billAllocations: Object.entries(billAllocs).filter(([, v]) => v > 0).map(([id, amt]) => ({ id, amount: amt })) }
           : {}),
       };
 
       await api(initialEntry ? "updateBookEntry" : "postBookEntry", payload);
-      onDone(
-        isContra
-          ? `Transfer of ${inr(amount)} ${initialEntry ? "updated" : "posted"}`
-          : `${targetBook === "cash" ? "Cash" : "Bank"} ${kind === "receipt" ? "receipt" : "expense"} of ${inr(amount)} ${initialEntry ? "updated" : "saved"}`,
-      );
+      const doneMsg = isContra
+        ? `Transfer of ${inr(amount)} ${initialEntry ? "updated" : "posted"}`
+        : !initialEntry && (accKind === "party" || accKind === "supplier") && requireApproval
+          ? `${accKind === "party" ? "Receipt" : "Payment"} of ${inr(amount)} submitted for approval`
+          : `${targetBook === "cash" ? "Cash" : "Bank"} ${kind === "receipt" ? "receipt" : "expense"} of ${inr(amount)} ${initialEntry ? "updated" : "saved"}`;
+
+      if (!isContra && (accKind === "party" || accKind === "supplier")) {
+        const billMapById = new Map((bills ?? []).map((b) => [b.id, b]));
+        const settledBills = Object.entries(billAllocs)
+          .filter(([, v]) => v > 0)
+          .map(([id, v]) => {
+            const b = billMapById.get(id);
+            const billNo = accKind === "party" ? (String(b?.billNo || `#${b?.orderNo ?? id}`)) : String(b?.billNo ?? id);
+            return { billNo, amount: v };
+          });
+        const curOs = Number(selectedAccountDoc?.outstanding) || 0;
+        const deltaOs = requireApproval ? 0 : (initialEntry ? (Number(initialEntry.amount) || 0) - amount : -amount);
+        setSavedReceipt({
+          partyName: String(selectedAccountDoc?.name ?? "Party"),
+          phone: String(selectedAccountDoc?.mobile ?? ""),
+          amount,
+          dateStr,
+          mode: targetBook === "cash" ? "Cash" : (modeVal || "Bank"),
+          reference: chequeNo.trim() || narration.trim(),
+          bills: settledBills,
+          pending: !initialEntry && requireApproval,
+          isSupplier: accKind === "supplier",
+          remainingOutstanding: Math.max(0, curOs + deltaOs),
+          msg: doneMsg,
+        });
+        setBusy(false);
+        return;
+      }
+
+      onDone(doneMsg);
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : String(e));
       setBusy(false);
@@ -958,6 +1334,57 @@ function ExpenseEntryForm({
     return bills.filter((b) => billDueOf(b).due > 0.01 || (billAllocs[b.id] ?? 0) > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bills, showAllBills, billAllocs, prevBillAllocMap]);
+
+  if (savedReceipt) {
+    const waText = buildPaymentWhatsAppText({
+      partyName: savedReceipt.partyName,
+      amount: savedReceipt.amount,
+      date: savedReceipt.dateStr,
+      mode: savedReceipt.mode,
+      reference: savedReceipt.reference,
+      bills: savedReceipt.bills,
+      pending: savedReceipt.pending,
+      isSupplier: savedReceipt.isSupplier,
+      remainingOutstanding: savedReceipt.remainingOutstanding,
+    });
+    return (
+      <div className="space-y-4 py-2">
+        <div className="flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+          <div className="grid size-11 place-items-center rounded-xl bg-emerald-500 text-white">
+            <CheckCircle2 className="size-6" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="font-extrabold text-ink">{savedReceipt.msg}</div>
+            <div className="text-xs text-muted">
+              {savedReceipt.partyName} · {savedReceipt.mode} · {fmtDate(savedReceipt.dateStr)}
+            </div>
+          </div>
+        </div>
+        {savedReceipt.bills.length > 0 && (
+          <div className="rounded-xl border border-line bg-slate-50 p-3 text-xs">
+            <div className="mb-1 font-bold text-muted uppercase">Bills ({savedReceipt.bills.length})</div>
+            <div className="flex flex-wrap gap-1.5">
+              {savedReceipt.bills.map((b, idx) => (
+                <Badge key={idx} color={savedReceipt.pending ? "amber" : "green"}>{b.billNo} ({inr(b.amount)})</Badge>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="flex gap-2 pt-1">
+          <button
+            type="button"
+            className="btn flex-1 bg-emerald-600 text-white hover:bg-emerald-700"
+            onClick={() => window.open(whatsappUrl(savedReceipt.phone, waText), "_blank", "noopener,noreferrer")}
+          >
+            <MessageCircle className="size-4" /> Share on WhatsApp
+          </button>
+          <button type="button" className="btn-primary" onClick={() => onDone(savedReceipt.msg)}>
+            Done
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="grid grid-cols-2 gap-3">
@@ -1146,6 +1573,12 @@ function ExpenseEntryForm({
         <label className="col-span-2"><span className="label">{kind === "receipt" ? "Received from" : "Paid to"}</span><input value={paidTo} onChange={(e) => setPaidTo(e.target.value)} className="input" /></label>
       )}
       <label className="col-span-2"><span className="label">Note / Narration</span><input value={narration} onChange={(e) => setNarration(e.target.value)} className="input" /></label>
+      {!initialEntry && (accKind === "party" || accKind === "supplier") && kind !== "contra" && (
+        <label className="col-span-2 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs font-semibold text-amber-900">
+          <input type="checkbox" checked={requireApproval} onChange={(e) => setRequireApproval(e.target.checked)} className="size-4 accent-amber-600" />
+          Require admin approval before clearing bills &amp; balance (hold as pending)
+        </label>
+      )}
 
       {err && <div className="col-span-2 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{err}</div>}
       <motion.button whileTap={{ scale: 0.98 }} disabled={busy} className={clsx("btn col-span-2 text-white", kind === "receipt" ? "bg-emerald-500" : kind === "payment" ? "bg-rose-500" : "bg-sky-500")}>
@@ -1199,7 +1632,7 @@ export function Targets() {
       {err && <ErrorBox error={err} />}
       {!res ? <div className="shimmer h-80 rounded-2xl" /> : (
         <>
-          <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
             <StatCard label="Total target" value={res.target} money icon={Target} tone="emerald" />
             <StatCard label="Achieved" value={res.achieved} money icon={ArrowDownCircle} tone="sky" delay={0.05} />
             <StatCard label="Achievement %" value={Math.round(res.pct)} icon={Target} tone="violet" delay={0.1} />

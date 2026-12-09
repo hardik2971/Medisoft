@@ -69,21 +69,60 @@ export const placeOrder = onCall(async (req) => {
       if (!me.isAdmin && existing!.mrId !== me.uid) throw new HttpsError("permission-denied", "You can only update your own orders.");
     }
 
-    // History docs must be read before any write in the transaction.
+    // History & sale-control docs must be read before any write in the transaction.
     // Include products removed from an edited order so their history entry for it is dropped too.
     const histIds = [...new Set([...productRefs.map((r) => r.id), ...((existing?.productIds ?? []) as string[])])];
+    const relatedDoctorId = str(party.relatedDoctorId);
+    const siblingPartySnap = relatedDoctorId
+      ? await tx.get(db.collection("parties").where("relatedDoctorId", "==", relatedDoctorId).limit(10))
+      : null;
+    const siblingIds = (siblingPartySnap?.docs ?? []).map((s) => s.id).filter((id) => id !== partyId);
     const histSnaps = await tx.getAll(...histIds.map((id) => db.doc(`partyProductHistory/${partyId}_${id}`)));
+    const sibHistSnaps = siblingIds.length
+      ? await tx.getAll(...productRefs.flatMap((r) => siblingIds.map((sid) => db.doc(`partyProductHistory/${sid}_${r.id}`))))
+      : [];
+    const saleControlSnap = await tx.get(db.doc("settings/saleControls"));
     const counterRef = db.doc("counters/orders");
     const counterSnap = orderId ? null : await tx.get(counterRef);
 
     const histByProd = new Map(histIds.map((id, idx) => [id, histSnaps[idx]?.data()]));
+    const sibBestRateByProd = new Map<string, number>();
+    for (const hs of sibHistSnaps) {
+      const hd = hs.data();
+      const pid = str(hd?.productId);
+      const r = num(((hd?.entries as Array<Record<string, unknown>> | undefined)?.[0])?.rate);
+      if (pid && r > 0 && !sibBestRateByProd.has(pid)) sibBestRateByProd.set(pid, r);
+    }
+    const effectiveMrId = onBehalf?.mrId || str(existing?.mrId) || me.uid;
+    const sc = (saleControlSnap.data() ?? {}) as Record<string, any>;
+    const globalMode = str(sc.mode) === "onlySelected" ? "onlySelected" : "all";
+    const globalAllowed = new Set<string>(Array.isArray(sc.allowedProductIds) ? sc.allowedProductIds.map(String) : []);
+    const globalBlockedCos = new Set<string>(Array.isArray(sc.blockedCompanies) ? sc.blockedCompanies.map((c: unknown) => str(c).toLowerCase()) : []);
+    const mrRule = (sc.mrRules?.[effectiveMrId] ?? {}) as Record<string, any>;
+    const mrMode = str(mrRule.mode) === "onlySelected" ? "onlySelected" : "all";
+    const mrBlockedProds = new Set<string>(Array.isArray(mrRule.blockedProductIds) ? mrRule.blockedProductIds.map(String) : []);
+    const mrAllowedProds = new Set<string>(Array.isArray(mrRule.allowedProductIds) ? mrRule.allowedProductIds.map(String) : []);
+    const mrBlockedCos = new Set<string>(Array.isArray(mrRule.blockedCompanies) ? mrRule.blockedCompanies.map((c: unknown) => str(c).toLowerCase()) : []);
+    const mrAllowedCos = new Set<string>(Array.isArray(mrRule.allowedCompanies) ? mrRule.allowedCompanies.map((c: unknown) => str(c).toLowerCase()) : []);
 
     const lines = items.map((it) => {
       const pid = str(it.productId);
       const p = prods.get(pid);
       if (!p) throw new HttpsError("not-found", `Product ${it.productId} not found.`);
       if (p.active === false) throw new HttpsError("failed-precondition", `${p.name} is discontinued.`);
-      if (p.saleBlocked === true) throw new HttpsError("failed-precondition", `${p.name} is blocked from sale.`);
+      const pBlockedMrs = new Set<string>(Array.isArray(p.blockedMrIds) ? p.blockedMrIds.map(String) : []);
+      const co = str(p.company).toLowerCase();
+      if (
+        p.saleBlocked === true ||
+        pBlockedMrs.has(effectiveMrId) ||
+        (co && globalBlockedCos.has(co)) ||
+        (globalMode === "onlySelected" && !globalAllowed.has(pid)) ||
+        mrBlockedProds.has(pid) ||
+        (co && mrBlockedCos.has(co)) ||
+        (mrMode === "onlySelected" && !mrAllowedProds.has(pid) && !(co && mrAllowedCos.has(co)))
+      ) {
+        throw new HttpsError("failed-precondition", `${p.name} is blocked or not enabled for sale.`);
+      }
       const bid = str(it.batchId);
       const b = bid ? batches.get(bid) : undefined;
       const validBatch = b && str(b.productId) === pid ? b : undefined;
@@ -101,7 +140,8 @@ export const placeOrder = onCall(async (req) => {
         if (typed > 0) {
           rate = round2(typed);
         } else {
-          const lastRate = num(((histByProd.get(pid)?.entries as Array<Record<string, unknown>> | undefined)?.[0])?.rate);
+          const ownLast = num(((histByProd.get(pid)?.entries as Array<Record<string, unknown>> | undefined)?.[0])?.rate);
+          const lastRate = ownLast > 0 ? ownLast : (sibBestRateByProd.get(pid) ?? 0);
           const mrp = validBatch ? (num(validBatch.mrp) || num(p.mrp)) : num(p.mrp);
           rate = lastRate > 0 ? round2(lastRate) : round2(mrp);
         }
@@ -343,6 +383,7 @@ export const recordPayment = onCall(async (req) => {
   const payRef = db.collection("payments").doc();
   const mode = str(req.data?.mode) || "Cash";
   const reference = str(req.data?.reference).slice(0, 100);
+  const requireApproval = req.data?.requireApproval === true || !me.isAdmin;
   const rawAllocs = Array.isArray(req.data?.billAllocations)
     ? (req.data.billAllocations as Array<Record<string, unknown>>)
         .map((r) => ({ id: str(r?.id ?? r?.billId), amount: round2(num(r?.amount)) }))
@@ -352,6 +393,7 @@ export const recordPayment = onCall(async (req) => {
   const book = /^cash$/i.test(mode) ? "cash" : "bank";
   const acc = await bookAccount(book);
   const entryRef = db.collection("bookEntries").doc(`pay-${payRef.id}`);
+  let savedAllocs: Array<{ billId: string; billNo: string; amount: number }> = [];
   await db.runTransaction(async (tx) => {
     const p = await tx.get(partyRef);
     if (!p.exists) throw new HttpsError("not-found", "Party not found.");
@@ -363,21 +405,27 @@ export const recordPayment = onCall(async (req) => {
       const b = bs.data()!;
       if (str(b.partyId) !== partyId) throw new HttpsError("invalid-argument", "Bill does not belong to party.");
       billAllocations.push({ billId: a.id, billNo: str(b.billNo) || `#${num(b.orderNo)}`, amount: a.amount });
-      tx.update(bs.ref, { paidAmount: FieldValue.increment(a.amount) });
+      if (!requireApproval) tx.update(bs.ref, { paidAmount: FieldValue.increment(a.amount) });
     });
+    savedAllocs = billAllocations;
     tx.set(payRef, {
       partyId, partyName: p.data()!.name, amount,
       mode, reference,
+      book, accountBookId: acc.id,
+      approval: requireApproval ? "pending" : "approved",
       ...(billAllocations.length ? { billAllocations } : {}),
-      date: FieldValue.serverTimestamp(), mrId: me.uid, mrName: me.name, bookEntryId: entryRef.id,
+      date: FieldValue.serverTimestamp(), mrId: me.uid, mrName: me.name,
+      ...(requireApproval ? {} : { bookEntryId: entryRef.id }),
     });
-    tx.set(entryRef, {
-      ...entryBase(book, acc.id, "receipt", amount, new Date()), accountKind: "party", accountId: partyId, accountName: str(p.data()!.name),
-      accountGroup: "Sundry Debtors", narration: `Received by ${me.name}`, chequeNo: reference, mode, voucherNo: "", source: "Party receipt",
-      ...(billAllocations.length ? { billAllocations } : {}),
-      paymentId: payRef.id, createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp(),
-    });
-    tx.update(partyRef, { outstanding: FieldValue.increment(-amount), lastPaymentAt: FieldValue.serverTimestamp() });
+    if (!requireApproval) {
+      tx.set(entryRef, {
+        ...entryBase(book, acc.id, "receipt", amount, new Date()), accountKind: "party", accountId: partyId, accountName: str(p.data()!.name),
+        accountGroup: "Sundry Debtors", narration: `Received by ${me.name}`, chequeNo: reference, mode, voucherNo: "", source: "Party receipt",
+        ...(billAllocations.length ? { billAllocations } : {}),
+        paymentId: payRef.id, createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp(),
+      });
+      tx.update(partyRef, { outstanding: FieldValue.increment(-amount), lastPaymentAt: FieldValue.serverTimestamp() });
+    }
   });
-  return { paymentId: payRef.id };
+  return { paymentId: payRef.id, approval: requireApproval ? "pending" : "approved", billAllocations: savedAllocs };
 });

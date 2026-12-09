@@ -205,7 +205,18 @@ class BatchTile extends StatelessWidget {
           ]),
         ),
         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Text('${b.stock}', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: b.stock > 0 ? AppColors.text : AppColors.textMuted)),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              color: (b.stock > 0 ? AppColors.primary : AppColors.danger).withValues(alpha: 0.14),
+            ),
+            child: Text(
+              b.stock > 0 ? '${b.stock}' : '0 (Out)',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: b.stock > 0 ? AppColors.primaryDeep : AppColors.danger),
+            ),
+          ),
+          const SizedBox(height: 2),
           const Text('stock', style: TextStyle(color: AppColors.textMuted, fontSize: 11)),
           if (showProduct && b.value > 0) Text(inrCompact(b.value), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
         ]),
@@ -287,6 +298,8 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
             landingCost: _v(_landing),
             gstPct: _gst,
             purchaseGstPct: _purchaseGst,
+            saleBlocked: _p?.saleBlocked ?? false,
+            blockedMrIds: _p?.blockedMrIds ?? const [],
             stock: 0, // only written for new products
           ));
       if (!mounted) return;

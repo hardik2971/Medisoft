@@ -77,6 +77,51 @@ export const postBookEntry = onCall(async (req) => {
   let accountName = str(d.accountName);
   const rawAllocs = kind === "party" || kind === "supplier" ? parseBillAllocs(d.billAllocations) : [];
   const billCol = kind === "party" ? "orders" : "purchases";
+
+  if ((kind === "party" || kind === "supplier") && d.requireApproval === true) {
+    const colName = kind === "party" ? "payments" : "supplierPayments";
+    const pendingRef = db.collection(colName).doc();
+    await db.runTransaction(async (tx) => {
+      const pRef = db.doc(`${kind === "party" ? "parties" : "suppliers"}/${accountId}`);
+      const p = await tx.get(pRef);
+      if (!p.exists) throw new HttpsError("not-found", "Account not found.");
+      accountName = str(p.data()!.name);
+      const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`${billCol}/${a.id}`))) : [];
+      const billAllocations: Array<{ billId: string; billNo: string; amount: number }> = [];
+      for (const [idx, a] of rawAllocs.entries()) {
+        const bs = billSnaps[idx];
+        if (!bs?.exists) continue;
+        const b = bs.data()!;
+        const ownerId = kind === "party" ? str(b.partyId) : str(b.supplierId);
+        if (ownerId !== accountId) throw new HttpsError("invalid-argument", "Selected bill does not belong to this account.");
+        const billNo = kind === "party" ? (str(b.billNo) || `#${num(b.orderNo)}`) : str(b.billNo);
+        billAllocations.push({ billId: a.id, billNo, amount: a.amount });
+      }
+      tx.set(pendingRef, {
+        ...(kind === "party"
+          ? { partyId: accountId, partyName: accountName, mrId: str(p.data()!.mrId), mrName: str(p.data()!.mrName) }
+          : { supplierId: accountId, supplierName: accountName }),
+        accountKind: kind,
+        type,
+        book,
+        accountBookId: acc.id,
+        amount,
+        mode: common.mode,
+        reference: common.chequeNo || common.narration.slice(0, 80),
+        chequeNo: common.chequeNo,
+        narration: common.narration,
+        ...(billAllocations.length ? { billAllocations } : {}),
+        date: Timestamp.fromDate(date),
+        approval: "pending",
+        source: "Pending approval",
+        createdBy: me.uid,
+        createdByName: me.name,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+    return { id: pendingRef.id, approval: "pending" };
+  }
+
   const ref = db.collection("bookEntries").doc();
   await db.runTransaction(async (tx) => {
     const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`${billCol}/${a.id}`))) : [];
@@ -108,6 +153,7 @@ export const postBookEntry = onCall(async (req) => {
         tx.set(payRef, {
           partyId: accountId, partyName: accountName, amount, mode: common.mode, reference: common.chequeNo || common.narration.slice(0, 80),
           ...(billAllocations.length ? { billAllocations } : {}),
+          approval: "approved",
           date: Timestamp.fromDate(date), mrId: str(p.data()!.mrId), mrName: str(p.data()!.mrName), source: "Cash/Bank book", bookEntryId: ref.id,
         });
         entry.paymentId = payRef.id;
@@ -306,6 +352,106 @@ export const updateBookEntry = onCall(async (req) => {
       updatedAt: FieldValue.serverTimestamp(), updatedBy: me.name,
     });
   });
+  return { ok: true };
+});
+
+/** Admin: approve (deposit to Cash/Bank book, clear bills & reduce outstanding) or reject a pending payment entry. */
+export const decidePaymentApproval = onCall(async (req) => {
+  const me = await caller(req);
+  requireAdmin(me);
+  const id = str(req.data?.id);
+  const colName = req.data?.col === "supplierPayments" ? "supplierPayments" : "payments";
+  const approve = req.data?.approve === true;
+  const note = str(req.data?.note).slice(0, 200);
+  if (!id) throw new HttpsError("invalid-argument", "Payment ID required.");
+
+  const pDocRef = db.doc(`${colName}/${id}`);
+  const preSnap = await pDocRef.get();
+  if (!preSnap.exists) throw new HttpsError("not-found", "Payment entry not found.");
+  const preData = preSnap.data()!;
+  const book: Book = req.data?.book === "bank" ? "bank" : req.data?.book === "cash" ? "cash" : (preData.book === "bank" ? "bank" : bookOfMode(str(preData.mode)));
+  const acc = approve ? await bookAccount(book, str(req.data?.accountBookId ?? preData.accountBookId)) : null;
+
+  await db.runTransaction(async (tx) => {
+    const pSnap = await tx.get(pDocRef);
+    if (!pSnap.exists) throw new HttpsError("not-found", "Payment entry not found.");
+    const d = pSnap.data()!;
+    if (d.approval && d.approval !== "pending") {
+      throw new HttpsError("failed-precondition", `Payment is already ${d.approval}.`);
+    }
+
+    if (!approve) {
+      tx.update(pDocRef, {
+        approval: "rejected",
+        decisionNote: note,
+        decidedBy: me.name,
+        decidedAt: FieldValue.serverTimestamp(),
+      });
+      return;
+    }
+
+    const kind = colName === "supplierPayments" ? "supplier" : "party";
+    const accountId = kind === "party" ? str(d.partyId) : str(d.supplierId);
+    const amount = round2(num(d.amount));
+    const type = d.type === "payment" || d.type === "receipt" ? d.type : (kind === "party" ? "receipt" : "payment");
+    const date = (d.date as FirebaseFirestore.Timestamp)?.toDate?.() ?? new Date();
+    const accRef = db.doc(`${kind === "party" ? "parties" : "suppliers"}/${accountId}`);
+    const billCol = kind === "party" ? "orders" : "purchases";
+    const rawAllocs = req.data?.billAllocations !== undefined
+      ? parseBillAllocs(req.data.billAllocations)
+      : parseBillAllocs(d.billAllocations);
+
+    const accSnap = await tx.get(accRef);
+    if (!accSnap.exists) throw new HttpsError("not-found", "Account not found.");
+    const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`${billCol}/${a.id}`))) : [];
+
+    const billAllocations: Array<{ billId: string; billNo: string; amount: number }> = [];
+    for (const [idx, a] of rawAllocs.entries()) {
+      const bs = billSnaps[idx];
+      if (!bs?.exists) continue;
+      const b = bs.data()!;
+      const ownerId = kind === "party" ? str(b.partyId) : str(b.supplierId);
+      if (ownerId !== accountId) throw new HttpsError("invalid-argument", "Selected bill does not belong to this account.");
+      const billNo = kind === "party" ? (str(b.billNo) || `#${num(b.orderNo)}`) : str(b.billNo);
+      billAllocations.push({ billId: a.id, billNo, amount: a.amount });
+      tx.update(bs.ref, { paidAmount: FieldValue.increment(a.amount) });
+    }
+
+    const entryRef = db.collection("bookEntries").doc(colName === "payments" ? `pay-${id}` : `spay-${id}`);
+    const accountName = str(accSnap.data()!.name);
+    const delta = kind === "party" ? (type === "receipt" ? -amount : amount) : (type === "payment" ? -amount : amount);
+    tx.update(accRef, { outstanding: FieldValue.increment(delta), ...(kind === "party" && type === "receipt" ? { lastPaymentAt: Timestamp.fromDate(date) } : {}) });
+
+    tx.set(entryRef, {
+      ...entryBase(book, acc!.id, type, amount, date),
+      accountKind: kind,
+      accountId,
+      accountName,
+      accountGroup: kind === "party" ? "Sundry Debtors" : "Sundry Creditors",
+      narration: str(d.narration) || `Approved by ${me.name}`,
+      chequeNo: str(d.chequeNo || d.reference),
+      mode: str(d.mode) || (book === "cash" ? "Cash" : "Bank"),
+      voucherNo: "",
+      source: kind === "party" ? "Party receipt" : "Purchase payment",
+      ...(billAllocations.length ? { billAllocations } : {}),
+      ...(kind === "party" ? { paymentId: id } : { supplierPaymentId: id }),
+      createdBy: me.uid,
+      createdByName: str(d.mrName || d.createdByName || me.name),
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    tx.update(pDocRef, {
+      approval: "approved",
+      book,
+      accountBookId: acc!.id,
+      ...(billAllocations.length ? { billAllocations } : {}),
+      bookEntryId: entryRef.id,
+      decisionNote: note,
+      decidedBy: me.name,
+      decidedAt: FieldValue.serverTimestamp(),
+    });
+  });
+
   return { ok: true };
 });
 

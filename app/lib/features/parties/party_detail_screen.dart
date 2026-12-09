@@ -119,7 +119,7 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
           ),
           if (_tab == 0) _historyTab(p),
           if (_tab == 1) _ordersTab(),
-          if (_tab == 2) _paymentsTab(),
+          if (_tab == 2) _paymentsTab(p),
         ],
       ],
     );
@@ -166,24 +166,74 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
             : SliverList.builder(itemCount: list.length, itemBuilder: (_, i) => Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 10), child: OrderTile(order: list[i]).stagger(i))),
       );
 
-  Widget _paymentsTab() => AsyncSliver(
+  Widget _paymentsTab(Party p) => AsyncSliver(
         value: ref.watch(_partyPaymentsProvider(widget.id)),
         builder: (list) => list.isEmpty
             ? const SliverToBoxAdapter(child: EmptyState(icon: Icons.payments_outlined, title: 'No receipts yet'))
             : SliverList.builder(
                 itemCount: list.length,
-                itemBuilder: (_, i) => Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                  child: GlassCard(
-                    padding: const EdgeInsets.all(14),
-                    child: Row(children: [
-                      const IconBubble(icon: Icons.south_west_rounded, size: 38),
-                      const SizedBox(width: 12),
-                      Expanded(child: Text('${list[i].mode}${list[i].reference.isEmpty ? '' : ' · ${list[i].reference}'}\n${fmtDate(list[i].date)}')),
-                      Text(inr(list[i].amount), style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.primary)),
-                    ]),
-                  ).stagger(i),
-                ),
+                itemBuilder: (_, i) {
+                  final pay = list[i];
+                  final statusColor = pay.isPending
+                      ? AppColors.warning
+                      : pay.isRejected
+                          ? AppColors.danger
+                          : AppColors.primary;
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: GlassCard(
+                      padding: const EdgeInsets.all(14),
+                      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        IconBubble(icon: pay.isPending ? Icons.hourglass_top_rounded : Icons.south_west_rounded, size: 38),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                              Text('${pay.mode}${pay.reference.isEmpty ? '' : ' · ${pay.reference}'}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                              if (pay.isPending) Pill('PENDING APPROVAL', color: AppColors.warning),
+                              if (pay.isRejected) Pill('REJECTED', color: AppColors.danger),
+                            ]),
+                            const SizedBox(height: 2),
+                            Text(fmtDate(pay.date), style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                            if (pay.billAllocations.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: [for (final b in pay.billAllocations) Pill('${b.billNo} (${inr(b.amount)})', color: AppColors.primaryDeep)],
+                              ),
+                            ],
+                          ]),
+                        ),
+                        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                          Text(
+                            inr(pay.amount),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: statusColor,
+                              decoration: pay.isRejected ? TextDecoration.lineThrough : null,
+                            ),
+                          ),
+                          if (!pay.isRejected)
+                            IconButton(
+                              tooltip: 'Share receipt on WhatsApp',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.share_rounded, size: 18, color: AppColors.primaryDeep),
+                              onPressed: () => sharePaymentReceipt(
+                                p,
+                                amount: pay.amount,
+                                mode: pay.mode,
+                                date: pay.date,
+                                reference: pay.reference,
+                                bills: pay.billAllocations,
+                                approval: pay.approval,
+                              ),
+                            ),
+                        ]),
+                      ]),
+                    ).stagger(i),
+                  );
+                },
               ),
       );
 
@@ -248,42 +298,236 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
           Expanded(child: Text(v, style: const TextStyle(fontWeight: FontWeight.w600))),
         ]);
 
+  /// Compute effective unpaid bills after absorbing historical on-account settlements FIFO against [partyOutstanding].
+  List<({SalesOrder order, double due})> _effectiveUnpaidBills(List<SalesOrder> orders, double partyOutstanding) {
+    final sold = orders.where((o) => o.status.isSold && o.total > 0).toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final raw = <({SalesOrder order, double due})>[];
+    var rawSum = 0.0;
+    for (final o in sold) {
+      final diff = o.total - o.paidAmount;
+      final d = diff > 0 ? diff : 0.0;
+      if (d > 0.01) {
+        raw.add((order: o, due: d));
+        rawSum += d;
+      }
+    }
+    final netOut = partyOutstanding > 0 ? partyOutstanding : 0.0;
+    var credit = rawSum > netOut ? rawSum - netOut : 0.0;
+    final effective = <({SalesOrder order, double due})>[];
+    for (final b in raw) {
+      if (credit <= 0.01) {
+        effective.add(b);
+      } else if (credit >= b.due) {
+        credit -= b.due;
+      } else {
+        effective.add((order: b.order, due: ((b.due - credit) * 100).round() / 100));
+        credit = 0;
+      }
+    }
+    return effective;
+  }
+
   Future<void> _receivePayment(BuildContext context, Party p) async {
     final amt = TextEditingController(text: p.outstanding > 0 ? p.outstanding.toStringAsFixed(2) : '');
     final refNo = TextEditingController();
     var mode = 'Cash';
-    final ok = await showModalBottomSheet<bool>(
+    final selectedBills = <String>{};
+    final isAdmin = ref.read(currentUserProvider).value?.isAdmin == true;
+    var requireApproval = !isAdmin;
+
+    final res = await showModalBottomSheet<({double amount, String mode, String reference, bool requireApproval, List<Map<String, dynamic>> billAllocations})>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => Padding(
-          padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.viewInsetsOf(ctx).bottom + 20),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text('Receive payment', style: Theme.of(ctx).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
-            const SizedBox(height: 16),
-            AppField(label: 'Amount', controller: amt, icon: Icons.currency_rupee_rounded, keyboard: const TextInputType.numberWithOptions(decimal: true)),
-            SegmentedButton<String>(
-              segments: const [ButtonSegment(value: 'Cash', label: Text('Cash')), ButtonSegment(value: 'Cheque', label: Text('Cheque')), ButtonSegment(value: 'UPI', label: Text('UPI/NEFT'))],
-              selected: {mode},
-              onSelectionChanged: (s) => setS(() => mode = s.first),
+      builder: (ctx) => Consumer(
+        builder: (ctx, sheetRef, _) {
+          final orders = sheetRef.watch(_partyOrdersProvider(p.id)).value ?? const <SalesOrder>[];
+          final unpaid = _effectiveUnpaidBills(orders, p.outstanding);
+          final dueById = {for (final u in unpaid) u.order.id: u};
+          return StatefulBuilder(
+            builder: (ctx, setS) => ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.viewInsetsOf(ctx).bottom + 20),
+                child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Text('Receive payment', style: Theme.of(ctx).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 12),
+                  if (unpaid.isNotEmpty) ...[
+                    Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                      const Text('Select bills (optional)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                      if (selectedBills.isNotEmpty)
+                        TextButton(
+                          onPressed: () => setS(() {
+                            selectedBills.clear();
+                            amt.text = p.outstanding > 0 ? p.outstanding.toStringAsFixed(2) : '';
+                          }),
+                          child: const Text('Clear bills'),
+                        ),
+                    ]),
+                    Container(
+                      constraints: const BoxConstraints(maxHeight: 180),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppColors.textMuted.withValues(alpha: 0.25)),
+                      ),
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: unpaid.length,
+                        separatorBuilder: (_, _) => Divider(height: 1, color: AppColors.textMuted.withValues(alpha: 0.15)),
+                        itemBuilder: (_, idx) {
+                          final u = unpaid[idx];
+                          final picked = selectedBills.contains(u.order.id);
+                          return CheckboxListTile(
+                            dense: true,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                            value: picked,
+                            onChanged: (v) => setS(() {
+                              if (v == true) {
+                                selectedBills.add(u.order.id);
+                              } else {
+                                selectedBills.remove(u.order.id);
+                              }
+                              final sum = selectedBills.fold<double>(0, (s, id) => s + (dueById[id]?.due ?? 0));
+                              if (selectedBills.isNotEmpty) amt.text = sum.toStringAsFixed(2);
+                            }),
+                            title: Text('${u.order.invoiceNo} · ${fmtDate(u.order.createdAt)}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                            subtitle: Text('Total ${inr(u.order.total)}${u.order.paidAmount > 0 ? ' · Paid ${inr(u.order.paidAmount)}' : ''}', style: const TextStyle(fontSize: 11.5)),
+                            secondary: Text(inr(u.due), style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.danger, fontSize: 12.5)),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  AppField(label: 'Amount', controller: amt, icon: Icons.currency_rupee_rounded, keyboard: const TextInputType.numberWithOptions(decimal: true)),
+                  SegmentedButton<String>(
+                    segments: const [ButtonSegment(value: 'Cash', label: Text('Cash')), ButtonSegment(value: 'Cheque', label: Text('Cheque')), ButtonSegment(value: 'UPI', label: Text('UPI/NEFT'))],
+                    selected: {mode},
+                    onSelectionChanged: (s) => setS(() => mode = s.first),
+                  ),
+                  const SizedBox(height: 12),
+                  AppField(label: 'Reference / cheque no.', controller: refNo, icon: Icons.tag_rounded),
+                  if (isAdmin)
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Send for Admin approval', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+                      subtitle: const Text('Bill & balance stay open until approved', style: TextStyle(fontSize: 12)),
+                      value: requireApproval,
+                      onChanged: (v) => setS(() => requireApproval = v),
+                    )
+                  else
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: AppColors.warning.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(12)),
+                      child: const Row(children: [
+                        Icon(Icons.hourglass_top_rounded, size: 18, color: AppColors.warning),
+                        SizedBox(width: 8),
+                        Expanded(child: Text('Submitted for Admin approval — selected bills clear once Admin deposits/approves.', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
+                      ]),
+                    ),
+                  GradientButton(
+                    label: 'Save receipt',
+                    icon: Icons.check_rounded,
+                    onPressed: () {
+                      final entered = double.tryParse(amt.text) ?? 0;
+                      if (entered <= 0) return;
+                      var left = entered;
+                      final allocs = <Map<String, dynamic>>[];
+                      for (final u in unpaid) {
+                        if (!selectedBills.contains(u.order.id) || left <= 0.005) continue;
+                        final take = left < u.due ? ((left * 100).round() / 100) : ((u.due * 100).round() / 100);
+                        if (take > 0) {
+                          allocs.add({'billId': u.order.id, 'billNo': u.order.invoiceNo, 'amount': take});
+                          left -= take;
+                        }
+                      }
+                      Navigator.pop(ctx, (amount: entered, mode: mode, reference: refNo.text.trim(), requireApproval: requireApproval, billAllocations: allocs));
+                    },
+                  ),
+                ]),
+              ),
             ),
-            const SizedBox(height: 14),
-            AppField(label: 'Reference / cheque no.', controller: refNo, icon: Icons.tag_rounded),
-            GradientButton(label: 'Save receipt', icon: Icons.check_rounded, onPressed: () => Navigator.pop(ctx, true)),
-          ]),
-        ),
+          );
+        },
       ),
     );
-    if (ok != true) return;
-    final a = double.tryParse(amt.text) ?? 0;
-    if (a <= 0) return;
+    if (res == null) return;
     try {
-      await ref.read(repoProvider).recordPayment(partyId: p.id, amount: a, mode: mode, reference: refNo.text.trim());
-      if (context.mounted) toast(context, 'Receipt of ${inr(a)} saved');
+      final out = await ref.read(repoProvider).recordPayment(
+            partyId: p.id,
+            amount: res.amount,
+            mode: res.mode,
+            reference: res.reference,
+            billAllocations: res.billAllocations,
+            requireApproval: isAdmin ? res.requireApproval : true,
+          );
+      final approval = (out['approval'] as String?) ?? (res.requireApproval ? 'pending' : 'approved');
+      final allocModels = res.billAllocations.map((e) => PaymentBillAllocation.fromMap(e)).toList();
+      if (!context.mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (dctx) => AlertDialog(
+          title: Text(approval == 'pending' ? 'Submitted for Approval' : 'Receipt Saved'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(
+              approval == 'pending'
+                  ? 'Payment of ${inr(res.amount)} (${res.mode}) recorded for ${p.name} and queued for Admin approval.'
+                  : 'Payment of ${inr(res.amount)} (${res.mode}) recorded for ${p.name}.',
+            ),
+            if (allocModels.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text('Bills: ${allocModels.map((b) => '${b.billNo} (${inr(b.amount)})').join(', ')}', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            ],
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dctx), child: const Text('Close')),
+            FilledButton.icon(
+              icon: const Icon(Icons.share_rounded, size: 18),
+              label: const Text('Share WhatsApp'),
+              onPressed: () {
+                Navigator.pop(dctx);
+                sharePaymentReceipt(
+                  p,
+                  amount: res.amount,
+                  mode: res.mode,
+                  date: DateTime.now(),
+                  reference: res.reference,
+                  bills: allocModels,
+                  approval: approval,
+                );
+              },
+            ),
+          ],
+        ),
+      );
     } catch (e) {
       if (context.mounted) toast(context, friendlyError(e), error: true);
     }
   }
+}
+
+Future<void> sharePaymentReceipt(
+  Party p, {
+  required double amount,
+  required String mode,
+  required DateTime date,
+  String reference = '',
+  List<PaymentBillAllocation> bills = const [],
+  String approval = 'approved',
+}) {
+  final lines = <String>[
+    'Dear ${p.name},',
+    if (approval == 'pending')
+      'Payment receipt of *${inr(amount)}* via $mode on ${fmtDate(date)} has been collected (Pending Admin Approval).'
+    else
+      'Payment receipt of *${inr(amount)}* via $mode on ${fmtDate(date)} has been received.',
+    if (reference.trim().isNotEmpty) 'Reference: ${reference.trim()}',
+    if (bills.isNotEmpty) 'Bills: ${bills.map((b) => '${b.billNo} (${inr(b.amount)})').join(', ')}',
+    'Current Outstanding: ${inr(p.outstanding)}',
+    'Thank you — Mediport Pharma Pvt. Ltd.',
+  ];
+  return SharePlus.instance.share(ShareParams(text: lines.join('\n'), subject: 'Payment Receipt — ${p.name}'));
 }
 
 Future<void> shareOutstanding(Party p) => SharePlus.instance.share(ShareParams(

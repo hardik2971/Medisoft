@@ -22,4 +22,4 @@ export { getDashboard, getReport } from "./reports";
 export { getAdminDashboard } from "./admin";
 export { decidePriceAlert, saveBatch, savePurchase } from "./purchases";
 export { getTargets } from "./targets";
-export { deleteBookEntry, onExpenseCreated, onExpenseDeleted, onExpenseUpdated, postBookEntry, updateBookEntry } from "./books";
+export { decidePaymentApproval, deleteBookEntry, onExpenseCreated, onExpenseDeleted, onExpenseUpdated, postBookEntry, updateBookEntry } from "./books";

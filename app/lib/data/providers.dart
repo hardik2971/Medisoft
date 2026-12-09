@@ -32,6 +32,7 @@ final areasProvider = StreamProvider<List<Area>>((ref) => ref.watch(repoProvider
 final doctorsProvider = StreamProvider<List<Doctor>>((ref) => ref.watch(repoProvider).doctors());
 final partiesProvider = StreamProvider<List<Party>>((ref) => ref.watch(repoProvider).parties());
 final productsProvider = StreamProvider<List<Product>>((ref) => ref.watch(repoProvider).products());
+final saleControlsProvider = StreamProvider<SaleControls>((ref) => ref.watch(repoProvider).saleControls());
 final usersProvider = StreamProvider<List<AppUser>>((ref) => ref.watch(repoProvider).users());
 final companiesProvider = StreamProvider<List<Company>>((ref) => ref.watch(repoProvider).companies());
 final categoriesProvider = StreamProvider<List<String>>((ref) => ref.watch(repoProvider).productCategories());
@@ -64,3 +65,38 @@ final expensesProvider = StreamProvider.autoDispose.family<List<Expense>, String
 });
 
 final invoiceSettingsProvider = FutureProvider.autoDispose<InvoiceSettings>((ref) => ref.watch(repoProvider).invoiceSettings());
+
+/// In-memory + Firestore-synced order drafts so accidental Back never loses an incomplete order.
+class LocalDraftsNotifier extends Notifier<List<OrderDraft>> {
+  @override
+  List<OrderDraft> build() => const [];
+
+  void upsert(OrderDraft d) {
+    state = [d, ...state.where((x) => x.id != d.id)];
+    ref.read(repoProvider).saveOrderDraft(d);
+  }
+
+  void remove(String id) {
+    state = state.where((x) => x.id != id).toList();
+    ref.read(repoProvider).deleteOrderDraft(id);
+  }
+}
+
+final localOrderDraftsProvider = NotifierProvider<LocalDraftsNotifier, List<OrderDraft>>(LocalDraftsNotifier.new);
+final remoteOrderDraftsProvider = StreamProvider.autoDispose<List<OrderDraft>>((ref) {
+  final uid = ref.watch(authStateProvider).value?.uid;
+  if (uid == null) return Stream.value(const []);
+  final scope = ref.watch(scopeMrIdProvider);
+  return ref.watch(repoProvider).orderDrafts(scope);
+});
+final orderDraftsProvider = Provider<List<OrderDraft>>((ref) {
+  final local = ref.watch(localOrderDraftsProvider);
+  final remote = ref.watch(remoteOrderDraftsProvider).value ?? const <OrderDraft>[];
+  final seen = <String>{};
+  final merged = <OrderDraft>[];
+  for (final d in [...local, ...remote]) {
+    if (d.items.isNotEmpty && seen.add(d.id)) merged.add(d);
+  }
+  merged.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  return merged;
+});
