@@ -86,7 +86,7 @@ export function OrderFlow({ order, onChanged, onEdit, onMessage }: { order: Doc;
           </button>
         )}
         {idx >= 1 && !cancelled && <button className="btn-ghost" onClick={() => printInvoice(order).catch((e) => onMessage(e.message))}><Printer className="size-4" /> Print invoice</button>}
-        {order.status === "pending" && onEdit && <button className="btn-ghost" onClick={onEdit}><Pencil className="size-4" /> Update</button>}
+        {!order.isReturn && onEdit && <button className="btn-ghost" onClick={onEdit}><Pencil className="size-4" /> {order.status === "pending" ? "Update" : "Edit bill"}</button>}
         {!cancelled && !order.isReturn && order.status !== "delivered" && (
           <button className="btn-danger" disabled={busy} onClick={() => confirm("Cancel this order? Stock and outstanding will be reversed.") && move("cancelled")}><XCircle className="size-4" /> Cancel</button>
         )}

@@ -150,7 +150,7 @@ export function Drawer({ open, onClose, title, subtitle, children, width = 560 }
   );
 }
 
-export function Modal({ open, onClose, title, subtitle, width, children }: { open: boolean; onClose: () => void; title: string; subtitle?: string; width?: number; children: ReactNode }) {
+export function Modal({ open, onClose, title, subtitle, width, fullScreen = false, children }: { open: boolean; onClose: () => void; title: string; subtitle?: string; width?: number; fullScreen?: boolean; children: ReactNode }) {
   useEffect(() => {
     if (!open) return;
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -160,18 +160,47 @@ export function Modal({ open, onClose, title, subtitle, width, children }: { ope
   return createPortal(
     <AnimatePresence>
       {open && (
-        <motion.div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-slate-900/30 p-4 backdrop-blur-[2px]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}>
-          <motion.div className="card my-auto max-h-[92vh] w-full max-w-lg overflow-y-auto bg-white p-4" style={width ? { maxWidth: width } : undefined} initial={{ scale: 0.94, y: 12 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.96, opacity: 0 }}
-            transition={{ type: "spring", stiffness: 320, damping: 26 }} onClick={(e) => e.stopPropagation()}>
-            <div className="mb-3 flex items-start justify-between gap-2">
-              <div>
-                <h3 className="text-base font-extrabold">{title}</h3>
-                {subtitle && <p className="text-xs text-muted">{subtitle}</p>}
+        <motion.div
+          className={clsx(
+            "fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-[2px]",
+            fullScreen ? "flex p-2 sm:p-3" : "grid place-items-center overflow-y-auto p-4",
+          )}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          onClick={onClose}
+        >
+          {fullScreen ? (
+            <motion.div
+              className="flex h-full w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+              initial={{ scale: 0.97, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.98, opacity: 0 }}
+              transition={{ type: "spring", stiffness: 320, damping: 28 }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-2 border-b border-line px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <h3 className="truncate text-base font-extrabold">{title}</h3>
+                  {subtitle && <p className="text-xs text-muted">{subtitle}</p>}
+                </div>
+                <button onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-slate-100 hover:text-ink" aria-label="Close"><X className="size-4" /></button>
               </div>
-              <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-slate-100"><X className="size-4" /></button>
-            </div>
-            {children}
-          </motion.div>
+              <div className="flex-1 overflow-y-auto px-4 py-3">{children}</div>
+            </motion.div>
+          ) : (
+            <motion.div className="card my-auto max-h-[92vh] w-full max-w-lg overflow-y-auto bg-white p-4" style={width ? { maxWidth: width } : undefined} initial={{ scale: 0.94, y: 12 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.96, opacity: 0 }}
+              transition={{ type: "spring", stiffness: 320, damping: 26 }} onClick={(e) => e.stopPropagation()}>
+              <div className="mb-3 flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-extrabold">{title}</h3>
+                  {subtitle && <p className="text-xs text-muted">{subtitle}</p>}
+                </div>
+                <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-slate-100"><X className="size-4" /></button>
+              </div>
+              {children}
+            </motion.div>
+          )}
         </motion.div>
       )}
     </AnimatePresence>,

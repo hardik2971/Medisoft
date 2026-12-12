@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { DataTable, type Column } from "../components/DataTable";
-import { RATE_LABEL, useForms } from "../components/Forms";
+import { PARTY_TAX_CATEGORIES, partyTaxCategoryLabel, partyTaxCategoryOf, RATE_LABEL, useForms } from "../components/Forms";
 import { BillPaymentModal } from "./Accounts";
 import { BatchList } from "./Purchase";
 import { Avatar, Badge, Card, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, StatCard, statusColor, Toast } from "../components/ui";
@@ -26,6 +26,7 @@ export function Parties() {
   const [open, setOpen] = useState<Doc | null>(null);
   const [params] = useSearchParams();
   const [type, setType] = useState("all");
+  const [taxCat, setTaxCat] = useState("all");
   const [appr, setAppr] = useState(params.get("approval") ?? "all");
   const drByParty = useMemo(() => {
     const m = new Map<string, string>();
@@ -35,11 +36,17 @@ export function Parties() {
     return m;
   }, [doctors.data]);
   const drName = (p: Doc) => String(p.relatedDoctorName || drByParty.get(p.id) || "");
-  const rows = useMemo(() => (data ?? []).filter((p) => p.active !== false && (type === "all" || p.partyType === type) && (appr === "all" || approvalOf(p) === appr)), [data, type, appr]);
+  const rows = useMemo(() => (data ?? []).filter((p) =>
+    p.active !== false &&
+    (type === "all" || p.partyType === type) &&
+    (taxCat === "all" || partyTaxCategoryOf(p.taxCategory, p.gstNo) === taxCat) &&
+    (appr === "all" || approvalOf(p) === appr),
+  ), [data, type, taxCat, appr]);
   const pendingCount = (data ?? []).filter((p) => approvalOf(p) === "pending").length;
   const cols: Column<Doc>[] = [
     { key: "name", label: "Party", render: (p) => <div className="flex items-center gap-3"><Avatar name={p.name} size={32} /><div><div className="font-semibold">{p.name}</div><div className="flex items-center gap-1 text-xs text-muted">{p.code}{approvalOf(p) !== "approved" && <Badge color={statusColor(approvalOf(p))}>{approvalOf(p) === "pending" ? "awaiting approval" : "rejected"}</Badge>}</div></div></div> },
     { key: "partyType", label: "Type", render: (p) => <Badge color={p.partyType === "Doctor" ? "violet" : p.partyType === "Hospital" ? "blue" : "gray"}>{p.partyType}</Badge> },
+    { key: "taxCategory", label: "Billing", value: (p) => partyTaxCategoryLabel(p.taxCategory, p.gstNo), render: (p) => { const c = partyTaxCategoryOf(p.taxCategory, p.gstNo); return <Badge color={c === "tax_party" ? "blue" : c === "retail_bank" ? "emerald" : "gray"}>{partyTaxCategoryLabel(p.taxCategory, p.gstNo)}</Badge>; } },
     { key: "relatedDoctorName", label: "Doctor", value: (p) => drName(p), render: (p) => (drName(p) ? <span className="font-medium text-violet-700">{drName(p)}</span> : "—") },
     { key: "areaName", label: "Area" },
     { key: "mrName", label: "Salesman" },
@@ -71,6 +78,10 @@ export function Parties() {
           </select>
           <select className="input w-auto py-2" value={type} onChange={(e) => setType(e.target.value)}>
             <option value="all">All types</option><option>Medical</option><option>Doctor</option><option>Hospital</option>
+          </select>
+          <select className="input w-auto py-2" value={taxCat} onChange={(e) => setTaxCat(e.target.value)}>
+            <option value="all">All billing types</option>
+            {PARTY_TAX_CATEGORIES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
           </div>
         } />

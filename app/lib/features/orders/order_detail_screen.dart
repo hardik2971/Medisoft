@@ -37,7 +37,7 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
       subtitle: o == null ? null : '${o.billNo.isEmpty ? '' : 'Bill ${o.billNo} · '}${fmtDateTime(o.createdAt)}',
       actions: [
         if (o != null) IconButton(icon: const Icon(Icons.ios_share_rounded), onPressed: () => _share(o)),
-        if (o != null && o.status == OrderStatus.pending) IconButton(icon: const Icon(Icons.edit_rounded), onPressed: () => context.push('/order/new', extra: o)),
+        if (o != null && (o.status == OrderStatus.pending || isAdmin)) IconButton(icon: const Icon(Icons.edit_rounded), onPressed: () => context.push('/order/new', extra: o)),
       ],
       bottom: o == null || !isAdmin || (next == null && !canCancel)
           ? null

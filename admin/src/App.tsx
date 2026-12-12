@@ -9,6 +9,7 @@ import { Skeleton } from "./components/ui";
 import Login from "./pages/Login";
 
 const Dashboard = lazy(() => import("./pages/Dashboard"));
+const DrReward = lazy(() => import("./pages/DrReward"));
 const Reports = lazy(() => import("./pages/Reports"));
 const Sales = import("./pages/Sales");
 const Masters = import("./pages/Masters");
@@ -76,6 +77,7 @@ export default function App() {
             <Route path="batches" element={page(<Batches />)} />
             <Route path="doctors" element={page(<Doctors />)} />
             <Route path="commission" element={page(<Commission />)} />
+            <Route path="dr-reward" element={page(<DrReward />)} />
             <Route path="team" element={page(<Team />)} />
             <Route path="areas" element={page(<Areas />)} />
             <Route path="companies" element={page(<Companies />)} />

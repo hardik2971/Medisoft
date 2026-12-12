@@ -382,6 +382,7 @@ class Party {
   final String scheme; // e.g. "10+1", empty = none
   final String approval; // pending / approved / rejected (missing = approved)
   final String partyType; // medical / doctor / hospital
+  final String taxCategory; // retail_party / tax_party / retail_bank
   final String relatedDoctorId;
   final String relatedDoctorName;
   final String mrId;
@@ -407,6 +408,7 @@ class Party {
     this.scheme = '',
     this.approval = 'approved',
     this.partyType = 'Medical',
+    this.taxCategory = 'retail_party',
     this.relatedDoctorId = '',
     this.relatedDoctorName = '',
     this.mrId = '',
@@ -440,6 +442,9 @@ class Party {
       scheme: _s(m['scheme']).trim(),
       approval: appr == 'pending' || appr == 'rejected' ? appr : 'approved',
       partyType: _s(m['partyType']).isEmpty ? 'Medical' : _s(m['partyType']),
+      taxCategory: _s(m['gstNo']).isNotEmpty
+          ? 'tax_party'
+          : (const ['retail_party', 'tax_party', 'retail_bank'].contains(_s(m['taxCategory'])) ? _s(m['taxCategory']) : 'retail_party'),
       relatedDoctorId: _s(m['relatedDoctorId']),
       relatedDoctorName: _s(m['relatedDoctorName']),
       mrId: _s(m['mrId']),
@@ -468,6 +473,7 @@ class Party {
         'rateType': rateType.name,
         'scheme': scheme,
         'partyType': partyType,
+        'taxCategory': gstNo.trim().isNotEmpty ? 'tax_party' : taxCategory,
         'relatedDoctorId': relatedDoctorId,
         'relatedDoctorName': relatedDoctorName,
         'mrId': mrId,

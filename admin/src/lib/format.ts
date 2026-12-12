@@ -154,16 +154,25 @@ export function buildPaymentWhatsAppText(opts: {
   isSupplier?: boolean;
   remainingOutstanding?: number;
 }) {
+  const statusLine = opts.pending
+    ? (opts.isSupplier ? "⏳ *Payment Submitted (Pending Approval)*" : "⏳ *Receipt Recorded (Pending Admin Approval)*")
+    : (opts.isSupplier ? "✅ *Payment Confirmed*" : "✅ *Payment Receipt Confirmed*");
   const lines = [
-    `Dear ${opts.partyName},`,
-    opts.isSupplier
-      ? `Payment of *${inr(opts.amount)}* has been recorded${opts.pending ? " (pending approval)" : ""}.`
-      : `Thank you! Payment receipt of *${inr(opts.amount)}* has been recorded${opts.pending ? " (awaiting admin approval)" : ""}.`,
+    "*MEDIPORT PHARMA PVT. LTD.*",
+    statusLine,
+    "────────────────────",
+    `${opts.isSupplier ? "Supplier" : "Party"}: *${opts.partyName}*`,
     `Date: ${fmtDate(opts.date ?? new Date())}`,
-    opts.mode ? `Mode: ${opts.mode}${opts.reference ? ` (${opts.reference})` : ""}` : "",
-    opts.bills?.length ? `Bills: ${opts.bills.map((b) => `${b.billNo} (${inr(b.amount)})`).join(", ")}` : "",
-    opts.remainingOutstanding !== undefined ? `${opts.isSupplier ? "Balance payable" : "Remaining balance"}: *${inr(Math.max(0, opts.remainingOutstanding))}*` : "",
-    "— Mediport Pharma",
+    `Amount: *${inr(opts.amount)}*`,
+    opts.mode ? `Mode: ${opts.mode}${opts.reference ? ` (Ref: ${opts.reference})` : ""}` : "",
+    opts.bills?.length
+      ? `Settled Bills:\n${opts.bills.map((b) => `• ${b.billNo} — ${inr(b.amount)}`).join("\n")}`
+      : "",
+    opts.remainingOutstanding !== undefined
+      ? `${opts.isSupplier ? "Balance Payable" : "Current Outstanding"}: *${inr(Math.max(0, opts.remainingOutstanding))}*`
+      : "",
+    "────────────────────",
+    "Thank you!",
   ];
   return lines.filter(Boolean).join("\n");
 }

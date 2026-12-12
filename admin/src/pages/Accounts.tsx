@@ -4,7 +4,7 @@ import { motion } from "framer-motion";
 import {
   ArrowDownCircle, ArrowLeftRight, ArrowUpCircle, Banknote, CheckCircle2, Clock3, Copy, Download, Landmark, MessageCircle, Minus, Pencil, Plus, ReceiptText, Save, Settings2, Tags, Target, Trash2, Wallet, XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { DataTable, DateRange, type Column } from "../components/DataTable";
@@ -69,10 +69,12 @@ export function Expenses() {
   const [typeFilter, setTypeFilter] = useState<"all" | "receipt" | "payment">("all");
   const [bankAccId, setBankAccId] = useState("");
   const [catFilter, setCatFilter] = useState<string[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [view, setView] = useState<"entries" | "ledger">("entries");
 
   const [modal, setModal] = useState<{ mode: EntryModalMode; entry?: UnifiedEntry } | null>(null);
   const [catModal, setCatModal] = useState(false);
+  const [editCatId, setEditCatId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const toggleCat = (id: string) => setCatFilter((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
@@ -83,10 +85,14 @@ export function Expenses() {
   const cashAccs = useMemo(() => (accounts.data ?? []).filter((a) => a.book === "cash" && a.active !== false), [accounts.data]);
   const bankAccs = useMemo(() => (accounts.data ?? []).filter((a) => a.book === "bank" && a.active !== false), [accounts.data]);
   const catList = useMemo(() => (cats.data ?? []).filter((c) => c.active !== false).sort((a, b) => (a.order ?? 99) - (b.order ?? 99) || String(a.name).localeCompare(String(b.name))), [cats.data]);
+  const catById = useMemo(() => new Map(catList.map((c) => [c.id, c])), [catList]);
 
   // Combine bookEntries (canonical Cash & Bank ledger) with any legacy unlinked expense docs.
   const allEntries = useMemo<UnifiedEntry[]>(() => {
-    const bookDocs = (booksQ.data ?? []) as UnifiedEntry[];
+    const bookDocs: UnifiedEntry[] = ((booksQ.data ?? []) as UnifiedEntry[]).map((b) => ({
+      ...b,
+      accountAltName: b.accountAltName || (b.accountKind === "expense" ? String(catById.get(String(b.accountId))?.altName ?? "") : ""),
+    }));
     const linkedExpIds = new Set(bookDocs.map((b) => String(b.expenseId || "")).filter(Boolean));
     const extras: UnifiedEntry[] = (expensesQ.data ?? [])
       .filter((e) => !e.bookEntryId && !linkedExpIds.has(e.id))
@@ -104,8 +110,10 @@ export function Expenses() {
           accountKind: "expense",
           accountId: e.categoryId,
           accountName: e.categoryName,
+          accountAltName: String(catById.get(String(e.categoryId))?.altName ?? ""),
           accountGroup: "Office Expense",
-          narration: [e.paidTo, e.note].filter(Boolean).join(" · "),
+          paidTo: e.paidTo || "",
+          narration: String(e.note || ""),
           mode: e.mode || "Cash",
           chequeNo: "",
           voucherNo: "",
@@ -119,7 +127,7 @@ export function Expenses() {
         ? (toDate(a.date)?.getTime() ?? 0) - (toDate(b.date)?.getTime() ?? 0)
         : a.dateKey < b.dateKey ? -1 : 1,
     );
-  }, [booksQ.data, expensesQ.data]);
+  }, [booksQ.data, expensesQ.data, catById]);
 
   const calc = useMemo(() => {
     const scoped = allEntries.filter((e) => e.book === "cash" || !bankAccId || e.accountBookId === bankAccId);
@@ -149,11 +157,12 @@ export function Expenses() {
     const bankReceipts = sumBook("bank", "receipt");
     const bankExpenses = sumBook("bank", "payment");
 
-    // Separate daily charts for Cash and Bank (Receipts vs Expense)
-    const buildChart = (b: Book) => {
+    // Separate daily charts for Cash, Bank & Combined Office Expenses
+    const buildChart = (b: Book | "all", onlyOffice = false) => {
       const m = new Map<string, { day: string; label: string; receipts: number; expenses: number }>();
       for (const e of inRange) {
-        if (e.book !== b) continue;
+        if (b !== "all" && e.book !== b) continue;
+        if (onlyOffice && e.accountKind !== "expense") continue;
         const row = m.get(e.dateKey) ?? { day: e.dateKey, label: fmtDate(e.dateKey), receipts: 0, expenses: 0 };
         if (e.type === "receipt") row.receipts += Number(e.amount) || 0;
         else row.expenses += Number(e.amount) || 0;
@@ -162,11 +171,24 @@ export function Expenses() {
       return [...m.values()].sort((a, b2) => a.day.localeCompare(b2.day));
     };
 
-    // Category summary across expense-kind entries (separated by Cash & Bank)
-    const catMap = new Map<string, { id: string; name: string; cashIn: number; cashOut: number; bankIn: number; bankOut: number }>();
+    const officeEntries = inRange.filter((e) => e.accountKind === "expense");
+    const officeCashExpenses = officeEntries.filter((e) => e.book === "cash" && e.type === "payment").reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const officeBankExpenses = officeEntries.filter((e) => e.book === "bank" && e.type === "payment").reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const officeTotalReceipts = officeEntries.filter((e) => e.type === "receipt").reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const officeTotalExpenses = officeCashExpenses + officeBankExpenses;
+
+    // Category summary across expense-kind entries (separated by Cash & Bank + combined total)
+    const catMap = new Map<string, { id: string; name: string; altName: string; cashIn: number; cashOut: number; bankIn: number; bankOut: number }>();
     for (const e of inRange) {
       if (e.accountKind !== "expense" || !e.accountId) continue;
-      const cur = catMap.get(String(e.accountId)) ?? { id: String(e.accountId), name: String(e.accountName || "Other"), cashIn: 0, cashOut: 0, bankIn: 0, bankOut: 0 };
+      const cid = String(e.accountId);
+      const catDoc = catById.get(cid);
+      const cur = catMap.get(cid) ?? {
+        id: cid,
+        name: String(catDoc?.name || e.accountName || "Other"),
+        altName: String(catDoc?.altName || e.accountAltName || ""),
+        cashIn: 0, cashOut: 0, bankIn: 0, bankOut: 0,
+      };
       const amt = Number(e.amount) || 0;
       if (e.book === "cash") {
         if (e.type === "receipt") cur.cashIn += amt;
@@ -207,12 +229,17 @@ export function Expenses() {
       totalExpenses: cashExpenses + bankExpenses,
       cashChart: buildChart("cash"),
       bankChart: buildChart("bank"),
+      combinedOfficeChart: buildChart("all", true),
+      officeCashExpenses,
+      officeBankExpenses,
+      officeTotalReceipts,
+      officeTotalExpenses,
       byCat,
       filtered,
       openingShown: bookFilter === "cash" ? cashOpening : bookFilter === "bank" ? bankOpening : cashOpening + bankOpening,
       closingShown: bookFilter === "cash" ? cashOpening + cashReceipts - cashExpenses : bookFilter === "bank" ? bankOpening + bankReceipts - bankExpenses : (cashOpening + cashReceipts - cashExpenses) + (bankOpening + bankReceipts - bankExpenses),
     };
-  }, [allEntries, cashAccs, bankAccs, bankAccId, startKey, endKey, bookFilter, typeFilter, catFilter]);
+  }, [allEntries, cashAccs, bankAccs, bankAccId, startKey, endKey, bookFilter, typeFilter, catFilter, catById]);
 
   const remove = async (e: UnifiedEntry) => {
     if (!confirm(`Delete this ${e.book} ${e.type === "receipt" ? "receipt" : "expense"} of ${inr(e.amount)}?`)) return;
@@ -231,11 +258,22 @@ export function Expenses() {
 
   const addCat = async (f: FormData) => {
     const name = String(f.get("name") ?? "").trim();
+    const altName = String(f.get("altName") ?? "").trim();
     if (!name) return;
-    await setDoc(doc(db, "expenseCategories", name.toLowerCase().replace(/[^a-z0-9]+/g, "-")), { name, order: 99, active: true });
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || `cat-${Date.now()}`;
+    await setDoc(doc(db, "expenseCategories", id), { name, altName, order: 99, active: true }, { merge: true });
     notifyChanged("expenseCategories");
-    setCatModal(false);
     setToast(`Category "${name}" added`);
+  };
+
+  const saveCatEdit = async (id: string, f: FormData) => {
+    const name = String(f.get("name") ?? "").trim();
+    const altName = String(f.get("altName") ?? "").trim();
+    if (!name) return;
+    await updateDoc(doc(db, "expenseCategories", id), { name, altName });
+    notifyChanged("expenseCategories");
+    setEditCatId(null);
+    setToast(`Category "${name}" updated`);
   };
 
   const exportCsv = () =>
@@ -247,7 +285,9 @@ export function Expenses() {
         type: e.type === "receipt" ? "Receipt" : "Expense",
         voucher: e.voucherNo || "",
         account: e.accountName || "",
+        altName: e.accountAltName || catById.get(String(e.accountId))?.altName || "",
         group: e.accountGroup || "",
+        paidTo: e.paidTo || "",
         mode: e.mode || "",
         ref: e.chequeNo || "",
         narration: e.narration || "",
@@ -255,10 +295,35 @@ export function Expenses() {
         expense: e.type === "payment" ? e.amount : "",
         source: srcLabel(e.source),
       })),
-      ["date", "book", "type", "voucher", "account", "group", "mode", "ref", "narration", "receipt", "expense", "source"].map((k) => ({ key: k, label: k })),
+      ["date", "book", "type", "voucher", "account", "altName", "group", "paidTo", "mode", "ref", "narration", "receipt", "expense", "source"].map((k) => ({ key: k, label: k })),
     );
 
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedRowsStats = useMemo(() => {
+    const picked = calc.filtered.filter((e) => selectedIdSet.has(e.id));
+    if (!picked.length) return null;
+    const rec = picked.filter((e) => e.type === "receipt").reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const exp = picked.filter((e) => e.type === "payment").reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    return { count: picked.length, rec, exp, net: rec - exp };
+  }, [calc.filtered, selectedIdSet]);
+
   const cols: Column<UnifiedEntry>[] = [
+    {
+      key: "_select",
+      label: "Sel",
+      width: 38,
+      value: (e) => (selectedIdSet.has(e.id) ? 1 : 0),
+      render: (e) => (
+        <input
+          type="checkbox"
+          checked={selectedIdSet.has(e.id)}
+          onClick={(ev) => ev.stopPropagation()}
+          onChange={() => setSelectedIds((cur) => (cur.includes(e.id) ? cur.filter((x) => x !== e.id) : [...cur, e.id]))}
+          aria-label="Select entry"
+          className="size-4 cursor-pointer accent-brand-600"
+        />
+      ),
+    },
     { key: "date", label: "Date", value: (e) => `${e.dateKey}|${toDate(e.date)?.getTime() ?? 0}`, render: (e) => <span className="text-xs font-medium">{fmtDate(e.date ?? e.dateKey)}{e.voucherNo && <div className="text-muted">{e.voucherNo}</div>}</span> },
     {
       key: "book",
@@ -286,12 +351,29 @@ export function Expenses() {
     {
       key: "accountName",
       label: "Particulars",
-      render: (e) => (
-        <div className="max-w-72 whitespace-normal">
-          <div className="truncate font-semibold">{e.accountName || "—"}</div>
-          <div className="truncate text-xs text-muted">{[e.accountGroup, e.narration].filter(Boolean).join(" · ") || "—"}</div>
-        </div>
-      ),
+      value: (e) => [
+        e.accountName,
+        e.accountAltName || catById.get(String(e.accountId))?.altName,
+        e.accountGroup,
+        e.paidTo,
+        e.narration,
+        e.mode,
+        e.chequeNo,
+      ].filter(Boolean).join(" "),
+      render: (e) => {
+        const alt = String(e.accountAltName || (e.accountKind === "expense" ? catById.get(String(e.accountId))?.altName : "") || "");
+        return (
+          <div className="max-w-72 whitespace-normal">
+            <div className="truncate font-semibold">
+              {e.accountName || "—"}
+              {alt && <span className="ml-1.5 text-xs font-medium text-brand-700">({alt})</span>}
+            </div>
+            <div className="truncate text-xs text-muted">
+              {[e.accountGroup, e.paidTo && `${e.type === "receipt" ? "From" : "Paid to"}: ${e.paidTo}`, e.narration].filter(Boolean).join(" · ") || "—"}
+            </div>
+          </div>
+        );
+      },
     },
     {
       key: "mode",
@@ -310,7 +392,7 @@ export function Expenses() {
     {
       key: "actions",
       label: "",
-      render: (e) => !String(e.source ?? "").startsWith("NeoSoft") && (
+      render: (e) => (
         <div className="flex items-center justify-end gap-1">
           {(e.accountKind === "party" || e.accountKind === "supplier") && (
             <button type="button" title="Share on WhatsApp" className="rounded-lg p-1.5 text-emerald-600 hover:bg-emerald-50" onClick={(ev) => { ev.stopPropagation(); shareEntryWhatsApp(e); }}>
@@ -456,8 +538,8 @@ export function Expenses() {
         />
       </div>
 
-      {/* Separate Graphs for Cash and Bank (Receipts & Expense) */}
-      <div className="mb-5 grid gap-5 lg:grid-cols-2">
+      {/* Cash, Bank & Combined Office Expense Graphs */}
+      <div className="mb-5 grid gap-5 lg:grid-cols-3">
         <Card className="p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -467,11 +549,11 @@ export function Expenses() {
             <span className="font-extrabold text-rose-600 tabular-nums">−{inr(calc.cashExpenses)}</span>
           </div>
           {calc.cashChart.length > 0 ? (
-            <ResponsiveContainer width="100%" height={240}>
+            <ResponsiveContainer width="100%" height={220}>
               <BarChart data={calc.cashChart}>
                 <CartesianGrid strokeDasharray="4 4" stroke="#eef2f7" vertical={false} />
                 <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
-                <YAxis tickFormatter={(v) => inrShort(v)} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={86} />
+                <YAxis tickFormatter={(v) => inrShort(v)} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={72} />
                 <Tooltip formatter={(v) => inr(v as number)} contentStyle={{ borderRadius: 12 }} cursor={{ fill: "rgb(16 185 129 / 0.08)" }} />
                 <Legend />
                 <Bar dataKey="receipts" name="Cash Receipt (+)" fill="#10b981" radius={[5, 5, 0, 0]} />
@@ -492,11 +574,11 @@ export function Expenses() {
             <span className="font-extrabold text-rose-600 tabular-nums">−{inr(calc.bankExpenses)}</span>
           </div>
           {calc.bankChart.length > 0 ? (
-            <ResponsiveContainer width="100%" height={240}>
+            <ResponsiveContainer width="100%" height={220}>
               <BarChart data={calc.bankChart}>
                 <CartesianGrid strokeDasharray="4 4" stroke="#eef2f7" vertical={false} />
                 <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
-                <YAxis tickFormatter={(v) => inrShort(v)} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={86} />
+                <YAxis tickFormatter={(v) => inrShort(v)} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={72} />
                 <Tooltip formatter={(v) => inr(v as number)} contentStyle={{ borderRadius: 12 }} cursor={{ fill: "rgb(14 165 233 / 0.08)" }} />
                 <Legend />
                 <Bar dataKey="receipts" name="Bank Receipt (+)" fill="#0ea5e9" radius={[5, 5, 0, 0]} />
@@ -505,6 +587,35 @@ export function Expenses() {
             </ResponsiveContainer>
           ) : (
             <Empty title="No bank receipts or expenses" message={`No bank entries in ${period}`} icon={Landmark} />
+          )}
+        </Card>
+
+        <Card className="border-violet-200/70 p-5" delay={0.1}>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 font-bold text-ink"><Wallet className="size-4 text-violet-600" /> Office Expense (Combined)</span>
+            </div>
+            <span className="font-extrabold text-rose-600 tabular-nums">−{inr(calc.officeTotalExpenses)}</span>
+          </div>
+          <div className="mb-3 flex flex-wrap gap-3 text-xs text-muted">
+            <span>Cash: <b className="text-rose-600">−{inr(calc.officeCashExpenses)}</b></span>
+            <span>Bank: <b className="text-rose-600">−{inr(calc.officeBankExpenses)}</b></span>
+            {calc.officeTotalReceipts > 0 && <span>Receipts: <b className="text-emerald-600">+{inr(calc.officeTotalReceipts)}</b></span>}
+          </div>
+          {calc.combinedOfficeChart.length > 0 ? (
+            <ResponsiveContainer width="100%" height={198}>
+              <BarChart data={calc.combinedOfficeChart}>
+                <CartesianGrid strokeDasharray="4 4" stroke="#eef2f7" vertical={false} />
+                <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                <YAxis tickFormatter={(v) => inrShort(v)} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={72} />
+                <Tooltip formatter={(v) => inr(v as number)} contentStyle={{ borderRadius: 12 }} cursor={{ fill: "rgb(139 92 246 / 0.08)" }} />
+                <Legend />
+                <Bar dataKey="receipts" name="Receipt (+)" fill="#10b981" radius={[5, 5, 0, 0]} />
+                <Bar dataKey="expenses" name="Combined Expense (−)" fill="#8b5cf6" radius={[5, 5, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          ) : (
+            <Empty title="No office expenses" message={`No category entries in ${period}`} icon={Wallet} />
           )}
         </Card>
       </div>
@@ -535,16 +646,20 @@ export function Expenses() {
                   <div className="text-[11px] font-extrabold tracking-wide text-brand-700 uppercase">Selected categories total ({selectedCatStats.names.length})</div>
                   <div className="truncate text-xs font-semibold text-ink">{selectedCatStats.names.join(" + ")}</div>
                 </div>
-                <div className="flex items-center gap-4">
-                  {selectedCatStats.rec > 0 && (
-                    <div className="text-right">
-                      <div className="text-[10px] font-bold text-muted uppercase">Receipts</div>
-                      <div className="font-extrabold text-emerald-600 tabular-nums">+{inr(selectedCatStats.rec)}</div>
-                    </div>
-                  )}
+                <div className="flex flex-wrap items-center gap-4">
+                  <div className="text-right">
+                    <div className="text-[10px] font-bold text-muted uppercase">Total Receipt</div>
+                    <div className="text-sm font-extrabold text-emerald-600 tabular-nums">+{inr(selectedCatStats.rec)}</div>
+                  </div>
                   <div className="text-right">
                     <div className="text-[10px] font-bold text-muted uppercase">Total Expense</div>
                     <div className="text-base font-extrabold text-rose-600 tabular-nums">−{inr(selectedCatStats.exp)}</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[10px] font-bold text-muted uppercase">Net</div>
+                    <div className={clsx("text-sm font-extrabold tabular-nums", selectedCatStats.rec - selectedCatStats.exp >= 0 ? "text-emerald-700" : "text-rose-700")}>
+                      {selectedCatStats.rec - selectedCatStats.exp >= 0 ? `+${inr(selectedCatStats.rec - selectedCatStats.exp)}` : `−${inr(Math.abs(selectedCatStats.rec - selectedCatStats.exp))}`}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -560,7 +675,10 @@ export function Expenses() {
                     className={clsx("flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition", selected ? "border-brand-400 bg-brand-50 ring-1 ring-brand-200" : "border-line hover:bg-slate-50")}>
                     <span className="size-2.5 shrink-0 rounded-full" style={{ background: COLORS[i % COLORS.length] }} />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold">{c.name}</div>
+                      <div className="truncate text-sm font-semibold">
+                        {c.name}
+                        {c.altName && <span className="ml-1.5 text-xs font-medium text-brand-700">({c.altName})</span>}
+                      </div>
                       {v && (v.cashOut > 0 || v.bankOut > 0) && (
                         <div className="text-[11px] text-muted">
                           {v.cashOut > 0 && `Cash −${inrShort(v.cashOut)}`}
@@ -581,14 +699,28 @@ export function Expenses() {
 
       {/* Unified Entries / Day Book */}
       {error && <ErrorBox error={error} />}
+      {selectedRowsStats && view === "entries" && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand-200 bg-brand-50/80 px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-extrabold text-brand-800 uppercase">Selected ({selectedRowsStats.count})</span>
+            <button type="button" className="text-xs font-semibold text-brand-700 underline" onClick={() => setSelectedIds(calc.filtered.map((e) => e.id))}>Select all ({calc.filtered.length})</button>
+            <button type="button" className="text-xs font-semibold text-muted underline" onClick={() => setSelectedIds([])}>Clear</button>
+          </div>
+          <div className="flex flex-wrap items-center gap-5 text-sm">
+            <div><span className="text-xs text-muted">Total Receipt: </span><b className="text-emerald-600 tabular-nums">+{inr(selectedRowsStats.rec)}</b></div>
+            <div><span className="text-xs text-muted">Total Expense: </span><b className="text-rose-600 tabular-nums">−{inr(selectedRowsStats.exp)}</b></div>
+            <div><span className="text-xs text-muted">Net: </span><b className={clsx("tabular-nums", selectedRowsStats.net >= 0 ? "text-emerald-700" : "text-rose-700")}>{selectedRowsStats.net >= 0 ? `+${inr(selectedRowsStats.net)}` : `−${inr(Math.abs(selectedRowsStats.net))}`}</b></div>
+          </div>
+        </div>
+      )}
       {view === "entries" ? (
         <DataTable
           rows={booksQ.data || expensesQ.data ? calc.filtered : null}
           columns={cols}
-          onRowClick={(e) => { if (!String(e.source ?? "").startsWith("NeoSoft")) setModal({ mode: e.type, entry: e }); }}
+          onRowClick={(e) => setModal({ mode: e.type, entry: e })}
           exportName={`expense_${startKey}_${endKey}`}
           initialSort={{ key: "date", dir: "desc" }}
-          searchPlaceholder="Search category, party, narration, cheque / UTR no…"
+          searchPlaceholder="Search category, second name, party, paid to, narration, cheque / UTR no…"
           toolbar={
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
@@ -611,7 +743,7 @@ export function Expenses() {
           footer={(r) => {
             const rec = r.filter((e) => e.type === "receipt").reduce((s, e) => s + (Number(e.amount) || 0), 0);
             const exp = r.filter((e) => e.type === "payment").reduce((s, e) => s + (Number(e.amount) || 0), 0);
-            return <span className="font-semibold text-ink">Receipts +{inr(rec)} · Expenses −{inr(exp)} · Net {inr(rec - exp)}</span>;
+            return <span className="font-semibold text-ink">Total Receipt <b className="text-emerald-600">+{inr(rec)}</b> · Total Expense <b className="text-rose-600">−{inr(exp)}</b> · Net {inr(rec - exp)}</span>;
           }}
         />
       ) : (
@@ -695,11 +827,33 @@ export function Expenses() {
         )}
       </Modal>
 
-      <Modal open={catModal} onClose={() => setCatModal(false)} title="Expense categories">
-        <div className="mb-4 flex flex-wrap gap-1.5">{catList.map((c) => <Badge key={c.id} color="violet">{c.name}</Badge>)}</div>
-        <form onSubmit={(e) => { e.preventDefault(); addCat(new FormData(e.currentTarget)); }} className="flex gap-2">
-          <input name="name" className="input" placeholder="New category name" required />
-          <button className="btn-primary"><Plus className="size-4" /> Add</button>
+      <Modal open={catModal} onClose={() => { setCatModal(false); setEditCatId(null); }} width={640} title="Expense categories & Second names">
+        <div className="mb-4 max-h-64 space-y-1.5 overflow-y-auto pr-1">
+          {catList.map((c) => (
+            editCatId === c.id ? (
+              <form key={c.id} onSubmit={(e) => { e.preventDefault(); saveCatEdit(c.id, new FormData(e.currentTarget)); }} className="flex flex-wrap items-center gap-2 rounded-xl border border-brand-300 bg-brand-50/50 p-2">
+                <input name="name" defaultValue={c.name} className="input min-w-36 flex-1 py-1.5 text-sm" placeholder="Primary name" required />
+                <input name="altName" defaultValue={c.altName ?? ""} className="input min-w-36 flex-1 py-1.5 text-sm" placeholder="Second name (બીજું નામ)" />
+                <button className="btn-primary py-1.5 text-xs">Save</button>
+                <button type="button" className="btn-ghost py-1.5 text-xs" onClick={() => setEditCatId(null)}>Cancel</button>
+              </form>
+            ) : (
+              <div key={c.id} className="flex items-center justify-between gap-2 rounded-xl border border-line bg-slate-50/70 px-3 py-2 text-sm">
+                <div className="min-w-0 flex-1">
+                  <span className="font-semibold text-ink">{c.name}</span>
+                  {c.altName && <span className="ml-2 rounded-md bg-violet-50 px-2 py-0.5 text-xs font-semibold text-violet-700">{c.altName}</span>}
+                </div>
+                <button type="button" className="rounded-lg p-1 text-slate-400 hover:bg-white hover:text-brand-700" onClick={() => setEditCatId(c.id)} title="Edit category / second name">
+                  <Pencil className="size-3.5" />
+                </button>
+              </div>
+            )
+          ))}
+        </div>
+        <form onSubmit={(e) => { e.preventDefault(); addCat(new FormData(e.currentTarget)); e.currentTarget.reset(); }} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <input name="name" className="input" placeholder="Category name *" required />
+          <input name="altName" className="input" placeholder="Second name (બીજું નામ)" />
+          <button className="btn-primary"><Plus className="size-4" /> Add category</button>
         </form>
       </Modal>
 
@@ -1066,11 +1220,14 @@ function ExpenseEntryForm({
   const parties = useCollection("parties");
   const suppliers = useCollection("suppliers");
   const ledgers = useCollection("ledgers");
+  const bookEntriesQ = useCollection("bookEntries");
 
   const isContraInit = initialEntry?.accountGroup === "Contra";
   const [kind, setKind] = useState<EntryModalMode>(isContraInit ? "contra" : (initialEntry?.type ?? initialKind));
   const [book, setBook] = useState<Book>(initialEntry?.book ?? "cash");
   const [bankId, setBankId] = useState(() => initialEntry?.accountBookId || (bankAccs.find((a) => a.isDefault) ?? bankAccs[0])?.id || "");
+  const [autoBookHint, setAutoBookHint] = useState<string | null>(null);
+  const lastAutoKeyRef = useRef<string>("");
   const [contraDir, setContraDir] = useState<"cashToBank" | "bankToCash">(
     isContraInit && initialEntry?.book === "bank" ? "bankToCash" : "cashToBank",
   );
@@ -1086,6 +1243,7 @@ function ExpenseEntryForm({
   const [modeVal, setModeVal] = useState<string>(initialEntry?.mode && initialEntry.mode !== "Cash" ? String(initialEntry.mode) : "UPI");
   const [chequeNo, setChequeNo] = useState<string>(String(initialEntry?.chequeNo ?? ""));
   const [paidTo, setPaidTo] = useState<string>(() => {
+    if (initialEntry?.paidTo) return String(initialEntry.paidTo);
     const raw = String(initialEntry?.narration ?? "");
     return initialEntry?._fromExpenseOnly && raw.includes(" · ") ? raw.split(" · ")[0] : "";
   });
@@ -1093,6 +1251,7 @@ function ExpenseEntryForm({
     const raw = String(initialEntry?.narration ?? "");
     return initialEntry?._fromExpenseOnly && raw.includes(" · ") ? raw.split(" · ").slice(1).join(" · ") : raw;
   });
+  const [isAdvance, setIsAdvance] = useState(Boolean(initialEntry?.isAdvance));
   const [requireApproval, setRequireApproval] = useState(false);
   const [savedReceipt, setSavedReceipt] = useState<{
     partyName: string;
@@ -1159,11 +1318,48 @@ function ExpenseEntryForm({
     return () => { alive = false; };
   }, [accKind, accountId, kind]);
 
+  useEffect(() => {
+    if (initialEntry || kind === "contra" || !accountId) {
+      if (!accountId) setAutoBookHint(null);
+      return;
+    }
+    if (!bookEntriesQ.data) return;
+    const autoKey = `${accKind}:${accountId}`;
+    if (lastAutoKeyRef.current === autoKey) return;
+    lastAutoKeyRef.current = autoKey;
+
+    const matches = bookEntriesQ.data
+      .filter((e) => String(e.accountId ?? "") === accountId && e.accountGroup !== "Contra" && (e.book === "cash" || e.book === "bank"))
+      .sort((a, b) => (toDate(b.createdAt ?? b.date)?.getTime() ?? 0) - (toDate(a.createdAt ?? a.date)?.getTime() ?? 0));
+
+    if (matches.length > 0) {
+      const last = matches[0];
+      const lastBook: Book = last.book === "bank" ? "bank" : "cash";
+      setBook(lastBook);
+      if (lastBook === "bank") {
+        if (last.accountBookId) setBankId(String(last.accountBookId));
+        if (last.mode && String(last.mode) !== "Cash") setModeVal(String(last.mode));
+      }
+      setAutoBookHint(`Auto-selected ${lastBook === "bank" ? "Bank" : "Cash"} from last entry (${fmtDate(last.date ?? last.dateKey)})`);
+      return;
+    }
+
+    if (accKind === "party") {
+      const pDoc = (parties.data ?? []).find((p) => p.id === accountId);
+      if (pDoc?.taxCategory === "retail_bank") {
+        setBook("bank");
+        setAutoBookHint("Auto-selected Bank (Retail with bank Transfer party)");
+        return;
+      }
+    }
+    setAutoBookHint(null);
+  }, [initialEntry, kind, accKind, accountId, bookEntriesQ.data, parties.data]);
+
   const opts = useMemo(() => {
     const act = (r: Doc[] | null) => (r ?? []).filter((x) => x.active !== false).sort((a, b) => String(a.name).localeCompare(String(b.name)));
     if (accKind === "party") return act(parties.data).map((p) => ({ id: p.id, label: p.name, sub: [p.areaName, `O/S ${inr(p.outstanding)}`].filter(Boolean).join(" · ") }));
-    if (accKind === "supplier") return act(suppliers.data).map((p) => ({ id: p.id, label: p.name, sub: `Payable ${inr(p.outstanding)}` }));
-    if (accKind === "expense") return cats.map((c) => ({ id: c.id, label: c.name }));
+    if (accKind === "supplier") return act(suppliers.data).map((p) => ({ id: p.id, label: p.name, sub: p.outstanding < 0 ? `Advance ${inr(Math.abs(Number(p.outstanding)))}` : `Payable ${inr(p.outstanding)}` }));
+    if (accKind === "expense") return cats.map((c) => ({ id: c.id, label: c.name, sub: c.altName ? String(c.altName) : undefined }));
     return act(ledgers.data).filter((l) => l.kind !== "expense").map((l) => ({ id: l.id, label: l.name, sub: l.group }));
   }, [accKind, parties.data, suppliers.data, cats, ledgers.data]);
 
@@ -1280,9 +1476,10 @@ function ExpenseEntryForm({
         chequeNo: targetBook === "bank" ? chequeNo.trim() : "",
         narration: narration.trim(),
         paidTo: paidTo.trim(),
+        ...(accKind === "supplier" && kind === "payment" && isAdvance ? { isAdvance: true } : {}),
         ...(!initialEntry && (accKind === "party" || accKind === "supplier") ? { requireApproval } : {}),
         ...(accKind === "party" || accKind === "supplier"
-          ? { billAllocations: Object.entries(billAllocs).filter(([, v]) => v > 0).map(([id, amt]) => ({ id, amount: amt })) }
+          ? { billAllocations: (accKind === "supplier" && isAdvance) ? [] : Object.entries(billAllocs).filter(([, v]) => v > 0).map(([id, amt]) => ({ id, amount: amt })) }
           : {}),
       };
 
@@ -1421,15 +1618,18 @@ function ExpenseEntryForm({
           <div className="col-span-2">
             <span className="label">{kind === "receipt" ? "Received in (Cash or Bank) *" : "Paid from (Cash or Bank) *"}</span>
             <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => setBook("cash")}
+              <button type="button" onClick={() => { setBook("cash"); setAutoBookHint(null); }}
                 className={clsx("flex items-center justify-center gap-2 rounded-xl border p-2.5 text-sm font-bold transition", book === "cash" ? "border-emerald-400 bg-emerald-50 text-emerald-700 shadow-sm" : "border-line text-muted hover:bg-slate-50")}>
                 <Banknote className="size-4" /> Cash
               </button>
-              <button type="button" onClick={() => setBook("bank")}
+              <button type="button" onClick={() => { setBook("bank"); setAutoBookHint(null); }}
                 className={clsx("flex items-center justify-center gap-2 rounded-xl border p-2.5 text-sm font-bold transition", book === "bank" ? "border-sky-400 bg-sky-50 text-sky-700 shadow-sm" : "border-line text-muted hover:bg-slate-50")}>
                 <Landmark className="size-4" /> Bank
               </button>
             </div>
+            {autoBookHint && (
+              <div className="mt-1 text-[11px] font-semibold text-sky-700">{autoBookHint}</div>
+            )}
           </div>
 
           {book === "bank" && bankAccs.length > 1 && (
@@ -1472,14 +1672,30 @@ function ExpenseEntryForm({
             <SearchSelect
               options={opts}
               value={accountId}
-              onChange={(v) => { setAccountId(v); setBillAllocs({}); }}
+              onChange={(v) => { setAccountId(v); setBillAllocs({}); setIsAdvance(false); }}
               placeholder={accKind === "expense" ? "Select expense category…" : accKind === "party" ? "Search sale party…" : accKind === "supplier" ? "Search purchase party…" : "Search ledger…"}
             />
             {accKind === "ledger" && !accountId && <input value={accountNameInput} onChange={(e) => setAccountNameInput(e.target.value)} className="input mt-2" placeholder="…or type an account name" />}
           </div>
 
+          {accKind === "supplier" && kind === "payment" && accountId && (
+            <label className="col-span-2 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-semibold text-emerald-900">
+              <input
+                type="checkbox"
+                checked={isAdvance}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setIsAdvance(next);
+                  if (next) setBillAllocs({});
+                }}
+                className="size-4 accent-emerald-600"
+              />
+              Advance Payment (keep unallocated &amp; adjust when future Purchase Bill arrives)
+            </label>
+          )}
+
           {/* Bill-wise allocation for Sale Party & Purchase Party */}
-          {(accKind === "party" || accKind === "supplier") && accountId && (
+          {(accKind === "party" || accKind === "supplier") && accountId && !isAdvance && (
             <div className="col-span-2 rounded-xl border border-line bg-slate-50/70 p-3">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-brand-700 uppercase">

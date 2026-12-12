@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { addDoc, collection, doc, getDoc, getDocs, increment, limit, orderBy, query, serverTimestamp, Timestamp, updateDoc, where, writeBatch } from "firebase/firestore";
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, ChevronDown, FileText, History, Lock, MapPinPlus, Minus, PackagePlus, Plus, Search, ShieldBan, ShoppingBag, ShoppingCart, Stethoscope, Store, Trash2, Wallet, X } from "lucide-react";
+import { Calculator, Check, ChevronDown, FileText, History, Lock, MapPinPlus, Minus, PackagePlus, Plus, Search, ShieldBan, ShoppingBag, ShoppingCart, Stethoscope, Store, Trash2, Wallet, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
@@ -12,7 +12,7 @@ import { fmtDate, fmtExpiry, inr, toDate } from "../lib/format";
 import { deleteOrderDraft, loadOrderDrafts, saveOrderDraft, type OrderDraft } from "../lib/orderDrafts";
 import { isProductSaleAllowed, type SaleControlsConfig } from "../lib/saleControls";
 import { DateInput } from "./DateInput";
-import { Badge, Drawer, Toast } from "./ui";
+import { Badge, Drawer, Modal, Toast } from "./ui";
 
 // ------------------------------------------------------------------ create/edit context
 export type FormKind = "doctor" | "party" | "order" | "visit" | "product";
@@ -35,9 +35,9 @@ export function FormsProvider({ children }: { children: ReactNode }) {
       <Drawer open={state?.kind === "party"} onClose={close} width={640} title={state?.doc ? "Edit party" : "New party"} subtitle={state?.doc?.name ?? "New billing party / chemist"}>
         {state?.kind === "party" && <PartyForm {...p} />}
       </Drawer>
-      <Drawer open={state?.kind === "order"} onClose={close} width={1100} title={state?.doc ? `Update order #${state.doc.orderNo}` : "Place order"} subtitle="Rates are applied from the product master by the server">
+      <Modal open={state?.kind === "order"} fullScreen onClose={close} title={state?.doc ? `Update order #${state.doc.orderNo}` : "Place order"} subtitle="Rates are applied from the product master by the server">
         {state?.kind === "order" && <OrderForm {...p} />}
-      </Drawer>
+      </Modal>
       <Drawer open={state?.kind === "product"} onClose={close} width={680} title={state?.doc ? "Edit product" : "New product"} subtitle={state?.doc?.name ?? "Batches are added only through a purchase bill"}>
         {state?.kind === "product" && <ProductForm {...p} />}
       </Drawer>
@@ -352,6 +352,105 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
 }
 
 // ------------------------------------------------------------------ Party
+export const PARTY_TAX_CATEGORIES = [
+  ["retail_party", "Retail Party"],
+  ["tax_party", "Tax Party"],
+  ["retail_bank", "Retail with bank Transfer"],
+] as const;
+
+export function partyTaxCategoryOf(taxCategory?: string, gstNo?: string): "retail_party" | "tax_party" | "retail_bank" {
+  if (String(gstNo ?? "").trim()) return "tax_party";
+  if (taxCategory === "tax_party" || taxCategory === "retail_bank" || taxCategory === "retail_party") return taxCategory;
+  return "retail_party";
+}
+
+export function partyTaxCategoryLabel(taxCategory?: string, gstNo?: string): string {
+  const c = partyTaxCategoryOf(taxCategory, gstNo);
+  return PARTY_TAX_CATEGORIES.find(([k]) => k === c)?.[1] ?? "Retail Party";
+}
+
+export function GstReverseCalc({
+  defaultGst = 5,
+  onApply,
+  compact = false,
+}: {
+  defaultGst?: number;
+  onApply?: (target: "purchaseRate" | "netRate", withoutGst: number, gstPct: number) => void;
+  compact?: boolean;
+}) {
+  const [withGstStr, setWithGstStr] = useState("");
+  const [gstPct, setGstPct] = useState<number>(defaultGst);
+  const withGst = Number(withGstStr) || 0;
+  const withoutGst = withGst > 0 ? Math.round((withGst / (1 + gstPct / 100)) * 100) / 100 : 0;
+  const gstAmt = withGst > 0 ? Math.round((withGst - withoutGst) * 100) / 100 : 0;
+
+  return (
+    <div className={clsx("rounded-2xl border border-sky-200/80 bg-gradient-to-br from-sky-50/70 to-emerald-50/50", compact ? "p-3" : "p-3.5")}>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-extrabold text-sky-900">
+          <Calculator className="size-3.5 text-sky-600" />
+          GST Reverse Calculator (With-GST → Without-GST)
+        </div>
+        <div className="flex items-center gap-1">
+          {[5, 18, 12, 28].map((g) => (
+            <button
+              key={g}
+              type="button"
+              onClick={() => setGstPct(g)}
+              className={clsx(
+                "rounded-lg px-2 py-0.5 text-[11px] font-bold transition",
+                gstPct === g ? "bg-sky-600 text-white shadow-sm" : "border border-sky-200 bg-white text-sky-700 hover:bg-sky-50",
+              )}
+            >
+              {g}%
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <label className="block">
+          <span className="mb-0.5 block text-[11px] font-semibold text-muted">Rate WITH {gstPct}% GST (₹)</span>
+          <input
+            type="number"
+            step="0.01"
+            min={0}
+            value={withGstStr}
+            onChange={(e) => setWithGstStr(e.target.value)}
+            placeholder="e.g. 105 or 118"
+            className="input py-1.5 text-sm font-bold tabular-nums"
+          />
+        </label>
+        <div className="rounded-xl border border-emerald-200 bg-white px-3 py-1.5">
+          <div className="text-[11px] font-semibold text-muted">Without GST Rate</div>
+          <div className="text-base font-extrabold text-emerald-700 tabular-nums">{withGst > 0 ? inr(withoutGst) : "—"}</div>
+        </div>
+        <div className="rounded-xl border border-line bg-white/80 px-3 py-1.5">
+          <div className="text-[11px] font-semibold text-muted">GST ({gstPct}%) Included</div>
+          <div className="text-sm font-bold text-slate-700 tabular-nums">{withGst > 0 ? inr(gstAmt) : "—"}</div>
+        </div>
+      </div>
+      {onApply && withGst > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => onApply("purchaseRate", withoutGst, gstPct)}
+            className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white transition hover:bg-emerald-700"
+          >
+            Apply {inr(withoutGst)} to Purchase Rate ({gstPct}% GST)
+          </button>
+          <button
+            type="button"
+            onClick={() => onApply("netRate", withoutGst, gstPct)}
+            className="rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-xs font-bold text-sky-700 transition hover:bg-sky-50"
+          >
+            Apply {inr(withoutGst)} to Net Rate
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PartyForm({ initial, onClose, onDone }: FormProps) {
   const m = useMasters();
   const { user } = useAuth();
@@ -364,9 +463,18 @@ function PartyForm({ initial, onClose, onDone }: FormProps) {
   const [customScheme, setCustomScheme] = useState(false);
   const [gst, setGst] = useState<string>(p.gstNo ?? "");
   const [pan, setPan] = useState<string>(p.panNo ?? "");
+  const [taxCategory, setTaxCategory] = useState<"retail_party" | "tax_party" | "retail_bank">(() =>
+    partyTaxCategoryOf(p.taxCategory, p.gstNo),
+  );
   const gstErr = gstinProblem(gst);
   const gstOk = !!gst && !gstErr;
-  const onGst = (v: string) => { const g = normGstin(v); setGst(g); const pn = panFromGst(g); if (pn) setPan(pn); };
+  const onGst = (v: string) => {
+    const g = normGstin(v);
+    setGst(g);
+    const pn = panFromGst(g);
+    if (pn) setPan(pn);
+    if (g.trim().length > 0) setTaxCategory("tax_party");
+  };
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -382,10 +490,13 @@ function PartyForm({ initial, onClose, onDone }: FormProps) {
       const area = m.areas.find((a) => a.id === areaId);
       const mr = m.salesmen.find((u) => u.id === mrId);
       const dr = m.doctors.find((x) => x.id === drId);
+      const gstVal = s("gstNo").toUpperCase();
+      const effectiveTaxCategory = gstVal ? "tax_party" : taxCategory;
       const data = {
         contactPerson: s("contactPerson"), mobile: s("mobile"), email: s("email"), address: s("address"),
         areaId, areaName: area?.name ?? "", discountPct: Number(s("discountPct")) || 0,
-        gstNo: s("gstNo").toUpperCase(), panNo: s("panNo").toUpperCase(), dlNo1: s("dlNo1"), dlNo2: s("dlNo2"),
+        gstNo: gstVal, panNo: s("panNo").toUpperCase(), dlNo1: s("dlNo1"), dlNo2: s("dlNo2"),
+        taxCategory: effectiveTaxCategory,
         rateType: rate, scheme: scheme.replace(/\s/g, ""), partyType: s("partyType") || "Medical", relatedDoctorId: drId, relatedDoctorName: dr?.name ?? "",
         mrId, mrName: mr?.name ?? "", creditLimit: Number(s("creditLimit")) || 0, dueDays: Number(s("dueDays")) || 0,
         active: f.get("active") !== null, updatedAt: serverTimestamp(),
@@ -451,7 +562,31 @@ function PartyForm({ initial, onClose, onDone }: FormProps) {
         </Field>
         <Field label="Related doctor (optional)" span={2} hint="Leave blank if this party is independent"><SearchSelect options={m.doctorOpts} value={drId} onChange={setDrId} placeholder="Search doctor (optional)…" /></Field>
       </Section>
-      <Section title="Billing">
+      <Section title="Billing & Tax category">
+        <Field label="Billing category (Admin)" span={2} hint={gst.trim() ? <span className="font-semibold text-sky-700">GSTIN present → automatically classified as Tax Party</span> : "Retail Party, Tax Party, or Retail with bank Transfer"}>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {PARTY_TAX_CATEGORIES.map(([key, label]) => {
+              const hasGst = gst.trim().length > 0;
+              const selected = (hasGst ? "tax_party" : taxCategory) === key;
+              const disabled = hasGst && key !== "tax_party";
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => setTaxCategory(key)}
+                  className={clsx(
+                    "rounded-xl border px-3 py-2 text-left text-xs font-bold transition",
+                    selected ? "border-brand-400 bg-brand-50 text-brand-800 shadow-sm" : "border-line bg-white text-slate-700 hover:bg-slate-50",
+                    disabled && "cursor-not-allowed opacity-45",
+                  )}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </Field>
         <Field label="Rate type">
           <select className="input" value={rate} onChange={(e) => setRate(e.target.value)}>
             {RATE_TYPES.map(([v, l]) => <option key={v} value={v}>{v === "net" ? "Net rate" : l}</option>)}
@@ -570,6 +705,23 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
         <Field label="Min stock alert"><input name="minStock" type="number" min={0} defaultValue={p.minStock || ""} className="input" /></Field>
       </Section>
       <Section title="Purchase & cost">
+        <div className="sm:col-span-2">
+          <GstReverseCalc
+            defaultGst={v.purchaseGstPct === 5 || v.purchaseGstPct === 18 ? v.purchaseGstPct : 5}
+            onApply={(target, withoutGst, gstPct) => {
+              if (target === "purchaseRate") {
+                setV((o) => ({
+                  ...o,
+                  purchaseRate: withoutGst,
+                  purchaseGstPct: gstPct,
+                  landingCost: landingManual ? o.landingCost : r2(withoutGst * (1 - o.discountPct / 100) * (1 + gstPct / 100)),
+                }));
+              } else {
+                setV((o) => ({ ...o, netRate: withoutGst, gstPct }));
+              }
+            }}
+          />
+        </div>
         {num("purchaseRate", "Purchase rate")}
         {num("discountPct", "Purchase discount %")}
         {gst("purchaseGstPct", "Purchase GST")}
@@ -926,7 +1078,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   return (
     <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="space-y-3.5">
       <div className="grid gap-2.5 sm:grid-cols-2">
-        <Field label="Party *" span={2}><SearchSelect options={m.partyOpts} value={partyId} onChange={(v) => { setPartyId(v); if (!initial) setLines([]); }} disabled={!!initial} placeholder="Search party / chemist…" /></Field>
+        <Field label="Party *" span={2}><SearchSelect options={m.partyOpts} value={partyId} onChange={(v) => { setPartyId(v); if (!initial) setLines([]); }} placeholder="Search party / chemist…" /></Field>
         {party && (
           <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="grid grid-cols-3 gap-2 sm:col-span-2">
             <div className="rounded-lg bg-rose-50 px-2.5 py-2"><div className="text-[11px] text-rose-700">Outstanding</div><div className="text-sm font-extrabold">{inr(party.outstanding)}</div></div>

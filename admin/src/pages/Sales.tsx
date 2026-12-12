@@ -1,16 +1,18 @@
 import clsx from "clsx";
 import { motion } from "framer-motion";
-import { CheckCircle2, FileText, HandCoins, MessageCircle, Plus, Receipt, ShoppingCart, Trash2, Wallet, XCircle } from "lucide-react";
+import { CheckCircle2, FileText, HandCoins, MessageCircle, Pencil, Plus, Receipt, ShoppingCart, Trash2, Wallet, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { BillPaymentModal, PendingPaymentApprovals } from "./Accounts";
 
 import { DataTable, DateRange, type Column } from "../components/DataTable";
+import { DateInput } from "../components/DateInput";
 import { RATE_LABEL, useForms } from "../components/Forms";
 import { OrderFlow } from "../components/OrderFlow";
-import { Avatar, Badge, Card, Drawer, ErrorBox, FLOW_LABEL, KV, ORDER_FLOW, PageHeader, StatCard, statusColor, Toast } from "../components/ui";
-import { byId, useCollection, useRange, type Doc } from "../lib/data";
+import { Avatar, Badge, Card, Drawer, ErrorBox, FLOW_LABEL, KV, Modal, ORDER_FLOW, PageHeader, StatCard, statusColor, Toast } from "../components/ui";
+import { api } from "../firebase";
+import { byId, notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
 import { buildPaymentWhatsAppText, fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, num, toDate, whatsappUrl } from "../lib/format";
 import { deleteOrderDraft, loadOrderDrafts, type OrderDraft } from "../lib/orderDrafts";
 
@@ -171,6 +173,7 @@ export function Receipts() {
   const [from, setFrom] = useState(`${fy}-04-01`);
   const [to, setTo] = useState(iso(d));
   const [payOpen, setPayOpen] = useState(false);
+  const [editPay, setEditPay] = useState<Doc | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const { data, error, refresh } = useRange("payments", "date", from, to);
   const { data: parties } = useCollection("parties");
@@ -229,11 +232,19 @@ export function Receipts() {
     {
       key: "wa",
       label: "",
-      render: (p) => approvalOf(p) !== "rejected" && (
-        <button type="button" title="Share payment receipt on WhatsApp" className="rounded-lg p-1.5 text-emerald-700 hover:bg-emerald-50"
-          onClick={(e) => { e.stopPropagation(); shareWhatsApp(p); }}>
-          <MessageCircle className="size-4" />
-        </button>
+      render: (p) => (
+        <div className="flex items-center justify-end gap-1">
+          {approvalOf(p) !== "rejected" && (
+            <button type="button" title="Share payment receipt on WhatsApp" className="rounded-lg p-1.5 text-emerald-700 hover:bg-emerald-50"
+              onClick={(e) => { e.stopPropagation(); shareWhatsApp(p); }}>
+              <MessageCircle className="size-4" />
+            </button>
+          )}
+          <button type="button" title="Edit / delete receipt" className="rounded-lg p-1.5 text-muted hover:bg-brand-50 hover:text-brand-700"
+            onClick={(e) => { e.stopPropagation(); setEditPay(p); }}>
+            <Pencil className="size-4" />
+          </button>
+        </div>
       ),
     },
   ];
@@ -249,12 +260,95 @@ export function Receipts() {
         <StatCard label="Receipts" value={activeRows.length} icon={CheckCircle2} tone="violet" delay={0.15} />
       </div>
       {error && <ErrorBox error={error} />}
-      <DataTable rows={data} columns={cols} exportName={`receipts_${from}_${to}`} initialSort={{ key: "date", dir: "desc" }} searchPlaceholder="Search party, cheque no…"
+      <DataTable rows={data} columns={cols} onRowClick={setEditPay} exportName={`receipts_${from}_${to}`} initialSort={{ key: "date", dir: "desc" }} searchPlaceholder="Search party, cheque no…"
         toolbar={<DateRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />}
         footer={(r) => <span className="font-semibold text-ink">Total {inr(r.filter((p) => approvalOf(p) !== "rejected").reduce((s, p) => s + (Number(p.amount) || 0), 0))}</span>} />
       <BillPaymentModal open={payOpen} mode="party" onClose={() => setPayOpen(false)} onDone={(m) => { setPayOpen(false); setToast(m); refresh(); }} />
+      <ReceiptEditModal receipt={editPay} onClose={() => setEditPay(null)} onDone={(m) => { setEditPay(null); setToast(m); refresh(); }} />
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
+  );
+}
+
+function ReceiptEditModal({ receipt, onClose, onDone }: { receipt: Doc | null; onClose: () => void; onDone: (m: string) => void }) {
+  const [amount, setAmount] = useState("");
+  const [mode, setMode] = useState("Cash");
+  const [reference, setReference] = useState("");
+  const [dateStr, setDateStr] = useState(iso(new Date()));
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!receipt) return;
+    setAmount(String(receipt.amount ?? ""));
+    setMode(String(receipt.mode || "Cash"));
+    setReference(String(receipt.reference ?? ""));
+    const dt = toDate(receipt.date);
+    setDateStr(dt ? iso(dt) : iso(new Date()));
+    setErr(null);
+  }, [receipt]);
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!receipt) return;
+    const amt = Number(amount);
+    if (!(amt > 0)) return setErr("Enter a positive amount.");
+    setBusy(true);
+    setErr(null);
+    try {
+      await api("updateReceipt", {
+        id: receipt.id,
+        amount: amt,
+        mode,
+        reference: reference.trim(),
+        date: new Date(dateStr + "T12:00:00+05:30").getTime(),
+      });
+      notifyChanged("payments", "bookEntries", "parties", "orders");
+      onDone("Receipt updated");
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const del = async () => {
+    if (!receipt || !confirm(`Delete receipt of ${inr(receipt.amount)} for ${receipt.partyName}? Party balance & bills will be adjusted.`)) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await api("deleteReceipt", { id: receipt.id });
+      notifyChanged("payments", "bookEntries", "parties", "orders");
+      onDone("Receipt deleted");
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={!!receipt} onClose={onClose} title={receipt ? `Edit receipt · ${receipt.partyName}` : "Edit receipt"}>
+      {receipt && (
+        <form onSubmit={save} className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <label><span className="label">Amount ₹ *</span><input type="number" step="0.01" min={0.01} required className="input font-bold" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+            <label><span className="label">Date</span><DateInput value={dateStr} onChange={(v) => v && setDateStr(v)} required /></label>
+            <label><span className="label">Mode</span>
+              <select className="input" value={mode} onChange={(e) => setMode(e.target.value)}>
+                {["Cash", "UPI", "NEFT", "RTGS", "IMPS", "Cheque", "Bank"].map((m) => <option key={m}>{m}</option>)}
+              </select>
+            </label>
+            <label><span className="label">Reference / cheque no.</span><input className="input" value={reference} onChange={(e) => setReference(e.target.value)} /></label>
+          </div>
+          {err && <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700">{err}</div>}
+          <div className="flex gap-2 border-t border-line pt-3">
+            <button type="button" disabled={busy} onClick={del} className="btn-danger"><Trash2 className="size-4" /> Delete</button>
+            <button type="button" disabled={busy} onClick={onClose} className="btn-ghost ml-auto">Cancel</button>
+            <button disabled={busy} className="btn-primary">Save changes</button>
+          </div>
+        </form>
+      )}
+    </Modal>
   );
 }
 

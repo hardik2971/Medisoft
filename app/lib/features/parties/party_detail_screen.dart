@@ -516,16 +516,22 @@ Future<void> sharePaymentReceipt(
   List<PaymentBillAllocation> bills = const [],
   String approval = 'approved',
 }) {
+  final statusLine = approval == 'pending'
+      ? '⏳ *Receipt Recorded (Pending Admin Approval)*'
+      : '✅ *Payment Receipt Confirmed*';
+  final refPart = reference.trim().isNotEmpty ? ' (Ref: ${reference.trim()})' : '';
   final lines = <String>[
-    'Dear ${p.name},',
-    if (approval == 'pending')
-      'Payment receipt of *${inr(amount)}* via $mode on ${fmtDate(date)} has been collected (Pending Admin Approval).'
-    else
-      'Payment receipt of *${inr(amount)}* via $mode on ${fmtDate(date)} has been received.',
-    if (reference.trim().isNotEmpty) 'Reference: ${reference.trim()}',
-    if (bills.isNotEmpty) 'Bills: ${bills.map((b) => '${b.billNo} (${inr(b.amount)})').join(', ')}',
-    'Current Outstanding: ${inr(p.outstanding)}',
-    'Thank you — Mediport Pharma Pvt. Ltd.',
+    '*MEDIPORT PHARMA PVT. LTD.*',
+    statusLine,
+    '────────────────────',
+    'Party: *${p.name}*',
+    'Date: ${fmtDate(date)}',
+    'Amount: *${inr(amount)}*',
+    'Mode: $mode$refPart',
+    if (bills.isNotEmpty) 'Settled Bills:\n${bills.map((b) => '• ${b.billNo} — ${inr(b.amount)}').join('\n')}',
+    'Current Outstanding: *${inr(p.outstanding < 0 ? 0 : p.outstanding)}*',
+    '────────────────────',
+    'Thank you!',
   ];
   return SharePlus.instance.share(ShareParams(text: lines.join('\n'), subject: 'Payment Receipt — ${p.name}'));
 }

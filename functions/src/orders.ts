@@ -34,8 +34,8 @@ export const placeOrder = onCall(async (req) => {
     onBehalf = { mrId: forMr, mrName: str(u.data()!.name) };
   }
 
-  // An order is editable only until its bill is generated.
-  if (orderId) {
+  // MRs can only edit pending orders; Admins can modify any bill at any time.
+  if (orderId && !me.isAdmin) {
     const cur = (await db.doc(`orders/${orderId}`).get()).data();
     if (cur && cur.status !== "pending")
       throw new HttpsError("failed-precondition", cur.status === "cancelled" ? "This order is cancelled and can no longer be edited." : `Bill ${cur.billNo || ""} is already generated — the order can no longer be edited.`.replace("Bill  is", "The bill is"));
@@ -65,13 +65,20 @@ export const placeOrder = onCall(async (req) => {
       const os = await tx.get(orderRef);
       if (!os.exists) throw new HttpsError("not-found", "Order not found.");
       existing = os.data();
-      if (existing!.status !== "pending") throw new HttpsError("failed-precondition", existing!.status === "cancelled" ? "This order is cancelled and can no longer be edited." : `Bill ${existing!.billNo || ""} is already generated — the order can no longer be edited.`.replace("Bill  is", "The bill is"));
+      if (!me.isAdmin && existing!.status !== "pending") throw new HttpsError("failed-precondition", existing!.status === "cancelled" ? "This order is cancelled and can no longer be edited." : `Bill ${existing!.billNo || ""} is already generated — the order can no longer be edited.`.replace("Bill  is", "The bill is"));
       if (!me.isAdmin && existing!.mrId !== me.uid) throw new HttpsError("permission-denied", "You can only update your own orders.");
     }
 
+    const oldPartyId = str(existing?.partyId);
+    const oldPartySnap = existing && oldPartyId && oldPartyId !== partyId ? await tx.get(db.doc(`parties/${oldPartyId}`)) : null;
+    const oldHistIds = existing && oldPartyId && oldPartyId !== partyId ? [...new Set((existing.productIds ?? []) as string[])] : [];
+    const oldHistSnaps = oldHistIds.length ? await tx.getAll(...oldHistIds.map((id) => db.doc(`partyProductHistory/${oldPartyId}_${id}`))) : [];
+
     // History & sale-control docs must be read before any write in the transaction.
     // Include products removed from an edited order so their history entry for it is dropped too.
-    const histIds = [...new Set([...productRefs.map((r) => r.id), ...((existing?.productIds ?? []) as string[])])];
+    const histIds = oldPartyId && oldPartyId !== partyId
+      ? [...new Set(productRefs.map((r) => r.id))]
+      : [...new Set([...productRefs.map((r) => r.id), ...((existing?.productIds ?? []) as string[])])];
     const relatedDoctorId = str(party.relatedDoctorId);
     const siblingPartySnap = relatedDoctorId
       ? await tx.get(db.collection("parties").where("relatedDoctorId", "==", relatedDoctorId).limit(10))
@@ -84,6 +91,20 @@ export const placeOrder = onCall(async (req) => {
     const saleControlSnap = await tx.get(db.doc("settings/saleControls"));
     const counterRef = db.doc("counters/orders");
     const counterSnap = orderId ? null : await tx.get(counterRef);
+
+    // If editing an already-billed/dispatched/delivered app order, preload batch & product stocks to adjust cleanly.
+    const wasSold = !!existing && SOLD.has(str(existing.status));
+    const appOrder = existing ? !existing.source : true;
+    const oldItems = (existing?.items ?? []) as Array<Record<string, any>>;
+    const allSoldPids = wasSold && appOrder ? [...new Set([...items.map((i) => str(i.productId)), ...oldItems.map((i) => str(i.productId))].filter(Boolean))] : [];
+    const soldProdSnaps = allSoldPids.length ? await tx.getAll(...allSoldPids.map((id) => db.doc(`products/${id}`))) : [];
+    const soldBatchSnaps = allSoldPids.length ? await Promise.all(allSoldPids.map((id) => tx.get(db.collection("batches").where("productId", "==", id)))) : [];
+    const extraOldBatchIds = wasSold && appOrder
+      ? [...new Set(oldItems.flatMap((it) => ((it.alloc ?? []) as Array<Record<string, any>>).map((a) => str(a.batchId))).filter(Boolean))]
+      : [];
+    const fetchedBatchIds = new Set(soldBatchSnaps.flatMap((s) => s.docs.map((d) => d.id)));
+    const missingBatchIds = extraOldBatchIds.filter((id) => !fetchedBatchIds.has(id));
+    const extraBatchSnaps = missingBatchIds.length ? await tx.getAll(...missingBatchIds.map((id) => db.doc(`batches/${id}`))) : [];
 
     const histByProd = new Map(histIds.map((id, idx) => [id, histSnaps[idx]?.data()]));
     const sibBestRateByProd = new Map<string, number>();
@@ -178,37 +199,161 @@ export const placeOrder = onCall(async (req) => {
     const created = (createdAt as Timestamp).toDate();
     const orderNo = existing?.orderNo ?? num(counterSnap?.data()?.next, 1);
 
+    let finalLines: Array<Record<string, any>> = lines;
+    if (wasSold && appOrder) {
+      const now = Date.now();
+      const batchExpMs = (b: Record<string, any>): number => {
+        const lbl = str(b.expiryLabel);
+        const mt = /^(\d{1,2})\s*[/-]\s*(\d{2,4})$/.exec(lbl);
+        if (mt) {
+          const mo = Number(mt[1]);
+          const yr = Number(mt[2].length === 2 ? `20${mt[2]}` : mt[2]);
+          if (mo >= 1 && mo <= 12) return new Date(Date.UTC(yr, mo, 0, 23, 59, 59, 999)).getTime();
+        }
+        return b.expiry?.toMillis?.() ?? Infinity;
+      };
+      const oldAllocated = new Map<string, number>();
+      const prodDelta = new Map<string, number>();
+      for (const oit of oldItems) {
+        const pid = str(oit.productId);
+        if (pid) prodDelta.set(pid, (prodDelta.get(pid) ?? 0) + num(oit.qty) + num(oit.free));
+        for (const a of (oit.alloc ?? []) as Array<Record<string, any>>) {
+          const bid = str(a.batchId);
+          if (bid) oldAllocated.set(bid, (oldAllocated.get(bid) ?? 0) + num(a.qty));
+        }
+      }
+      const soldProdMap = new Map(soldProdSnaps.filter((s) => s.exists).map((s) => [s.id, s.data()!]));
+      const allBatchDocs = new Map<string, Record<string, any>>();
+      for (const snap of soldBatchSnaps) {
+        for (const d of snap.docs) allBatchDocs.set(d.id, { id: d.id, ...d.data() });
+      }
+      for (const s of extraBatchSnaps) {
+        if (s.exists) allBatchDocs.set(s.id, { id: s.id, ...s.data() });
+      }
+
+      const poolByProd = new Map<string, Array<Record<string, any>>>();
+      for (const b of allBatchDocs.values()) {
+        const restoredStock = num(b.stock) + (oldAllocated.get(b.id) ?? 0);
+        if (restoredStock <= 0 || batchExpMs(b) < now) continue;
+        const pid = str(b.productId);
+        const arr = poolByProd.get(pid) ?? [];
+        arr.push({ ...b, _restoredStock: restoredStock });
+        poolByProd.set(pid, arr);
+      }
+      for (const arr of poolByProd.values()) arr.sort((a, b) => batchExpMs(a) - batchExpMs(b));
+
+      const newAllocated = new Map<string, number>();
+      finalLines = lines.map((it) => {
+        const pid = str(it.productId);
+        const p = soldProdMap.get(pid) ?? prods.get(pid) ?? {};
+        let need = num(it.qty) + num(it.free);
+        prodDelta.set(pid, (prodDelta.get(pid) ?? 0) - need);
+        const alloc: Array<Record<string, any>> = [];
+        const allBatches = poolByProd.get(pid) ?? [];
+        const prefId = str((it as Record<string, any>).batchId);
+        const ordered = prefId
+          ? [...allBatches.filter((b) => b.id === prefId), ...allBatches.filter((b) => b.id !== prefId)]
+          : allBatches;
+        for (const b of ordered) {
+          if (need <= 0) break;
+          const avail = num(b._restoredStock) - (newAllocated.get(b.id) ?? 0);
+          if (avail <= 0) continue;
+          const q = Math.min(avail, need);
+          newAllocated.set(b.id, (newAllocated.get(b.id) ?? 0) + q);
+          alloc.push({ batchId: b.id, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
+          need -= q;
+        }
+        const first = alloc[0] ?? {};
+        return {
+          ...it,
+          alloc,
+          shortQty: need > 0 ? need : 0,
+          batchNo: alloc.map((a) => a.batchNo).join(", ") || str(p.batchNo),
+          expiry: str(first.expiry) || str(p.expiry),
+          mrp: num(first.mrp) || num(p.mrp),
+          hsn: str(p.hsn),
+          mfg: str(p.company),
+        };
+      });
+
+      const batchDelta = new Map<string, number>();
+      for (const [bid, q] of oldAllocated.entries()) batchDelta.set(bid, (batchDelta.get(bid) ?? 0) + q);
+      for (const [bid, q] of newAllocated.entries()) batchDelta.set(bid, (batchDelta.get(bid) ?? 0) - q);
+      for (const [bid, delta] of batchDelta.entries()) {
+        if (delta !== 0 && allBatchDocs.has(bid)) tx.update(db.doc(`batches/${bid}`), { stock: FieldValue.increment(delta) });
+      }
+      for (const [pid, delta] of prodDelta.entries()) {
+        if (delta !== 0 && (soldProdMap.has(pid) || prods.has(pid))) tx.update(db.doc(`products/${pid}`), { stock: FieldValue.increment(delta) });
+      }
+    }
+
+    const orderStatus = str(existing?.status) || "pending";
     const order = {
       orderNo,
       partyId,
       partyName: str(party.name),
       areaName: str(party.areaName),
-      mrId: onBehalf?.mrId ?? existing?.mrId ?? me.uid,
-      mrName: onBehalf?.mrName ?? existing?.mrName ?? me.name,
+      mrId: onBehalf?.mrId || str(existing?.mrId) || me.uid,
+      mrName: onBehalf?.mrName || str(existing?.mrName) || me.name,
       rateType,
-      items: lines,
-      productIds: lines.map((l) => l.productId),
+      items: finalLines,
+      productIds: finalLines.map((l) => l.productId),
       scheme: str(party.scheme),
       subTotal: round2(gross - discount),
       discount,
       gst,
       total,
-      status: "pending",
+      status: orderStatus,
+      ...(existing?.billNo ? { billNo: existing.billNo } : {}),
+      ...(existing?.billedAt ? { billedAt: existing.billedAt } : {}),
+      ...(existing?.dispatchedAt ? { dispatchedAt: existing.dispatchedAt } : {}),
+      ...(existing?.deliveredAt ? { deliveredAt: existing.deliveredAt } : {}),
+      ...(existing?.transport ? { transport: existing.transport } : {}),
+      ...(existing?.lrNo ? { lrNo: existing.lrNo } : {}),
+      ...(existing?.paidAmount != null ? { paidAmount: existing.paidAmount } : {}),
+      ...(existing?.source ? { source: existing.source } : {}),
+      ...(existing?.bookCode ? { bookCode: existing.bookCode } : {}),
+      ...(existing?.isReturn ? { isReturn: existing.isReturn } : {}),
       remarks: str(d.remarks).slice(0, 500),
-      dateKey: istDayKey(created),
-      monthKey: istMonthKey(created),
+      dateKey: str(existing?.dateKey) || istDayKey(created),
+      monthKey: str(existing?.monthKey) || istMonthKey(created),
       createdAt,
       updatedAt: FieldValue.serverTimestamp(),
-      ...(existing ? {} : { timeline: [{ status: "pending", at: createdAt, by: me.name }] }),
+      ...(orderId ? { updatedBy: me.name } : {}),
+      timeline: existing
+        ? [...((existing.timeline as Array<Record<string, unknown>>) ?? []), { status: orderStatus, at: Timestamp.now(), by: me.name, note: "Bill modified by Admin" }]
+        : [{ status: "pending", at: createdAt, by: me.name }],
     };
 
     if (!orderId) tx.set(counterRef, { next: orderNo + 1 }, { merge: true });
     tx.set(orderRef, order);
-    tx.update(partyRef, { lastOrderAt: createdAt, lastOrderTotal: total });
+
+    if (wasSold) {
+      if (oldPartySnap?.exists) {
+        tx.update(oldPartySnap.ref, { outstanding: FieldValue.increment(-num(existing?.total)) });
+        tx.update(partyRef, { lastOrderAt: createdAt, lastOrderTotal: total, outstanding: FieldValue.increment(total) });
+      } else {
+        const diff = round2(total - num(existing?.total));
+        tx.update(partyRef, {
+          lastOrderAt: createdAt,
+          lastOrderTotal: total,
+          ...(diff !== 0 ? { outstanding: FieldValue.increment(diff) } : {}),
+        });
+      }
+    } else {
+      tx.update(partyRef, { lastOrderAt: createdAt, lastOrderTotal: total });
+    }
+
+    oldHistSnaps.forEach((hs) => {
+      if (!hs.exists) return;
+      const prev = ((hs.data()?.entries ?? []) as Array<Record<string, unknown>>).filter((e) => e.orderId !== orderRef.id);
+      if (prev.length === 0) tx.delete(hs.ref);
+      else tx.set(hs.ref, { ...hs.data(), lastDate: prev[0]?.date ?? createdAt, entries: prev });
+    });
 
     histSnaps.forEach((hs, idx) => {
       const pid = histIds[idx];
-      const line = lines.find((l) => l.productId === pid);
+      const line = finalLines.find((l) => l.productId === pid);
       const prev = ((hs.data()?.entries ?? []) as Array<Record<string, unknown>>).filter((e) => e.orderId !== orderRef.id);
       const entries = line
         ? [{ orderId: orderRef.id, orderNo, date: createdAt, qty: line.qty, free: line.free, rate: line.rate }, ...prev].slice(0, 5)
@@ -257,8 +402,8 @@ export const setOrderStatus = onCall(async (req) => {
     if (!s.exists) throw new HttpsError("not-found", "Order not found.");
     const o = s.data()!;
     if (o.status === status) return;
-    if (o.status === "cancelled") throw new HttpsError("failed-precondition", "A cancelled order can't be reopened.");
-    if (wasSoldStatus(o.status) && status === "pending") throw new HttpsError("failed-precondition", "The bill is already generated — the order can't go back to editable. Cancel it instead.");
+    if (o.status === "cancelled" && !me.isAdmin) throw new HttpsError("failed-precondition", "A cancelled order can't be reopened.");
+    if (wasSoldStatus(o.status) && status === "pending" && !me.isAdmin) throw new HttpsError("failed-precondition", "The bill is already generated — the order can't go back to editable. Cancel it instead.");
     const wasSold = SOLD.has(o.status), willSold = SOLD.has(status);
     const appOrder = !o.source; // NeoSoft-imported bills are already reflected in stock
     let items = (o.items ?? []) as Array<Record<string, any>>;

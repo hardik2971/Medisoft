@@ -193,14 +193,26 @@ const builders: Record<string, (from: Date, to: Date, mrId?: string, manufacture
    * App orders without a doctor code fall back to: related party's sales × doctor's default %.
    */
   async doctorCommission(from, to, mrId) {
-    const [orders, docsSnap, rulesSnap] = await Promise.all([
+    const [orders, docsSnap, partiesSnap, rulesSnap] = await Promise.all([
       loadOrders(from, to, mrId),
       db.collection("doctors").where("active", "==", true).get(),
+      db.collection("parties").where("active", "==", true).get(),
       db.collection("doctorCommissions").get(),
     ]);
     const doctors = new Map(docsSnap.docs.map((d) => [d.id, d.data()]));
     const byParty = new Map<string, string>();
-    doctors.forEach((d, id) => d.relatedPartyId && byParty.set(d.relatedPartyId, id));
+    doctors.forEach((d, id) => {
+      if (d.relatedPartyId) byParty.set(String(d.relatedPartyId), id);
+      if (Array.isArray(d.relatedPartyIds)) {
+        for (const pid of d.relatedPartyIds) {
+          if (pid) byParty.set(String(pid), id);
+        }
+      }
+    });
+    partiesSnap.docs.forEach((pDoc) => {
+      const dr = str(pDoc.data().relatedDoctorId);
+      if (dr && doctors.has(dr)) byParty.set(pDoc.id, dr);
+    });
     const rules = new Map(rulesSnap.docs.map((d) => { const r = d.data(); return [`${r.drCode}|${r.partyId}|${r.productId}`, num(r.pct)]; }));
 
     const acc = new Map<string, { sales: number; commission: number; parties: Set<string> }>();

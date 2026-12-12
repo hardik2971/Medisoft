@@ -33,6 +33,7 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
   Doctor? _doctor;
   RateType _rate = RateType.net;
   String _type = 'Medical';
+  String _taxCategory = 'retail_party';
   Party? _orig;
   bool _busy = false;
 
@@ -53,6 +54,7 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
     _scheme.text = p.scheme;
     _customScheme = p.scheme.isNotEmpty && !_schemePresets.contains(_normScheme(p.scheme));
     _type = p.partyType;
+    _taxCategory = p.gstNo.trim().isNotEmpty ? 'tax_party' : p.taxCategory;
     _area = p.areaId.isEmpty ? null : Area(id: p.areaId, name: p.areaName);
     _doctor = doctors.where((d) => d.id == p.relatedDoctorId).firstOrNull;
   }
@@ -83,6 +85,7 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
       _gst.value = TextEditingValue(text: g, selection: TextSelection.collapsed(offset: g.length));
     }
     if (g.length >= 12 && RegExp(r'^\d{2}[A-Z]{5}\d{4}[A-Z]').hasMatch(g)) _pan.text = g.substring(2, 12);
+    if (g.isNotEmpty) _taxCategory = 'tax_party';
     setState(() {});
   }
 
@@ -112,6 +115,7 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
             rateType: _rate,
             scheme: _normScheme(_scheme.text),
             partyType: _type,
+            taxCategory: _gst.text.trim().isNotEmpty ? 'tax_party' : _taxCategory,
             relatedDoctorId: _doctor?.id ?? '',
             relatedDoctorName: _doctor?.name ?? '',
             mrId: _orig?.mrId.isNotEmpty == true ? _orig!.mrId : (me?.id ?? ''),
@@ -230,6 +234,25 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
                       ),
                     ),
                   AppField(label: 'Discount %', controller: _disc, icon: Icons.percent_rounded, keyboard: const TextInputType.numberWithOptions(decimal: true), validator: V.number),
+                  if (ref.watch(currentUserProvider).value?.isAdmin == true) ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey('taxcat-${_orig?.id}-${_gst.text.trim().isNotEmpty}'),
+                      initialValue: _gst.text.trim().isNotEmpty ? 'tax_party' : _taxCategory,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: 'Billing category (Admin)',
+                        prefixIcon: const Icon(Icons.account_balance_outlined, size: 20),
+                        helperText: _gst.text.trim().isNotEmpty ? 'GSTIN present — auto-classified as Tax Party' : null,
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 'retail_party', child: Text('Retail Party')),
+                        DropdownMenuItem(value: 'tax_party', child: Text('Tax Party')),
+                        DropdownMenuItem(value: 'retail_bank', child: Text('Retail with bank Transfer')),
+                      ],
+                      onChanged: _gst.text.trim().isNotEmpty ? null : (v) => setState(() => _taxCategory = v ?? 'retail_party'),
+                    ),
+                  ],
                   if (ref.watch(currentUserProvider).value?.isAdmin != true) ...[
                     const SizedBox(height: 12),
                     const Row(children: [

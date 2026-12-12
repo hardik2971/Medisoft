@@ -43,9 +43,11 @@ export const savePurchase = onCall(async (req) => {
   const me = await caller(req);
   requireAdmin(me);
   const d = (req.data ?? {}) as Record<string, unknown>;
+  const purchaseId = str(d.purchaseId);
   const supplierId = str(d.supplierId);
   const billNo = str(d.billNo).slice(0, 40);
   const billDate = new Date(num(d.billDate, Date.now()));
+  const advanceAdjustReq = !purchaseId ? Math.max(0, round2(num(d.advanceAdjust))) : 0;
   const items = (Array.isArray(d.items) ? d.items : []) as InLine[];
   if (!supplierId) throw new HttpsError("invalid-argument", "Select the purchase party (supplier).");
   if (!billNo) throw new HttpsError("invalid-argument", "Bill no. is required.");
@@ -57,20 +59,37 @@ export const savePurchase = onCall(async (req) => {
     if (!expiryToDate(it.expiry)) throw new HttpsError("invalid-argument", `Line ${i + 1}: expiry must be MM/YY.`);
     if (num(it.qty) <= 0) throw new HttpsError("invalid-argument", `Line ${i + 1}: quantity must be positive.`);
   }
-  const dup = await db.collection("purchases").where("supplierId", "==", supplierId).where("billNo", "==", billNo).limit(1).get();
-  if (!dup.empty) throw new HttpsError("already-exists", `Bill ${billNo} from this supplier is already entered.`);
+  const dup = await db.collection("purchases").where("supplierId", "==", supplierId).where("billNo", "==", billNo).get();
+  if (dup.docs.some((s) => s.id !== purchaseId)) throw new HttpsError("already-exists", `Bill ${billNo} from this supplier is already entered.`);
 
-  const purRef = db.collection("purchases").doc();
+  const purRef = purchaseId ? db.doc(`purchases/${purchaseId}`) : db.collection("purchases").doc();
   const result = await db.runTransaction(async (tx) => {
+    const oldSnap = purchaseId ? await tx.get(purRef) : null;
+    if (purchaseId && !oldSnap!.exists) throw new HttpsError("not-found", "Purchase bill not found.");
+    const old = oldSnap?.data();
+    const oldItems = ((old?.items ?? []) as Array<Record<string, any>>);
+    const oldSupplierId = str(old?.supplierId);
+
     const supSnap = await tx.get(db.doc(`suppliers/${supplierId}`));
     if (!supSnap.exists) throw new HttpsError("not-found", "Supplier not found.");
     const sup = supSnap.data()!;
-    const pids = [...new Set(items.map((i) => str(i.productId)))];
+    const oldSupSnap = old && oldSupplierId && oldSupplierId !== supplierId ? await tx.get(db.doc(`suppliers/${oldSupplierId}`)) : null;
+
+    const pids = [...new Set([...items.map((i) => str(i.productId)), ...oldItems.map((i) => str(i.productId))].filter(Boolean))];
     const prodSnaps = await tx.getAll(...pids.map((id) => db.doc(`products/${id}`)));
     const prods = new Map(prodSnaps.filter((s) => s.exists).map((s) => [s.id, s.data()!]));
-    const bIds = [...new Set(items.map((i) => batchDocId(str(i.productId), str(i.batchNo))))];
+
+    const bIds = [
+      ...new Set([
+        ...items.map((i) => batchDocId(str(i.productId), str(i.batchNo).toUpperCase())),
+        ...oldItems.map((i) => batchDocId(str(i.productId), str(i.batchNo).toUpperCase())),
+      ]),
+    ];
     const bSnaps = await tx.getAll(...bIds.map((id) => db.doc(`batches/${id}`)));
     const existingBatch = new Map(bSnaps.map((s) => [s.id, s.exists]));
+    const supPaySnap = advanceAdjustReq > 0
+      ? await tx.get(db.collection("supplierPayments").where("supplierId", "==", supplierId))
+      : null;
 
     const lines = items.map((it) => {
       const p = prods.get(str(it.productId));
@@ -92,25 +111,54 @@ export const savePurchase = onCall(async (req) => {
     const roundOff = round2(total - totalRaw);
     const alerts: string[] = [];
 
+    // Aggregate net deltas per batch & product so duplicate lines or edited bills never cause conflicting writes.
+    const batchDelta = new Map<string, number>();
+    const prodDelta = new Map<string, number>();
+    const isImportedOld = String(old?.source ?? "").startsWith("NeoSoft");
+    if (old && !isImportedOld) {
+      for (const oit of oldItems) {
+        const q = num(oit.qty) + num(oit.free);
+        const bid = batchDocId(str(oit.productId), str(oit.batchNo).toUpperCase());
+        batchDelta.set(bid, (batchDelta.get(bid) ?? 0) - q);
+        prodDelta.set(str(oit.productId), (prodDelta.get(str(oit.productId)) ?? 0) - q);
+      }
+    }
+    for (const l of lines) {
+      const q = l.qty + l.free;
+      const bid = batchDocId(l.productId, l.batchNo);
+      batchDelta.set(bid, (batchDelta.get(bid) ?? 0) + q);
+      prodDelta.set(l.productId, (prodDelta.get(l.productId) ?? 0) + q);
+    }
+
+    const handledBatches = new Set<string>();
+    const prodWritten = new Set<string>();
     for (const l of lines) {
       const p = prods.get(l.productId)!;
       const bid = batchDocId(l.productId, l.batchNo);
       const r = ratesFrom(l.mrp, p);
+      const bDelta = handledBatches.has(bid) ? 0 : (batchDelta.get(bid) ?? 0);
+      handledBatches.add(bid);
       tx.set(db.doc(`batches/${bid}`), {
         productId: l.productId, productName: l.productName, batchNo: l.batchNo,
         expiry: Timestamp.fromDate(expiryToDate(l.expiry)!), expiryLabel: l.expiry,
         mrp: l.mrp, ptr: r.ptr, pts: r.pts, purchaseRate: l.rate, discountPct: l.discPct, purchaseGstPct: l.gstPct,
         landingCost: landing(l.rate, l.discPct, l.gstPct),
         ...(existingBatch.get(bid) ? {} : { netRate: num(p.netRate) }),
-        stock: FieldValue.increment(l.qty + l.free), supplierId, supplierName: str(sup.name), lastPurchaseId: purRef.id,
+        ...(bDelta !== 0 || !existingBatch.get(bid) ? { stock: FieldValue.increment(bDelta) } : {}),
+        supplierId, supplierName: str(sup.name), lastPurchaseId: purRef.id,
         updatedAt: FieldValue.serverTimestamp(), ...(existingBatch.get(bid) ? {} : { createdAt: FieldValue.serverTimestamp() }),
       }, { merge: true });
 
-      const pu: Record<string, unknown> = { stock: FieldValue.increment(l.qty + l.free), lastPurchaseAt: Timestamp.fromDate(billDate) };
+      const pDelta = prodWritten.has(l.productId) ? 0 : (prodDelta.get(l.productId) ?? 0);
+      prodWritten.add(l.productId);
+      const pu: Record<string, unknown> = {
+        ...(pDelta !== 0 ? { stock: FieldValue.increment(pDelta) } : {}),
+        lastPurchaseAt: Timestamp.fromDate(billDate),
+      };
       const oldMrp = num(p.mrp), oldRate = num(p.purchaseRate);
       const mrpChanged = oldMrp > 0 && Math.abs(oldMrp - l.mrp) > 0.009;
       const rateChanged = oldRate > 0 && Math.abs(oldRate - l.rate) > 0.009;
-      if (mrpChanged || rateChanged) {
+      if (!old && (mrpChanged || rateChanged)) {
         const aRef = db.collection("priceAlerts").doc();
         alerts.push(aRef.id);
         tx.set(aRef, {
@@ -120,13 +168,53 @@ export const savePurchase = onCall(async (req) => {
           new: { mrp: l.mrp, purchaseRate: l.rate, ptr: r.ptr, pts: r.pts, discPct: l.discPct, gstPct: l.gstPct },
           status: "pending", createdAt: FieldValue.serverTimestamp(), createdBy: me.name,
         });
-      } else {
-        // First purchase for a product (no rates yet) sets the master directly.
+      } else if (!old) {
         if (oldMrp <= 0) Object.assign(pu, { mrp: l.mrp, ptr: r.ptr, pts: r.pts });
         if (oldRate <= 0) Object.assign(pu, { purchaseRate: l.rate, purchaseGstPct: l.gstPct, landingCost: landing(l.rate, l.discPct, l.gstPct) });
       }
       tx.update(db.doc(`products/${l.productId}`), pu);
     }
+
+    for (const [bid, delta] of batchDelta.entries()) {
+      if (!handledBatches.has(bid) && delta !== 0 && existingBatch.get(bid)) {
+        tx.update(db.doc(`batches/${bid}`), { stock: FieldValue.increment(delta), updatedAt: FieldValue.serverTimestamp() });
+      }
+    }
+    for (const [pid, delta] of prodDelta.entries()) {
+      if (!prodWritten.has(pid) && delta !== 0 && prods.has(pid)) {
+        tx.update(db.doc(`products/${pid}`), { stock: FieldValue.increment(delta) });
+      }
+    }
+
+    let adjustedAdvance = 0;
+    const advUpdates: Array<{ ref: FirebaseFirestore.DocumentReference; data: Record<string, unknown> }> = [];
+    if (advanceAdjustReq > 0 && supPaySnap) {
+      let rem = Math.min(advanceAdjustReq, total);
+      const candidates = supPaySnap.docs
+        .map((docSnap) => ({ ref: docSnap.ref, data: docSnap.data() }))
+        .filter((x) => x.data.approval !== "pending" && x.data.approval !== "rejected" && num(x.data.unallocatedAmount) > 0.009)
+        .sort((a, b) => (a.data.date?.toMillis?.() ?? 0) - (b.data.date?.toMillis?.() ?? 0));
+      for (const c of candidates) {
+        if (rem <= 0.009) break;
+        const avail = round2(num(c.data.unallocatedAmount));
+        const take = Math.min(rem, avail);
+        if (take <= 0) continue;
+        const prevAllocs = Array.isArray(c.data.billAllocations) ? c.data.billAllocations : [];
+        const nextAllocs = [...prevAllocs, { billId: purRef.id, billNo, amount: round2(take) }];
+        advUpdates.push({
+          ref: c.ref,
+          data: {
+            allocatedAmount: round2(num(c.data.allocatedAmount) + take),
+            unallocatedAmount: round2(avail - take),
+            billAllocations: nextAllocs,
+          },
+        });
+        adjustedAdvance = round2(adjustedAdvance + take);
+        rem = round2(rem - take);
+      }
+    }
+
+    for (const u of advUpdates) tx.update(u.ref, u.data);
 
     tx.set(purRef, {
       supplierId, supplierName: str(sup.name), billNo, billDate: Timestamp.fromDate(billDate),
@@ -134,13 +222,74 @@ export const savePurchase = onCall(async (req) => {
       gross: round2(lines.reduce((s, l) => s + l.gross, 0)), discount: round2(lines.reduce((s, l) => s + l.discount, 0)),
       taxable: round2(lines.reduce((s, l) => s + l.taxable, 0)), gst: round2(lines.reduce((s, l) => s + l.gst, 0)),
       rawTotal: totalRaw, roundOff, total,
-      remarks: str(d.remarks).slice(0, 300), source: str(d.source) || "Manual", priceAlerts: alerts.length,
-      createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp(),
+      ...(old?.paidAmount != null || adjustedAdvance > 0 ? { paidAmount: round2(num(old?.paidAmount) + adjustedAdvance) } : {}),
+      remarks: str(d.remarks).slice(0, 300), source: old?.source ?? (str(d.source) || "Manual"), priceAlerts: old?.priceAlerts ?? alerts.length,
+      createdBy: old?.createdBy ?? me.uid, createdByName: old?.createdByName ?? me.name, createdAt: old?.createdAt ?? FieldValue.serverTimestamp(),
+      ...(old ? { updatedAt: FieldValue.serverTimestamp(), updatedBy: me.name } : {}),
     });
-    tx.update(supSnap.ref, { outstanding: FieldValue.increment(total), lastPurchaseAt: Timestamp.fromDate(billDate) });
+
+    if (old && oldSupSnap?.exists) {
+      tx.update(oldSupSnap.ref, { outstanding: FieldValue.increment(-num(old.total)) });
+      tx.update(supSnap.ref, { outstanding: FieldValue.increment(total), lastPurchaseAt: Timestamp.fromDate(billDate) });
+    } else {
+      const supDelta = round2(total - num(old?.total));
+      tx.update(supSnap.ref, {
+        ...(supDelta !== 0 ? { outstanding: FieldValue.increment(supDelta) } : {}),
+        lastPurchaseAt: Timestamp.fromDate(billDate),
+      });
+    }
     return { purchaseId: purRef.id, total, priceAlerts: alerts.length };
   });
   return result;
+});
+
+/** Admin: delete a purchase bill, reversing its batch stocks, product stocks and supplier payable. */
+export const deletePurchase = onCall(async (req) => {
+  const me = await caller(req);
+  requireAdmin(me);
+  const purchaseId = str(req.data?.purchaseId);
+  if (!purchaseId) throw new HttpsError("invalid-argument", "Purchase ID required.");
+
+  await db.runTransaction(async (tx) => {
+    const purRef = db.doc(`purchases/${purchaseId}`);
+    const snap = await tx.get(purRef);
+    if (!snap.exists) throw new HttpsError("not-found", "Purchase bill not found.");
+    const pur = snap.data()!;
+    const items = (pur.items ?? []) as Array<Record<string, any>>;
+    const supplierId = str(pur.supplierId);
+    const isImported = String(pur.source ?? "").startsWith("NeoSoft");
+
+    const supSnap = supplierId ? await tx.get(db.doc(`suppliers/${supplierId}`)) : null;
+    const pids = !isImported ? [...new Set(items.map((i) => str(i.productId)).filter(Boolean))] : [];
+    const bIds = !isImported ? [...new Set(items.map((i) => batchDocId(str(i.productId), str(i.batchNo).toUpperCase())))] : [];
+    const prodSnaps = pids.length ? await tx.getAll(...pids.map((id) => db.doc(`products/${id}`))) : [];
+    const bSnaps = bIds.length ? await tx.getAll(...bIds.map((id) => db.doc(`batches/${id}`))) : [];
+
+    const existingProds = new Set(prodSnaps.filter((s) => s.exists).map((s) => s.id));
+    const existingBatches = new Set(bSnaps.filter((s) => s.exists).map((s) => s.id));
+
+    if (!isImported) {
+      const bDelta = new Map<string, number>();
+      const pDelta = new Map<string, number>();
+      for (const it of items) {
+        const q = num(it.qty) + num(it.free);
+        const bid = batchDocId(str(it.productId), str(it.batchNo).toUpperCase());
+        bDelta.set(bid, (bDelta.get(bid) ?? 0) - q);
+        pDelta.set(str(it.productId), (pDelta.get(str(it.productId)) ?? 0) - q);
+      }
+      for (const [bid, d] of bDelta.entries()) {
+        if (d !== 0 && existingBatches.has(bid)) tx.update(db.doc(`batches/${bid}`), { stock: FieldValue.increment(d), updatedAt: FieldValue.serverTimestamp() });
+      }
+      for (const [pid, d] of pDelta.entries()) {
+        if (d !== 0 && existingProds.has(pid)) tx.update(db.doc(`products/${pid}`), { stock: FieldValue.increment(d) });
+      }
+    }
+    if (supSnap?.exists) {
+      tx.update(supSnap.ref, { outstanding: FieldValue.increment(-num(pur.total)) });
+    }
+    tx.delete(purRef);
+  });
+  return { ok: true };
 });
 
 /** Admin: accept (update product master rates from the new batch) or ignore a price-change alert. */
