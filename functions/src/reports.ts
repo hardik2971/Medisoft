@@ -41,7 +41,6 @@ const builders: Record<string, (from: Date, to: Date, mrId?: string, manufacture
     return {
       columns: [{ key: "date", label: "Date", type: "date" }, { key: "mr", label: "Salesman" }, { key: "orders", label: "Orders", type: "num" }, { key: "total", label: "Sales", type: "money" }],
       rows,
-      chart: [...byDate.entries()].sort().slice(-12).map(([label, value]) => ({ label: label.slice(5), value: round2(value) })),
       chart: [...byDate.entries()].sort().slice(-12).map(([label, value]) => ({ label: `${label.slice(8, 10)}/${label.slice(5, 7)}/${label.slice(2, 4)}`, value: round2(value) })),
       summary: [{ label: "Total sales", value: sum(rows, "total"), type: "money" }, { label: "Orders", value: orders.length }],
     };

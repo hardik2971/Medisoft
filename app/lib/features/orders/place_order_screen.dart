@@ -88,7 +88,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
   double _ptrAdjustedNet(Product p, Party party) {
     final sch = parseScheme(party.scheme);
     if (sch == null || p.ptr <= 0) return p.netRate;
-    return double.parse(((p.ptr * sch.$1) / (sch.$1 + sch.$2)).toStringAsFixed(2));
+    return double.parse(((p.ptr * sch.buy) / (sch.buy + sch.free)).toStringAsFixed(2));
   }
 
   List<String> _siblingPartyIds(Party p, List<Party> parties) => p.relatedDoctorId.isEmpty
@@ -577,7 +577,7 @@ class _QtySheetState extends ConsumerState<_QtySheet> {
     final fallbackType = widget.rateType == RateType.custom ? widget.party.rateType : widget.rateType;
     final sch = parseScheme(widget.party.scheme);
     final baseRate = widget.ptrToNet && sch != null && p.ptr > 0
-        ? double.parse(((p.ptr * sch.$1) / (sch.$1 + sch.$2)).toStringAsFixed(2))
+        ? double.parse(((p.ptr * sch.buy) / (sch.buy + sch.free)).toStringAsFixed(2))
         : p.rateFor(fallbackType);
     final activeMrp = p.mrp;
     final lastGivenRate = (_historyEntries != null && _historyEntries!.isNotEmpty && _historyEntries!.first.rate > 0) ? _historyEntries!.first.rate : null;
