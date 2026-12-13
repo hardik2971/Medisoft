@@ -597,12 +597,16 @@ class MrSaleRule {
   final List<String> allowedProductIds;
   final List<String> blockedCompanies;
   final List<String> allowedCompanies;
+  final bool canGenerateBill;
+  final bool canAdvanceStage;
   const MrSaleRule({
     this.mode = 'all',
     this.blockedProductIds = const [],
     this.allowedProductIds = const [],
     this.blockedCompanies = const [],
     this.allowedCompanies = const [],
+    this.canGenerateBill = false,
+    this.canAdvanceStage = false,
   });
 
   factory MrSaleRule.fromMap(Map<String, dynamic> m) => MrSaleRule(
@@ -611,6 +615,8 @@ class MrSaleRule {
         allowedProductIds: List<String>.from(m['allowedProductIds'] ?? const []),
         blockedCompanies: List<String>.from(m['blockedCompanies'] ?? const []),
         allowedCompanies: List<String>.from(m['allowedCompanies'] ?? const []),
+        canGenerateBill: m['canGenerateBill'] == true,
+        canAdvanceStage: m['canAdvanceStage'] == true,
       );
 }
 

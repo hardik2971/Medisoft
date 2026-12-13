@@ -30,8 +30,12 @@ export const placeOrder = onCall(async (req) => {
   if (forMr && forMr !== me.uid) {
     if (!me.canSeeAll) throw new HttpsError("permission-denied", "Only admins can order for another salesman.");
     const u = await db.doc(`users/${forMr}`).get();
-    if (!u.exists) throw new HttpsError("not-found", "Salesman not found.");
-    onBehalf = { mrId: forMr, mrName: str(u.data()!.name) };
+    if (!u.exists) {
+      if (!me.isAdmin) throw new HttpsError("not-found", "Salesman not found.");
+      onBehalf = { mrId: forMr, mrName: str(d.mrName) || me.name };
+    } else {
+      onBehalf = { mrId: forMr, mrName: str(u.data()!.name) };
+    }
   }
 
   // MRs can only edit pending orders; Admins can modify any bill at any time.
@@ -126,6 +130,7 @@ export const placeOrder = onCall(async (req) => {
     const mrBlockedCos = new Set<string>(Array.isArray(mrRule.blockedCompanies) ? mrRule.blockedCompanies.map((c: unknown) => str(c).toLowerCase()) : []);
     const mrAllowedCos = new Set<string>(Array.isArray(mrRule.allowedCompanies) ? mrRule.allowedCompanies.map((c: unknown) => str(c).toLowerCase()) : []);
 
+    const salePriceChanges: Array<{ productId: string; productName: string; oldRate: number; newRate: number }> = [];
     const lines = items.map((it) => {
       const pid = str(it.productId);
       const p = prods.get(pid);
@@ -133,29 +138,39 @@ export const placeOrder = onCall(async (req) => {
       if (p.active === false) throw new HttpsError("failed-precondition", `${p.name} is discontinued.`);
       const pBlockedMrs = new Set<string>(Array.isArray(p.blockedMrIds) ? p.blockedMrIds.map(String) : []);
       const co = str(p.company).toLowerCase();
-      if (
-        p.saleBlocked === true ||
-        pBlockedMrs.has(effectiveMrId) ||
-        (co && globalBlockedCos.has(co)) ||
-        (globalMode === "onlySelected" && !globalAllowed.has(pid)) ||
-        mrBlockedProds.has(pid) ||
-        (co && mrBlockedCos.has(co)) ||
-        (mrMode === "onlySelected" && !mrAllowedProds.has(pid) && !(co && mrAllowedCos.has(co)))
-      ) {
-        throw new HttpsError("failed-precondition", `${p.name} is blocked or not enabled for sale.`);
+      if (!me.isAdmin) {
+        if (
+          p.saleBlocked === true ||
+          pBlockedMrs.has(effectiveMrId) ||
+          (co && globalBlockedCos.has(co)) ||
+          (globalMode === "onlySelected" && !globalAllowed.has(pid)) ||
+          mrBlockedProds.has(pid) ||
+          (co && mrBlockedCos.has(co)) ||
+          (mrMode === "onlySelected" && !mrAllowedProds.has(pid) && !(co && mrAllowedCos.has(co)))
+        ) {
+          throw new HttpsError("failed-precondition", `${p.name} is blocked or not enabled for sale.`);
+        }
       }
       const bid = str(it.batchId);
       const b = bid ? batches.get(bid) : undefined;
       const validBatch = b && str(b.productId) === pid ? b : undefined;
       const qty = Math.max(1, Math.floor(num(it.qty, 1)));
+      const baseStandardRate = validBatch
+        ? num(rateType === "net" ? (num(validBatch.netRate) || p.netRate) : rateType === "pts" ? (num(validBatch.pts) || p.pts) : (num(validBatch.ptr) || p.ptr))
+        : num(rateType === "net" ? p.netRate : rateType === "pts" ? p.pts : p.ptr);
       const isPtrToNet = it.ptrToNet === true && schemeBuy > 0;
-      const free = isPtrToNet ? 0 : Math.max(0, Math.floor(num(it.free)), schemeBuy > 0 ? Math.floor(qty / schemeBuy) * schemeFree : 0);
-      const discPct = Math.min(100, Math.max(0, num(it.discPct)));
       const useCustom = rateType === "custom" || it.customRate === true;
+      const underSchemeMin = schemeBuy > 0 && qty < schemeBuy && !useCustom;
+      const free = (isPtrToNet || underSchemeMin)
+        ? 0
+        : Math.max(0, Math.floor(num(it.free)), schemeBuy > 0 ? Math.floor(qty / schemeBuy) * schemeFree : 0);
+      const discPct = Math.min(100, Math.max(0, num(it.discPct)));
       let rate: number;
       if (isPtrToNet) {
         const ptr = validBatch ? (num(validBatch.ptr) || num(p.ptr)) : num(p.ptr);
         rate = round2((ptr * schemeBuy) / (schemeBuy + schemeFree));
+      } else if (underSchemeMin) {
+        rate = round2((baseStandardRate * schemeBuy) / (schemeBuy + schemeFree));
       } else if (useCustom) {
         const typed = num(it.rate);
         if (typed > 0) {
@@ -167,9 +182,10 @@ export const placeOrder = onCall(async (req) => {
           rate = lastRate > 0 ? round2(lastRate) : round2(mrp);
         }
       } else {
-        rate = validBatch
-          ? num(rateType === "net" ? (num(validBatch.netRate) || p.netRate) : rateType === "pts" ? (num(validBatch.pts) || p.pts) : (num(validBatch.ptr) || p.ptr))
-          : num(rateType === "net" ? p.netRate : rateType === "pts" ? p.pts : p.ptr);
+        rate = baseStandardRate;
+      }
+      if (useCustom && baseStandardRate > 0 && Math.abs(rate - baseStandardRate) > 0.01) {
+        salePriceChanges.push({ productId: pid, productName: str(p.name), oldRate: baseStandardRate, newRate: rate });
       }
       const gstPct = num(p.gstPct);
       const gross = qty * rate;
@@ -187,7 +203,7 @@ export const placeOrder = onCall(async (req) => {
         ...(useCustom ? { customRate: true } : {}),
         ...(isPtrToNet ? { ptrToNet: true } : {}),
         qty, free, rate, discPct, gstPct,
-        gross: round2(gross), discount: round2(disc), gst: round2(gst), amount: round2(taxable + gst),
+        gross: round2(gross), discount: round2(disc), taxable: round2(taxable), gst: round2(gst), amount: round2(taxable + gst),
       };
     });
 
@@ -195,7 +211,8 @@ export const placeOrder = onCall(async (req) => {
     const discount = round2(lines.reduce((s, l) => s + l.discount, 0));
     const gst = round2(lines.reduce((s, l) => s + l.gst, 0));
     const total = round2(lines.reduce((s, l) => s + l.amount, 0));
-    const createdAt = existing?.createdAt ?? Timestamp.now();
+    const billDateMs = me.isAdmin ? num(d.billDate) : 0;
+    const createdAt = billDateMs > 0 ? Timestamp.fromMillis(billDateMs) : (existing?.createdAt ?? Timestamp.now());
     const created = (createdAt as Timestamp).toDate();
     const orderNo = existing?.orderNo ?? num(counterSnap?.data()?.next, 1);
 
@@ -305,7 +322,7 @@ export const placeOrder = onCall(async (req) => {
       total,
       status: orderStatus,
       ...(existing?.billNo ? { billNo: existing.billNo } : {}),
-      ...(existing?.billedAt ? { billedAt: existing.billedAt } : {}),
+      ...(billDateMs > 0 && existing?.billedAt ? { billedAt: createdAt } : existing?.billedAt ? { billedAt: existing.billedAt } : {}),
       ...(existing?.dispatchedAt ? { dispatchedAt: existing.dispatchedAt } : {}),
       ...(existing?.deliveredAt ? { deliveredAt: existing.deliveredAt } : {}),
       ...(existing?.transport ? { transport: existing.transport } : {}),
@@ -315,8 +332,8 @@ export const placeOrder = onCall(async (req) => {
       ...(existing?.bookCode ? { bookCode: existing.bookCode } : {}),
       ...(existing?.isReturn ? { isReturn: existing.isReturn } : {}),
       remarks: str(d.remarks).slice(0, 500),
-      dateKey: str(existing?.dateKey) || istDayKey(created),
-      monthKey: str(existing?.monthKey) || istMonthKey(created),
+      dateKey: billDateMs > 0 ? istDayKey(created) : (str(existing?.dateKey) || istDayKey(created)),
+      monthKey: billDateMs > 0 ? istMonthKey(created) : (str(existing?.monthKey) || istMonthKey(created)),
       createdAt,
       updatedAt: FieldValue.serverTimestamp(),
       ...(orderId ? { updatedBy: me.name } : {}),
@@ -325,7 +342,41 @@ export const placeOrder = onCall(async (req) => {
         : [{ status: "pending", at: createdAt, by: me.name }],
     };
 
-    if (!orderId) tx.set(counterRef, { next: orderNo + 1 }, { merge: true });
+    if (!orderId) {
+      tx.set(counterRef, { next: orderNo + 1 }, { merge: true });
+      tx.set(db.doc(`priceAlerts/ord_${orderRef.id}`), {
+        type: "order_placed",
+        status: "pending",
+        orderId: orderRef.id,
+        orderNo,
+        partyId,
+        partyName: str(party.name),
+        mrId: order.mrId,
+        mrName: order.mrName,
+        total,
+        itemCount: finalLines.length,
+        createdAt: FieldValue.serverTimestamp(),
+        createdBy: order.mrName,
+      });
+    }
+    for (const scItem of salePriceChanges) {
+      tx.set(db.doc(`priceAlerts/saleprice_${orderRef.id}_${scItem.productId}`), {
+        type: "sale_price",
+        status: "pending",
+        orderId: orderRef.id,
+        orderNo,
+        partyId,
+        partyName: str(party.name),
+        productId: scItem.productId,
+        productName: scItem.productName,
+        oldRate: scItem.oldRate,
+        newRate: scItem.newRate,
+        mrId: order.mrId,
+        mrName: order.mrName,
+        createdAt: FieldValue.serverTimestamp(),
+        createdBy: order.mrName,
+      });
+    }
     tx.set(orderRef, order);
 
     if (wasSold) {
@@ -388,10 +439,20 @@ const wasSoldStatus = (s: string) => SOLD.has(s);
  */
 export const setOrderStatus = onCall(async (req) => {
   const me = await caller(req);
-  requireAdmin(me);
   const orderId = str(req.data?.orderId);
   const status = str(req.data?.status);
   if (![...ORDER_FLOW, "cancelled"].includes(status)) throw new HttpsError("invalid-argument", "Bad status.");
+  if (!me.isAdmin) {
+    const scSnap = await db.doc("settings/saleControls").get();
+    const rule = ((scSnap.data()?.mrRules ?? {}) as Record<string, any>)[me.uid] ?? {};
+    if (status === "billed") {
+      if (rule.canGenerateBill !== true) throw new HttpsError("permission-denied", "Admin permission required to generate bills.");
+    } else if (status === "cancelled" || status === "pending") {
+      throw new HttpsError("permission-denied", "Only admin can cancel or reopen bills.");
+    } else if (rule.canAdvanceStage !== true) {
+      throw new HttpsError("permission-denied", "Admin permission required to advance order stages.");
+    }
+  }
   const note = str(req.data?.note).slice(0, 300);
   const transport = str(req.data?.transport).slice(0, 100);
   const lrNo = str(req.data?.lrNo).slice(0, 60);
@@ -571,6 +632,217 @@ export const recordPayment = onCall(async (req) => {
       });
       tx.update(partyRef, { outstanding: FieldValue.increment(-amount), lastPaymentAt: FieldValue.serverTimestamp() });
     }
+    tx.set(db.doc(`priceAlerts/pay_${payRef.id}`), {
+      type: "payment_collection",
+      status: "pending",
+      paymentId: payRef.id,
+      partyId,
+      partyName: str(p.data()!.name),
+      mrId: me.uid,
+      mrName: me.name,
+      amount,
+      mode,
+      approval: requireApproval ? "pending" : "approved",
+      createdAt: FieldValue.serverTimestamp(),
+      createdBy: me.name,
+    });
   });
   return { paymentId: payRef.id, approval: requireApproval ? "pending" : "approved", billAllocations: savedAllocs };
+});
+
+/** Admin: delete a sales order/invoice cleanly, restoring batch & product stock and reversing party outstanding. */
+export const deleteOrder = onCall(async (req) => {
+  const me = await caller(req);
+  requireAdmin(me);
+  const orderId = str(req.data?.orderId);
+  if (!orderId) throw new HttpsError("invalid-argument", "Order ID required.");
+
+  await db.runTransaction(async (tx) => {
+    const ref = db.doc(`orders/${orderId}`);
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError("not-found", "Order not found.");
+    const o = snap.data()!;
+    const partyId = str(o.partyId);
+    const partySnap = partyId ? await tx.get(db.doc(`parties/${partyId}`)) : null;
+    const items = (o.items ?? []) as Array<Record<string, any>>;
+    const pids = [...new Set(items.map((it) => str(it.productId)).filter(Boolean))];
+    const prodSnaps = pids.length ? await tx.getAll(...pids.map((id) => db.doc(`products/${id}`))) : [];
+    const existingProds = new Set(prodSnaps.filter((s) => s.exists).map((s) => s.id));
+    const batchIds = [...new Set(items.flatMap((it) => [str(it.batchId), ...((it.alloc ?? []) as Array<Record<string, any>>).map((a) => str(a.batchId))]).filter(Boolean))];
+    const bSnaps = batchIds.length ? await tx.getAll(...batchIds.map((id) => db.doc(`batches/${id}`))) : [];
+    const existingBatches = new Set(bSnaps.filter((s) => s.exists).map((s) => s.id));
+
+    const appOrder = !o.source;
+    const wasSold = SOLD.has(str(o.status));
+    if (appOrder && o.isReturn) {
+      for (const it of items) {
+        const lineType = str(it.returnType) || str(o.returnType);
+        if (lineType !== "normal") continue;
+        const pid = str(it.productId);
+        const q = Math.abs(num(it.qty));
+        if (pid && existingProds.has(pid) && q > 0) tx.update(db.doc(`products/${pid}`), { stock: FieldValue.increment(-q) });
+        const bid = str(it.batchId);
+        if (bid && existingBatches.has(bid) && q > 0) tx.update(db.doc(`batches/${bid}`), { stock: FieldValue.increment(-q) });
+      }
+    } else if (appOrder && wasSold) {
+      for (const it of items) {
+        const pid = str(it.productId);
+        const totalOut = num(it.qty) + num(it.free);
+        if (pid && existingProds.has(pid) && totalOut > 0) tx.update(db.doc(`products/${pid}`), { stock: FieldValue.increment(totalOut) });
+        for (const a of (it.alloc ?? []) as Array<Record<string, any>>) {
+          const bid = str(a.batchId);
+          const q = num(a.qty);
+          if (bid && existingBatches.has(bid) && q > 0) tx.update(db.doc(`batches/${bid}`), { stock: FieldValue.increment(q) });
+        }
+      }
+    }
+
+    if ((wasSold || o.isReturn) && partySnap?.exists) {
+      tx.update(partySnap.ref, { outstanding: FieldValue.increment(-num(o.total)) });
+    }
+    tx.delete(ref);
+  });
+  return { ok: true };
+});
+
+/** Save a Sales Return (Normal, Expired, or Damaged). Only Normal returns add qty back to sellable stock. */
+export const saveSaleReturn = onCall(async (req) => {
+  const me = await caller(req);
+  const d = (req.data ?? {}) as Record<string, unknown>;
+  const partyId = str(d.partyId);
+  const returnType = d.returnType === "expired" ? "expired" : d.returnType === "damaged" ? "damaged" : "normal";
+  const billDate = d.billDate ? new Date(num(d.billDate, Date.now())) : new Date();
+  const remarks = str(d.remarks).slice(0, 500);
+  const rawItems = (Array.isArray(d.items) ? d.items : []) as Array<Record<string, unknown>>;
+  if (!partyId) throw new HttpsError("invalid-argument", "Party is required.");
+  if (!rawItems.length) throw new HttpsError("invalid-argument", "Add at least one returned item.");
+
+  const result = await db.runTransaction(async (tx) => {
+    const partyRef = db.doc(`parties/${partyId}`);
+    const partySnap = await tx.get(partyRef);
+    if (!partySnap.exists) throw new HttpsError("not-found", "Party not found.");
+    const party = partySnap.data()!;
+
+    const pids = [...new Set(rawItems.map((i) => str(i.productId)).filter(Boolean))];
+    const bids = [...new Set(rawItems.map((i) => str(i.batchId)).filter(Boolean))];
+    const prodSnaps = await tx.getAll(...pids.map((id) => db.doc(`products/${id}`)));
+    const batchSnaps = bids.length ? await tx.getAll(...bids.map((id) => db.doc(`batches/${id}`))) : [];
+    const prods = new Map(prodSnaps.filter((s) => s.exists).map((s) => [s.id, s.data()!]));
+    const batches = new Map(batchSnaps.filter((s) => s.exists).map((s) => [s.id, s.data()!]));
+    const counterSnap = await tx.get(db.doc("counters/orders"));
+    const retNo = num(counterSnap.data()?.next, 1);
+
+    const retLines = rawItems.map((it) => {
+      const pid = str(it.productId);
+      const p = prods.get(pid);
+      if (!p) throw new HttpsError("not-found", `Product ${pid} not found.`);
+      const lineRetType = it.returnType === "expired" ? "expired" : it.returnType === "damaged" ? "damaged" : it.returnType === "normal" ? "normal" : returnType;
+      const qty = Math.max(1, Math.floor(num(it.qty)));
+      const rate = round2(Math.max(0, num(it.rate, num(p.netRate))));
+      const discPct = Math.min(100, Math.max(0, num(it.discPct)));
+      const gstPct = num(it.gstPct, num(p.gstPct));
+      const gross = qty * rate;
+      const disc = (gross * discPct) / 100;
+      const taxable = gross - disc;
+      const gst = (taxable * gstPct) / 100;
+      const bid = str(it.batchId);
+      const b = bid ? batches.get(bid) : undefined;
+      return {
+        productId: pid,
+        productName: str(p.name),
+        packing: str(p.packing),
+        ...(bid && b ? { batchId: bid } : {}),
+        batchNo: str(it.batchNo || b?.batchNo || ""),
+        expiry: str(it.expiry || b?.expiryLabel || ""),
+        mrp: num(b?.mrp, num(p.mrp)),
+        returnType: lineRetType,
+        qty: -qty,
+        free: 0,
+        rate,
+        discPct,
+        gstPct,
+        gross: -round2(gross),
+        discount: -round2(disc),
+        taxable: -round2(taxable),
+        gst: -round2(gst),
+        amount: -round2(taxable + gst),
+      };
+    });
+
+    const distinctTypes = [...new Set(retLines.map((l) => l.returnType))];
+    const orderReturnType = distinctTypes.length === 1 ? distinctTypes[0] : "mixed";
+
+    const subTotal = round2(retLines.reduce((s, l) => s + l.taxable, 0));
+    const discount = round2(retLines.reduce((s, l) => s + l.discount, 0));
+    const gst = round2(retLines.reduce((s, l) => s + l.gst, 0));
+    const total = round2(retLines.reduce((s, l) => s + l.amount, 0));
+    const createdAt = Timestamp.fromDate(billDate);
+    const retRef = db.collection("orders").doc();
+    const billNo = `SR-${retNo}`;
+
+    const prodDelta = new Map<string, number>();
+    const batchDelta = new Map<string, number>();
+    for (const l of retLines) {
+      if (l.returnType !== "normal") continue;
+      const q = Math.abs(l.qty);
+      prodDelta.set(l.productId, (prodDelta.get(l.productId) ?? 0) + q);
+      if (l.batchId && batches.has(l.batchId)) {
+        batchDelta.set(l.batchId, (batchDelta.get(l.batchId) ?? 0) + q);
+      }
+    }
+    for (const [pid, q] of prodDelta.entries()) {
+      if (q > 0) tx.update(db.doc(`products/${pid}`), { stock: FieldValue.increment(q) });
+    }
+    for (const [bid, q] of batchDelta.entries()) {
+      if (q > 0) tx.update(db.doc(`batches/${bid}`), { stock: FieldValue.increment(q), updatedAt: FieldValue.serverTimestamp() });
+    }
+
+    tx.set(db.doc("counters/orders"), { next: retNo + 1 }, { merge: true });
+    tx.set(retRef, {
+      orderNo: retNo,
+      billNo,
+      partyId,
+      partyName: str(party.name),
+      areaName: str(party.areaName),
+      mrId: str(party.mrId) || me.uid,
+      mrName: str(party.mrName) || me.name,
+      isReturn: true,
+      returnType: orderReturnType,
+      status: "billed",
+      items: retLines,
+      productIds: [...new Set(retLines.map((l) => l.productId))],
+      subTotal,
+      discount,
+      gst,
+      total,
+      remarks,
+      dateKey: istDayKey(billDate),
+      monthKey: istMonthKey(billDate),
+      createdAt,
+      billedAt: createdAt,
+      updatedAt: FieldValue.serverTimestamp(),
+      createdBy: me.uid,
+      createdByName: me.name,
+    });
+
+    tx.update(partyRef, { outstanding: FieldValue.increment(total) });
+    tx.set(db.doc(`priceAlerts/ret_${retRef.id}`), {
+      type: "sale_return",
+      status: "pending",
+      returnType: orderReturnType,
+      orderId: retRef.id,
+      orderNo: retNo,
+      billNo,
+      partyId,
+      partyName: str(party.name),
+      mrId: str(party.mrId) || me.uid,
+      mrName: str(party.mrName) || me.name,
+      total: Math.abs(total),
+      itemCount: retLines.length,
+      createdAt: FieldValue.serverTimestamp(),
+      createdBy: me.name,
+    });
+    return { orderId: retRef.id, billNo, total };
+  });
+  return result;
 });

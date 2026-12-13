@@ -1,9 +1,9 @@
 import clsx from "clsx";
 import { addDoc, collection, doc, getDoc, getDocs, increment, limit, orderBy, query, serverTimestamp, Timestamp, updateDoc, where, writeBatch } from "firebase/firestore";
 import { AnimatePresence, motion } from "framer-motion";
-import { Calculator, Check, ChevronDown, FileText, History, Lock, MapPinPlus, Minus, PackagePlus, Plus, Search, ShieldBan, ShoppingBag, ShoppingCart, Stethoscope, Store, Trash2, Wallet, X } from "lucide-react";
+import { Check, ChevronDown, FileText, History, Lock, MapPinPlus, Minus, PackagePlus, Plus, Search, ShieldBan, ShoppingBag, ShoppingCart, Stethoscope, Store, Trash2, Wallet, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useAuth } from "../auth";
 import { api, db } from "../firebase";
@@ -126,38 +126,143 @@ function Footer({ busy, label, onClose, error }: { busy: boolean; label: string;
 
 export interface Opt { id: string; label: string; sub?: string }
 
-/** Type-ahead select for large masters (parties, doctors, products). */
+/** Type-ahead select for large masters (parties, doctors, products) with full Arrow/Enter/Tab/Escape keyboard support. */
 export function SearchSelect({ options, value, onChange, placeholder = "Search…", disabled, clearable = true }: { options: Opt[]; value: string; onChange: (id: string) => void; placeholder?: string; disabled?: boolean; clearable?: boolean }) {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
+  const [hi, setHi] = useState(0);
+  const movedRef = useRef(false);
   const ref = useRef<HTMLDivElement>(null);
+  const optRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const listId = useId();
   const sel = options.find((o) => o.id === value);
   const list = useMemo(() => {
     const n = q.trim().toLowerCase();
     return (n ? options.filter((o) => `${o.label} ${o.sub ?? ""}`.toLowerCase().includes(n)) : options).slice(0, 60);
   }, [q, options]);
+
   useEffect(() => {
     const h = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
     document.addEventListener("mousedown", h);
     return () => document.removeEventListener("mousedown", h);
   }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    optRefs.current[hi]?.scrollIntoView({ block: "nearest" });
+  }, [hi, open]);
+
+  const openDropdown = () => {
+    const idx = value ? list.findIndex((o) => o.id === value) : 0;
+    setHi(idx >= 0 ? idx : 0);
+    movedRef.current = false;
+    setQ("");
+    setOpen(true);
+  };
+
+  const choose = (id: string) => {
+    onChange(id);
+    setQ("");
+    movedRef.current = false;
+    setOpen(false);
+  };
+
+  const onInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (disabled) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!open) {
+        openDropdown();
+      } else if (list.length) {
+        movedRef.current = true;
+        setHi((i) => Math.min(list.length - 1, i + 1));
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) {
+        openDropdown();
+      } else if (list.length) {
+        movedRef.current = true;
+        setHi((i) => Math.max(0, i - 1));
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!open) {
+        openDropdown();
+      } else if (list[hi]) {
+        choose(list[hi].id);
+      }
+    } else if (e.key === "Escape") {
+      if (open) {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }
+    } else if (e.key === "Tab") {
+      if (open) {
+        if (list[hi] && (q.trim() !== "" || movedRef.current)) {
+          choose(list[hi].id);
+        } else {
+          setOpen(false);
+        }
+      }
+    }
+  };
+
   return (
-    <div ref={ref} className="relative">
+    <div
+      ref={ref}
+      className="relative"
+      onBlur={(e) => {
+        if (!ref.current?.contains(e.relatedTarget as Node)) setOpen(false);
+      }}
+    >
       <div className={clsx("input flex items-center gap-2 py-0 pr-2", disabled && "bg-slate-50 text-muted")}>
         <Search className="size-4 shrink-0 text-slate-400" />
-        <input className="min-w-0 flex-1 bg-transparent py-2.5 outline-none" disabled={disabled} placeholder={sel ? sel.label : placeholder}
-          value={open ? q : sel?.label ?? ""} onFocus={() => { setOpen(true); setQ(""); }} onChange={(e) => { setQ(e.target.value); setOpen(true); }} />
+        <input
+          role="combobox"
+          aria-expanded={open && !disabled}
+          aria-controls={listId}
+          aria-activedescendant={open && list[hi] ? `${listId}-opt-${hi}` : undefined}
+          className="min-w-0 flex-1 bg-transparent py-2.5 outline-none"
+          disabled={disabled}
+          placeholder={sel ? sel.label : placeholder}
+          value={open ? q : sel?.label ?? ""}
+          onFocus={openDropdown}
+          onChange={(e) => { setQ(e.target.value); setHi(0); setOpen(true); }}
+          onKeyDown={onInputKeyDown}
+        />
         {sel && clearable && !disabled ? (
-          <button type="button" className="rounded p-1 text-slate-400 hover:text-rose-500" onClick={() => onChange("")}><X className="size-4" /></button>
+          <button type="button" tabIndex={-1} className="rounded p-1 text-slate-400 hover:text-rose-500" onClick={() => onChange("")}><X className="size-4" /></button>
         ) : <ChevronDown className="size-4 text-slate-400" />}
       </div>
       <AnimatePresence>
         {open && !disabled && (
-          <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }}
-            className="absolute z-20 mt-1.5 max-h-72 w-full overflow-y-auto rounded-xl border border-line bg-white p-1 shadow-[var(--shadow-lift)]">
-            {list.map((o) => (
-              <button type="button" key={o.id} onClick={() => { onChange(o.id); setOpen(false); }}
-                className={clsx("flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-brand-50", o.id === value && "bg-brand-50")}>
+          <motion.div
+            id={listId}
+            role="listbox"
+            initial={{ opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            className="absolute z-30 mt-1.5 max-h-72 w-full overflow-y-auto rounded-xl border border-line bg-white p-1 shadow-[var(--shadow-lift)]"
+          >
+            {list.map((o, i) => (
+              <button
+                ref={(el) => { optRefs.current[i] = el; }}
+                id={`${listId}-opt-${i}`}
+                role="option"
+                aria-selected={o.id === value}
+                type="button"
+                tabIndex={-1}
+                key={o.id}
+                onMouseEnter={() => setHi(i)}
+                onClick={() => choose(o.id)}
+                className={clsx(
+                  "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors",
+                  i === hi ? "bg-brand-100/80 ring-1 ring-inset ring-brand-300" : o.id === value ? "bg-brand-50" : "hover:bg-brand-50",
+                )}
+              >
                 <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{o.label}</span>{o.sub && <span className="block truncate text-xs text-muted">{o.sub}</span>}</span>
                 {o.id === value && <Check className="size-4 text-brand-600" />}
               </button>
@@ -207,6 +312,7 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initial?.id]);
   const [partyIds, setPartyIds] = useState<string[]>(initialPartyIds);
+  const [newPartyOpen, setNewPartyOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -304,7 +410,8 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
   };
 
   return (
-    <form onSubmit={(e) => { e.preventDefault(); submit(new FormData(e.currentTarget)); }} className="space-y-6">
+    <>
+      <form onSubmit={(e) => { e.preventDefault(); submit(new FormData(e.currentTarget)); }} className="space-y-6">
       <Section title="Doctor">
         <Field label="Doctor name *" span={2}><input name="name" defaultValue={d.name} className="input" placeholder="Dr. …" autoFocus /></Field>
         <Field label="Mobile"><input name="mobile" defaultValue={d.mobile} className="input" inputMode="tel" /></Field>
@@ -324,7 +431,12 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
         </Field>
         <Field label="Default commission %"><input name="commissionPct" type="number" step="0.01" min={0} max={100} defaultValue={d.commissionPct ?? ""} className="input" /></Field>
         <div className="sm:col-span-2">
-          <span className="label">Related parties (one doctor can have multiple)</span>
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <span className="label mb-0">Related parties (one doctor can have multiple)</span>
+            <button type="button" onClick={() => setNewPartyOpen(true)} className="inline-flex items-center gap-1 rounded-lg bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-700 hover:bg-brand-100">
+              <Plus className="size-3.5" /> Add new party
+            </button>
+          </div>
           <SearchSelect options={m.partyOpts.filter((o) => !partyIds.includes(o.id))} value="" onChange={(v) => v && setPartyIds((ids) => [...ids, v])} placeholder="Add related party…" clearable={false} />
           {!!partyIds.length && (
             <div className="mt-2 flex flex-wrap gap-1.5">
@@ -347,7 +459,22 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
         <label className="flex items-center gap-2 text-sm font-semibold sm:col-span-2"><input type="checkbox" name="active" defaultChecked={d.active !== false} className="size-4 accent-emerald-500" /> Active (shown in MR app)</label>
       </Section>
       <Footer busy={busy} label={initial ? "Save doctor" : "Add doctor"} onClose={onClose} error={err} />
-    </form>
+      </form>
+      <Modal open={newPartyOpen} onClose={() => setNewPartyOpen(false)} width={640} title="Add new party" subtitle="Party will be attached to this doctor automatically">
+        {newPartyOpen && (
+          <PartyForm
+            initial={null}
+            preset={{ areaId }}
+            onClose={() => setNewPartyOpen(false)}
+            onDone={() => setNewPartyOpen(false)}
+            onSaved={(pid) => {
+              setPartyIds((ids) => (ids.includes(pid) ? ids : [...ids, pid]));
+              setNewPartyOpen(false);
+            }}
+          />
+        )}
+      </Modal>
+    </>
   );
 }
 
@@ -369,93 +496,11 @@ export function partyTaxCategoryLabel(taxCategory?: string, gstNo?: string): str
   return PARTY_TAX_CATEGORIES.find(([k]) => k === c)?.[1] ?? "Retail Party";
 }
 
-export function GstReverseCalc({
-  defaultGst = 5,
-  onApply,
-  compact = false,
-}: {
-  defaultGst?: number;
-  onApply?: (target: "purchaseRate" | "netRate", withoutGst: number, gstPct: number) => void;
-  compact?: boolean;
-}) {
-  const [withGstStr, setWithGstStr] = useState("");
-  const [gstPct, setGstPct] = useState<number>(defaultGst);
-  const withGst = Number(withGstStr) || 0;
-  const withoutGst = withGst > 0 ? Math.round((withGst / (1 + gstPct / 100)) * 100) / 100 : 0;
-  const gstAmt = withGst > 0 ? Math.round((withGst - withoutGst) * 100) / 100 : 0;
-
-  return (
-    <div className={clsx("rounded-2xl border border-sky-200/80 bg-gradient-to-br from-sky-50/70 to-emerald-50/50", compact ? "p-3" : "p-3.5")}>
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs font-extrabold text-sky-900">
-          <Calculator className="size-3.5 text-sky-600" />
-          GST Reverse Calculator (With-GST → Without-GST)
-        </div>
-        <div className="flex items-center gap-1">
-          {[5, 18, 12, 28].map((g) => (
-            <button
-              key={g}
-              type="button"
-              onClick={() => setGstPct(g)}
-              className={clsx(
-                "rounded-lg px-2 py-0.5 text-[11px] font-bold transition",
-                gstPct === g ? "bg-sky-600 text-white shadow-sm" : "border border-sky-200 bg-white text-sky-700 hover:bg-sky-50",
-              )}
-            >
-              {g}%
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        <label className="block">
-          <span className="mb-0.5 block text-[11px] font-semibold text-muted">Rate WITH {gstPct}% GST (₹)</span>
-          <input
-            type="number"
-            step="0.01"
-            min={0}
-            value={withGstStr}
-            onChange={(e) => setWithGstStr(e.target.value)}
-            placeholder="e.g. 105 or 118"
-            className="input py-1.5 text-sm font-bold tabular-nums"
-          />
-        </label>
-        <div className="rounded-xl border border-emerald-200 bg-white px-3 py-1.5">
-          <div className="text-[11px] font-semibold text-muted">Without GST Rate</div>
-          <div className="text-base font-extrabold text-emerald-700 tabular-nums">{withGst > 0 ? inr(withoutGst) : "—"}</div>
-        </div>
-        <div className="rounded-xl border border-line bg-white/80 px-3 py-1.5">
-          <div className="text-[11px] font-semibold text-muted">GST ({gstPct}%) Included</div>
-          <div className="text-sm font-bold text-slate-700 tabular-nums">{withGst > 0 ? inr(gstAmt) : "—"}</div>
-        </div>
-      </div>
-      {onApply && withGst > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          <button
-            type="button"
-            onClick={() => onApply("purchaseRate", withoutGst, gstPct)}
-            className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white transition hover:bg-emerald-700"
-          >
-            Apply {inr(withoutGst)} to Purchase Rate ({gstPct}% GST)
-          </button>
-          <button
-            type="button"
-            onClick={() => onApply("netRate", withoutGst, gstPct)}
-            className="rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-xs font-bold text-sky-700 transition hover:bg-sky-50"
-          >
-            Apply {inr(withoutGst)} to Net Rate
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function PartyForm({ initial, onClose, onDone }: FormProps) {
+function PartyForm({ initial, preset, onClose, onDone, onSaved }: FormProps) {
   const m = useMasters();
   const { user } = useAuth();
   const p: Record<string, any> = initial ?? {};
-  const [areaId, setAreaId] = useState<string>(p.areaId ?? "");
+  const [areaId, setAreaId] = useState<string>(p.areaId ?? preset.areaId ?? "");
   const [mrId, setMrId] = useState<string>(p.mrId ?? "");
   const [drId, setDrId] = useState<string>(p.relatedDoctorId ?? "");
   const [rate, setRate] = useState<string>(p.rateType ?? "net");
@@ -529,6 +574,7 @@ function PartyForm({ initial, onClose, onDone }: FormProps) {
       }
       await batch.commit();
       notifyChanged("parties", "doctors");
+      onSaved?.(partyRef.id);
       onDone(initial ? "Party updated" : `${name} added`);
     } catch (e: any) { setErr(e.message); setBusy(false); }
   };
@@ -705,23 +751,6 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
         <Field label="Min stock alert"><input name="minStock" type="number" min={0} defaultValue={p.minStock || ""} className="input" /></Field>
       </Section>
       <Section title="Purchase & cost">
-        <div className="sm:col-span-2">
-          <GstReverseCalc
-            defaultGst={v.purchaseGstPct === 5 || v.purchaseGstPct === 18 ? v.purchaseGstPct : 5}
-            onApply={(target, withoutGst, gstPct) => {
-              if (target === "purchaseRate") {
-                setV((o) => ({
-                  ...o,
-                  purchaseRate: withoutGst,
-                  purchaseGstPct: gstPct,
-                  landingCost: landingManual ? o.landingCost : r2(withoutGst * (1 - o.discountPct / 100) * (1 + gstPct / 100)),
-                }));
-              } else {
-                setV((o) => ({ ...o, netRate: withoutGst, gstPct }));
-              }
-            }}
-          />
-        </div>
         {num("purchaseRate", "Purchase rate")}
         {num("discountPct", "Purchase discount %")}
         {gst("purchaseGstPct", "Purchase GST")}
@@ -762,7 +791,19 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
 }
 
 // ------------------------------------------------------------------ Order
-interface Line { productId: string; qty: number; free: number; discPct: number; rate?: number; customRate?: boolean; ptrToNet?: boolean }
+interface Line {
+  productId: string;
+  qty: number;
+  free: number;
+  discPct: number;
+  rate?: number;
+  customRate?: boolean;
+  ptrToNet?: boolean;
+  qtyStr?: string;
+  freeStr?: string;
+  discStr?: string;
+  rateStr?: string;
+}
 
 function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const m = useMasters();
@@ -777,6 +818,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const [drafts, setDrafts] = useState<OrderDraft[]>(() => loadOrderDrafts());
   const [partyId, setPartyId] = useState<string>(initial?.partyId ?? startDraft?.partyId ?? preset.partyId ?? "");
   const [mrId, setMrId] = useState<string>(initial?.mrId ?? startDraft?.mrId ?? "");
+  const [billDate, setBillDate] = useState<string>(() => tsToInput(initial?.billedAt ?? initial?.createdAt) || nowLocal().slice(0, 10));
   const [rateType, setRateType] = useState<string>(
     initial?.rateType === "retail" || initial?.rateType === "pts"
       ? initial.rateType
@@ -930,12 +972,14 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     return Number(prodMap.get(productId)?.mrp) || 0;
   };
   const sch = /^(\d+)\+(\d+)$/.exec(String(party?.scheme ?? "").replace(/\s/g, ""));
-  const schemeFree = (qty: number) => (ptrToNet ? 0 : sch ? Math.floor(qty / Number(sch[1])) * Number(sch[2]) : 0);
+  const schBuy = sch ? Number(sch[1]) : 0;
+  const schFree = sch ? Number(sch[2]) : 0;
+  const schemeFree = (qty: number) => (ptrToNet ? 0 : schBuy > 0 && qty >= schBuy ? Math.floor(qty / schBuy) * schFree : 0);
+  const schemeProportionalRate = (base: number) => (schBuy > 0 && base > 0 ? r2((base * schBuy) / (schBuy + schFree)) : base);
   const ptrAdjustedNet = (p?: Doc) => {
     const ptr = Number(p?.ptr) || 0;
-    if (!sch || ptr <= 0) return 0;
-    const buy = Number(sch[1]), fr = Number(sch[2]);
-    return r2((ptr * buy) / (buy + fr));
+    if (!schBuy || ptr <= 0) return 0;
+    return r2((ptr * schBuy) / (schBuy + schFree));
   };
   const rateOf = (p?: Doc) => {
     if (ptrToNet) return ptrAdjustedNet(p) || Number(p?.netRate) || 0;
@@ -946,7 +990,9 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     const p = prodMap.get(l.productId);
     if (l.customRate || rateType === "custom") return l.rate ?? defaultNewRate(l.productId);
     if (ptrToNet || l.ptrToNet) return ptrAdjustedNet(p) || Number(p?.netRate) || 0;
-    return rateOf(p);
+    const base = rateOf(p);
+    if (schBuy > 0 && l.qty < schBuy) return schemeProportionalRate(base);
+    return base;
   };
   const saleProducts = useMemo(
     () => m.products.filter((p) => isProductSaleAllowed(p, saleControls, mrId || undefined)),
@@ -1043,13 +1089,42 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     setLines(d.lines);
     setErr(null);
   };
-  const set = (i: number, k: "qty" | "free" | "discPct", v: number) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v, ...(k === "qty" ? { free: ptrToNet ? 0 : Math.max(schemeFree(v), k === "qty" && l.free > schemeFree(l.qty) ? l.free : 0) } : {}) } : l)));
+  const set = (i: number, k: "qty" | "free" | "discPct", v: number) => setLines((ls) => ls.map((l, j) => {
+    if (j !== i) return l;
+    if (k === "qty") {
+      const nextFree = ptrToNet ? 0 : (schBuy > 0 && v < schBuy && !l.customRate && rateType !== "custom" ? 0 : schemeFree(v));
+      return { ...l, qty: v, qtyStr: undefined, free: nextFree, freeStr: undefined };
+    }
+    return { ...l, [k]: v, ...(k === "free" ? { freeStr: undefined } : { discStr: undefined }) };
+  }));
+  const setRaw = (i: number, key: "qtyStr" | "freeStr" | "discStr" | "rateStr", raw: string) => {
+    setLines((ls) => ls.map((l, j) => {
+      if (j !== i) return l;
+      if (key === "qtyStr") {
+        const parsed = Number(raw);
+        if (raw.trim() === "" || !Number.isFinite(parsed) || parsed <= 0) return { ...l, qtyStr: raw };
+        const q = Math.floor(parsed);
+        const nextFree = ptrToNet ? 0 : (schBuy > 0 && q < schBuy && !l.customRate && rateType !== "custom" ? 0 : schemeFree(q));
+        return { ...l, qty: q, qtyStr: raw, free: nextFree, freeStr: undefined };
+      }
+      if (key === "freeStr") {
+        const parsed = Math.max(0, Math.floor(Number(raw) || 0));
+        return { ...l, free: raw.trim() === "" ? 0 : parsed, freeStr: raw };
+      }
+      if (key === "discStr") {
+        const parsed = Math.min(100, Math.max(0, Number(raw) || 0));
+        return { ...l, discPct: raw.trim() === "" ? 0 : parsed, discStr: raw };
+      }
+      const parsed = Math.max(0, Number(raw) || 0);
+      return { ...l, customRate: true, rate: raw.trim() === "" ? 0 : parsed, rateStr: raw };
+    }));
+  };
   const applyHistory = (i: number, e: Doc) => {
     const r = Number(e.rate) || 0;
-    setLines((ls) => ls.map((l, j) => (j === i ? { ...l, qty: Number(e.qty) || 1, free: Number(e.free) || 0, ...(r > 0 ? { customRate: true, rate: r } : {}) } : l)));
+    setLines((ls) => ls.map((l, j) => (j === i ? { ...l, qty: Number(e.qty) || 1, free: Number(e.free) || 0, qtyStr: undefined, freeStr: undefined, rateStr: undefined, ...(r > 0 ? { customRate: true, rate: r } : {}) } : l)));
   };
   const setLineCustomRate = (i: number, on: boolean, rate?: number) =>
-    setLines((ls) => ls.map((l, j) => (j === i ? { ...l, customRate: on, rate: on ? (rate ?? l.rate ?? defaultNewRate(l.productId)) : undefined } : l)));
+    setLines((ls) => ls.map((l, j) => (j === i ? { ...l, customRate: on, rate: on ? (rate ?? l.rate ?? defaultNewRate(l.productId)) : undefined, rateStr: undefined } : l)));
 
   const submit = async () => {
     if (!partyId) return setErr("Select a party.");
@@ -1061,14 +1136,22 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
         const useCustom = !!l.customRate || rateType === "custom";
         return {
           productId: l.productId,
-          qty: l.qty,
-          free: l.free,
-          discPct: l.discPct,
+          qty: Math.max(1, Number(l.qty) || 1),
+          free: l.freeStr === "" ? 0 : Math.max(0, Number(l.free) || 0),
+          discPct: l.discStr === "" ? 0 : Math.min(100, Math.max(0, Number(l.discPct) || 0)),
           ...(useCustom ? { customRate: true, rate: lineRateOf(l) } : {}),
           ...(!useCustom && (ptrToNet || l.ptrToNet) ? { ptrToNet: true } : {}),
         };
       });
-      const r = await api<{ orderNo: number; total: number }>("placeOrder", { orderId: initial?.id ?? null, partyId, rateType, remarks, mrId: mrId || null, items: payloadItems });
+      const r = await api<{ orderNo: number; total: number }>("placeOrder", {
+        orderId: initial?.id ?? null,
+        partyId,
+        rateType,
+        remarks,
+        mrId: mrId || null,
+        ...(billDate ? { billDate: new Date(billDate + "T12:00:00+05:30").getTime() } : {}),
+        items: payloadItems,
+      });
       if (!initial) deleteOrderDraft(draftIdRef.current);
       notifyChanged("orders", "parties", "partyProductHistory");
       onDone(`Order #${r.orderNo} ${initial ? "updated" : "placed"} · ${inr(r.total)}`);
@@ -1076,7 +1159,18 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   };
 
   return (
-    <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="space-y-3.5">
+    <form
+      onSubmit={(e) => { e.preventDefault(); submit(); }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && !e.defaultPrevented && e.target instanceof HTMLInputElement && e.target.type !== "submit") {
+          e.preventDefault();
+          const els = [...e.currentTarget.querySelectorAll<HTMLElement>("input:not([disabled]):not([type='hidden']), select:not([disabled]), textarea:not([disabled]), button:not([disabled]):not([tabindex='-1'])")].filter((el) => el.tabIndex !== -1);
+          const idx = els.indexOf(e.target);
+          if (idx >= 0 && idx + 1 < els.length) els[idx + 1].focus();
+        }
+      }}
+      className="space-y-3.5"
+    >
       <div className="grid gap-2.5 sm:grid-cols-2">
         <Field label="Party *" span={2}><SearchSelect options={m.partyOpts} value={partyId} onChange={(v) => { setPartyId(v); if (!initial) setLines([]); }} placeholder="Search party / chemist…" /></Field>
         {party && (
@@ -1093,10 +1187,31 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
             {m.salesmen.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select>
         </Field>
-        <Field label="Rate">
-          <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
-            {RATE_TYPES.map(([v, l]) => (
-              <button type="button" key={v} onClick={() => { setPtrToNet(false); setRateType(v); }} className={clsx("rounded-lg py-2 text-sm font-bold transition", !ptrToNet && rateType === v ? "bg-white text-brand-700 shadow" : "text-muted")}>{l}</button>
+        <Field label="Bill date">
+          <DateInput value={billDate} onChange={(v) => v && setBillDate(v)} required />
+        </Field>
+        <Field label="Rate" span={2}>
+          <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1" role="radiogroup" aria-label="Rate type">
+            {RATE_TYPES.map(([v, l], idx) => (
+              <button
+                type="button"
+                key={v}
+                role="radio"
+                aria-checked={!ptrToNet && rateType === v}
+                onClick={() => { setPtrToNet(false); setRateType(v); }}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    const nextIdx = (idx + (e.key === "ArrowRight" ? 1 : -1) + RATE_TYPES.length) % RATE_TYPES.length;
+                    setPtrToNet(false);
+                    setRateType(RATE_TYPES[nextIdx][0]);
+                    (e.currentTarget.parentElement?.children[nextIdx] as HTMLElement | undefined)?.focus();
+                  }
+                }}
+                className={clsx("rounded-lg py-2 text-sm font-bold transition", !ptrToNet && rateType === v ? "bg-white text-brand-700 shadow" : "text-muted")}
+              >
+                {l}
+              </button>
             ))}
           </div>
           {party?.rateType === "retail" && sch && (
@@ -1127,7 +1242,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                 const e = h.entries?.[0];
                 const inOrder = lines.some((l) => l.productId === h.productId);
                 return (
-                  <button type="button" key={h.id} onClick={() => add(h.productId, e?.qty ?? 1, e?.free ?? 0)}
+                  <button type="button" tabIndex={-1} key={h.id} onClick={() => add(h.productId, e?.qty ?? 1, e?.free ?? 0)}
                     className={clsx("rounded-full border px-3 py-1 text-xs font-semibold transition", inOrder ? "border-brand-300 bg-brand-50 text-brand-700" : "border-line bg-white hover:border-brand-300 hover:bg-brand-50")}>
                     {h.productName} <span className="text-muted">· {e ? `${e.qty}${e.free ? "+" + e.free : ""} @ ${inr(e.rate)} on ${fmtDate(e.date)}` : ""}</span>
                   </button>
@@ -1164,17 +1279,40 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       <div className="flex items-center rounded-md border border-line bg-slate-50/50">
-                        <button type="button" className="px-1.5 py-1 text-muted hover:text-ink" onClick={() => set(i, "qty", Math.max(1, l.qty - 1))}><Minus className="size-3" /></button>
-                        <input type="number" min={1} value={l.qty} onChange={(e) => set(i, "qty", Math.max(1, Number(e.target.value) || 1))} className="w-10 bg-transparent text-center text-xs font-bold outline-none tabular-nums" />
-                        <button type="button" className="px-1.5 py-1 text-muted hover:text-ink" onClick={() => set(i, "qty", l.qty + 1)}><Plus className="size-3" /></button>
+                        <button type="button" tabIndex={-1} className="px-1.5 py-1 text-muted hover:text-ink" onClick={() => set(i, "qty", Math.max(1, l.qty - 1))}><Minus className="size-3" /></button>
+                        <input
+                          type="number"
+                          min={1}
+                          value={l.qtyStr !== undefined ? l.qtyStr : String(l.qty)}
+                          onChange={(e) => setRaw(i, "qtyStr", e.target.value)}
+                          onBlur={() => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, qty: Math.max(1, Number(x.qtyStr ?? x.qty) || 1), qtyStr: undefined } : x)))}
+                          className="w-11 bg-transparent text-center text-xs font-bold outline-none tabular-nums"
+                        />
+                        <button type="button" tabIndex={-1} className="px-1.5 py-1 text-muted hover:text-ink" onClick={() => set(i, "qty", l.qty + 1)}><Plus className="size-3" /></button>
                       </div>
                       <label className="flex items-center gap-1 text-[11px] text-muted">
                         Free
-                        <input type="number" min={0} value={l.free} onChange={(e) => set(i, "free", Math.max(0, Number(e.target.value) || 0))} className="w-11 rounded-md border border-line px-1.5 py-1 text-xs font-semibold text-ink tabular-nums" />
+                        <input
+                          type="number"
+                          min={0}
+                          value={l.freeStr !== undefined ? l.freeStr : String(l.free)}
+                          onChange={(e) => setRaw(i, "freeStr", e.target.value)}
+                          onBlur={() => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, freeStr: undefined } : x)))}
+                          className="w-11 rounded-md border border-line px-1.5 py-1 text-xs font-semibold text-ink tabular-nums"
+                        />
                       </label>
                       <label className="flex items-center gap-1 text-[11px] text-muted">
                         Disc%
-                        <input type="number" min={0} max={100} step="0.01" value={l.discPct} onChange={(e) => set(i, "discPct", Math.min(100, Math.max(0, Number(e.target.value) || 0)))} className="w-12 rounded-md border border-line px-1.5 py-1 text-xs font-semibold text-ink tabular-nums" />
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step="0.01"
+                          value={l.discStr !== undefined ? l.discStr : String(l.discPct)}
+                          onChange={(e) => setRaw(i, "discStr", e.target.value)}
+                          onBlur={() => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, discStr: undefined } : x)))}
+                          className="w-12 rounded-md border border-line px-1.5 py-1 text-xs font-semibold text-ink tabular-nums"
+                        />
                       </label>
                       {l.customRate || rateType === "custom" ? (
                         <div className="flex items-center gap-1">
@@ -1184,8 +1322,9 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                               type="number"
                               min={0}
                               step="0.01"
-                              value={l.rate ?? defaultNewRate(l.productId)}
-                              onChange={(e) => setLineCustomRate(i, true, Math.max(0, Number(e.target.value) || 0))}
+                              value={l.rateStr !== undefined ? l.rateStr : String(l.rate ?? defaultNewRate(l.productId))}
+                              onChange={(e) => setRaw(i, "rateStr", e.target.value)}
+                              onBlur={() => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, rateStr: undefined } : x)))}
                               className="w-16 rounded-md border border-brand-300 bg-brand-50/40 px-1.5 py-1 text-xs font-bold text-ink tabular-nums"
                             />
                           </label>
@@ -1221,7 +1360,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                     <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-dashed border-line pt-1.5">
                       <span className="text-[10.5px] font-bold text-muted">Last {h.entries.length}:</span>
                       {h.entries.map((e: Doc, k: number) => (
-                        <button type="button" key={k} title="Use this qty & prev rate" onClick={() => applyHistory(i, e)}>
+                        <button type="button" tabIndex={-1} key={k} title="Use this qty & prev rate" onClick={() => applyHistory(i, e)}>
                           <Badge color={k === 0 ? "green" : "gray"}>{fmtDate(e.date)} · {e.qty}{e.free ? `+${e.free}` : ""} @ ₹{e.rate}</Badge>
                         </button>
                       ))}
@@ -1391,15 +1530,31 @@ export function QuickCreate() {
     return () => document.removeEventListener("mousedown", h);
   }, []);
   return (
-    <div ref={ref} className="relative">
-      <button onClick={() => setShow((s) => !s)} className="btn-primary px-3 py-2"><Plus className={clsx("size-4 transition", show && "rotate-45")} /><span className="hidden sm:inline">New</span></button>
+    <div
+      ref={ref}
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && show) {
+          e.preventDefault();
+          setShow(false);
+        } else if (show && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+          e.preventDefault();
+          const btns = [...(ref.current?.querySelectorAll<HTMLButtonElement>("[role='menuitem']") ?? [])];
+          if (!btns.length) return;
+          const idx = btns.indexOf(document.activeElement as HTMLButtonElement);
+          const next = idx < 0 ? (e.key === "ArrowDown" ? 0 : btns.length - 1) : (idx + (e.key === "ArrowDown" ? 1 : -1) + btns.length) % btns.length;
+          btns[next]?.focus();
+        }
+      }}
+    >
+      <button type="button" aria-expanded={show} aria-haspopup="menu" onClick={() => setShow((s) => !s)} className="btn-primary px-3 py-2"><Plus className={clsx("size-4 transition", show && "rotate-45")} /><span className="hidden sm:inline">New</span></button>
       <AnimatePresence>
         {show && (
-          <motion.div initial={{ opacity: 0, y: -6, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -6, scale: 0.97 }}
+          <motion.div role="menu" initial={{ opacity: 0, y: -6, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -6, scale: 0.97 }}
             className="absolute right-0 z-40 mt-2 w-56 rounded-2xl border border-line bg-white p-1.5 shadow-[var(--shadow-lift)]">
             {QUICK.map((q, i) => (
-              <motion.button key={q.label} initial={{ opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.04 }}
-                onClick={() => { setShow(false); open(q); }} className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-sm font-semibold hover:bg-slate-50">
+              <motion.button role="menuitem" key={q.label} initial={{ opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.04 }}
+                onClick={() => { setShow(false); open(q); }} className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-sm font-semibold hover:bg-slate-50 focus:bg-slate-100 focus:outline-none">
                 <span className={clsx("grid size-8 place-items-center rounded-lg bg-gradient-to-br text-white", q.tone)}><q.icon className="size-4" /></span>{q.label}
               </motion.button>
             ))}

@@ -1,5 +1,5 @@
 import { motion } from "framer-motion";
-import { BarChart3, Building2, CalendarRange, Download, Medal, Package, PieChart as PieIcon, Stethoscope, UserX, Users, Wallet, Waypoints } from "lucide-react";
+import { BarChart3, Building2, CalendarRange, Download, FileSpreadsheet, FileText, Medal, Package, PieChart as PieIcon, Stethoscope, UserX, Users, Wallet, Waypoints } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
@@ -7,7 +7,7 @@ import { DateRange } from "../components/DataTable";
 import { Card, Empty, ErrorBox, GRADIENTS, PageHeader, Skeleton, type Tone } from "../components/ui";
 import { api } from "../firebase";
 import { useCollection } from "../lib/data";
-import { downloadCsv, fmtDate, inr, inrShort, num } from "../lib/format";
+import { downloadCsv, downloadExcel, fmtDate, inr, inrShort, num, printPdfReport } from "../lib/format";
 
 const REPORTS: { type: string; title: string; desc: string; icon: typeof BarChart3; tone: Tone }[] = [
   { type: "salesByDate", title: "Date-wise sales", desc: "Daily sales per salesman", icon: CalendarRange, tone: "emerald" },
@@ -85,7 +85,7 @@ export default function Reports() {
         <DateRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
         <select className="input w-auto py-2" value={mrId} onChange={(e) => setMrId(e.target.value)}>
           <option value="">All salesmen</option>
-          {(users.data ?? []).filter((u) => u.role === "mr").sort((a, b) => a.name.localeCompare(b.name)).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+          {(users.data ?? []).filter((u) => u.active !== false && (u.role === "mr" || u.role === "manager")).sort((a, b) => String(a.name).localeCompare(String(b.name))).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
         </select>
         {(type === "mrProduct" || type === "mrManufacturer") && (
           <select className="input w-auto py-2" value={manufacturer} onChange={(e) => setManufacturer(e.target.value)}>
@@ -93,10 +93,48 @@ export default function Reports() {
             {manufacturers.map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
         )}
-        <button className="btn-ghost ml-auto" disabled={!rep?.rows.length}
-          onClick={() => rep && downloadCsv(`${type}_${from}_${to}`, rep.rows.map((r) => Object.fromEntries(rep.columns.map((c) => [c.key, r[c.key]]))), rep.columns)}>
-          <Download className="size-4" /> Export CSV
-        </button>
+        <div className="ml-auto flex flex-wrap gap-1.5">
+          <button
+            className="btn-ghost py-2 text-xs"
+            disabled={!rep?.rows.length && !rep?.summary?.length}
+            onClick={() => {
+              if (!rep) return;
+              const sum = (rep.summary ?? []).map((s) => ({
+                label: s.label,
+                value: s.type === "money" ? inr(s.value) : num(s.value),
+              }));
+              const cols = type === "salesByDate" ? [] : rep.columns.map((c) => ({
+                key: c.key,
+                label: c.label,
+                align: (["money", "num", "pct"].includes(c.type ?? "") ? "right" : undefined) as "right" | undefined,
+              }));
+              const formattedRows = type === "salesByDate" ? [] : rep.rows.map((r) => Object.fromEntries(rep.columns.map((c) => [c.key, fmt(r[c.key], c.type)])));
+              printPdfReport({
+                title: def.title,
+                subtitle: `${fmtDate(from)} – ${fmtDate(to)}`,
+                summary: sum,
+                columns: cols,
+                rows: formattedRows,
+              });
+            }}
+          >
+            <FileText className="size-4 text-rose-600" /> PDF
+          </button>
+          <button
+            className="btn-ghost py-2 text-xs"
+            disabled={!rep?.rows.length}
+            onClick={() => rep && downloadExcel(`${type}_${from}_${to}`, def.title, rep.rows.map((r) => Object.fromEntries(rep.columns.map((c) => [c.key, r[c.key]]))), rep.columns)}
+          >
+            <FileSpreadsheet className="size-4 text-emerald-600" /> Excel
+          </button>
+          <button
+            className="btn-ghost py-2 text-xs"
+            disabled={!rep?.rows.length}
+            onClick={() => rep && downloadCsv(`${type}_${from}_${to}`, rep.rows.map((r) => Object.fromEntries(rep.columns.map((c) => [c.key, r[c.key]]))), rep.columns)}
+          >
+            <Download className="size-4" /> CSV
+          </button>
+        </div>
       </Card>
 
       {err && <ErrorBox error={err} />}
@@ -130,22 +168,24 @@ export default function Reports() {
               </ResponsiveContainer>
             </Card>
           )}
-          <Card className="overflow-hidden">
-            <div className="max-h-[600px] overflow-auto">
-              <table className="w-full border-separate border-spacing-0">
-                <thead><tr>{rep.columns.map((c) => <th key={c.key} className={`th cursor-default ${["money", "num", "pct"].includes(c.type ?? "") ? "text-right" : ""}`}>{c.label}</th>)}</tr></thead>
-                <tbody>
-                  {rep.rows.slice(0, 1000).map((r, i) => (
-                    <tr key={i} className="hover:bg-brand-50/50">
-                      {rep.columns.map((c) => <td key={c.key} className={`td ${["money", "num", "pct"].includes(c.type ?? "") ? "text-right tabular-nums" : ""}`}>{fmt(r[c.key], c.type)}</td>)}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {!rep.rows.length && <Empty title="No data for this period" />}
-            </div>
-            <div className="border-t border-line px-4 py-3 text-sm text-muted">{num(rep.rows.length)} rows{rep.rows.length > 1000 ? " · showing first 1,000 (export for all)" : ""}</div>
-          </Card>
+          {type !== "salesByDate" && (
+            <Card className="overflow-hidden">
+              <div className="max-h-[600px] overflow-auto">
+                <table className="w-full border-separate border-spacing-0">
+                  <thead><tr>{rep.columns.map((c) => <th key={c.key} className={`th cursor-default ${["money", "num", "pct"].includes(c.type ?? "") ? "text-right" : ""}`}>{c.label}</th>)}</tr></thead>
+                  <tbody>
+                    {rep.rows.slice(0, 1000).map((r, i) => (
+                      <tr key={i} className="hover:bg-brand-50/50">
+                        {rep.columns.map((c) => <td key={c.key} className={`td ${["money", "num", "pct"].includes(c.type ?? "") ? "text-right tabular-nums" : ""}`}>{fmt(r[c.key], c.type)}</td>)}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {!rep.rows.length && <Empty title="No data for this period" />}
+              </div>
+              <div className="border-t border-line px-4 py-3 text-sm text-muted">{num(rep.rows.length)} rows{rep.rows.length > 1000 ? " · showing first 1,000 (export for all)" : ""}</div>
+            </Card>
+          )}
         </motion.div>
       )}
     </>

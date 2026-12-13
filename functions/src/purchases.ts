@@ -162,6 +162,7 @@ export const savePurchase = onCall(async (req) => {
         const aRef = db.collection("priceAlerts").doc();
         alerts.push(aRef.id);
         tx.set(aRef, {
+          type: "purchase_price",
           productId: l.productId, productName: l.productName, batchNo: l.batchNo, expiry: l.expiry,
           purchaseId: purRef.id, billNo, supplierName: str(sup.name),
           old: { mrp: oldMrp, purchaseRate: oldRate, ptr: num(p.ptr), pts: num(p.pts) },
@@ -318,6 +319,80 @@ export const decidePriceAlert = onCall(async (req) => {
     tx.update(ref, { status: accept ? "accepted" : "ignored", decidedBy: me.name, decidedAt: FieldValue.serverTimestamp() });
   });
   return { ok: true };
+});
+
+/** Admin: record a Purchase Return (Damaged/Expired) back to supplier, reducing stock and supplier payable. */
+export const savePurchaseReturn = onCall(async (req) => {
+  const me = await caller(req);
+  requireAdmin(me);
+  const d = (req.data ?? {}) as Record<string, unknown>;
+  const supplierId = str(d.supplierId);
+  const returnType = d.returnType === "expired" ? "expired" : "damaged";
+  const billNo = str(d.billNo).slice(0, 40) || `PR-${Date.now().toString().slice(-5)}`;
+  const billDate = d.billDate ? new Date(num(d.billDate, Date.now())) : new Date();
+  const remarks = str(d.remarks).slice(0, 300);
+  const rawItems = (Array.isArray(d.items) ? d.items : []) as Array<Record<string, unknown>>;
+  if (!supplierId) throw new HttpsError("invalid-argument", "Select purchase party.");
+  if (!rawItems.length) throw new HttpsError("invalid-argument", "Add at least one item.");
+
+  const result = await db.runTransaction(async (tx) => {
+    const supRef = db.doc(`suppliers/${supplierId}`);
+    const supSnap = await tx.get(supRef);
+    if (!supSnap.exists) throw new HttpsError("not-found", "Supplier not found.");
+    const sup = supSnap.data()!;
+
+    const pids = [...new Set(rawItems.map((i) => str(i.productId)).filter(Boolean))];
+    const prodSnaps = await tx.getAll(...pids.map((id) => db.doc(`products/${id}`)));
+    const prods = new Map(prodSnaps.filter((s) => s.exists).map((s) => [s.id, s.data()!]));
+    const bIds = [...new Set(rawItems.map((i) => batchDocId(str(i.productId), str(i.batchNo).toUpperCase())).filter(Boolean))];
+    const bSnaps = bIds.length ? await tx.getAll(...bIds.map((id) => db.doc(`batches/${id}`))) : [];
+    const existingBatches = new Set(bSnaps.filter((s) => s.exists).map((s) => s.id));
+
+    const lines = rawItems.map((it) => {
+      const pid = str(it.productId);
+      const p = prods.get(pid);
+      if (!p) throw new HttpsError("not-found", `Product ${pid} not found.`);
+      const qty = Math.max(1, Math.floor(num(it.qty)));
+      const rate = round2(Math.max(0, num(it.rate, num(p.purchaseRate))));
+      const discPct = Math.min(100, Math.max(0, num(it.discPct)));
+      const gstPct = num(it.gstPct, num(p.purchaseGstPct, num(p.gstPct)));
+      const gross = qty * rate, disc = (gross * discPct) / 100, taxable = gross - disc, gst = (taxable * gstPct) / 100;
+      const bNo = str(it.batchNo).toUpperCase();
+      return {
+        productId: pid, productName: str(p.name), packing: str(p.packing),
+        batchNo: bNo, expiry: expiryLabel(str(it.expiry)) || str(it.expiry),
+        qty: -qty, free: 0, rate, mrp: num(it.mrp, num(p.mrp)), discPct, gstPct,
+        gross: -round2(gross), discount: -round2(disc), taxable: -round2(taxable), gst: -round2(gst), amount: -round2(taxable + gst),
+      };
+    });
+
+    const total = round2(lines.reduce((s, l) => s + l.amount, 0));
+    const purRef = db.collection("purchases").doc();
+
+    for (const l of lines) {
+      const q = Math.abs(l.qty);
+      tx.update(db.doc(`products/${l.productId}`), { stock: FieldValue.increment(-q) });
+      const bid = batchDocId(l.productId, l.batchNo);
+      if (l.batchNo && existingBatches.has(bid)) {
+        tx.update(db.doc(`batches/${bid}`), { stock: FieldValue.increment(-q), updatedAt: FieldValue.serverTimestamp() });
+      }
+    }
+    tx.set(purRef, {
+      supplierId, supplierName: str(sup.name), billNo, billDate: Timestamp.fromDate(billDate),
+      isReturn: true, returnType,
+      items: lines, productIds: [...new Set(lines.map((l) => l.productId))],
+      gross: round2(lines.reduce((s, l) => s + l.gross, 0)),
+      discount: round2(lines.reduce((s, l) => s + l.discount, 0)),
+      taxable: round2(lines.reduce((s, l) => s + l.taxable, 0)),
+      gst: round2(lines.reduce((s, l) => s + l.gst, 0)),
+      rawTotal: total, roundOff: false, total,
+      remarks, source: "Purchase return",
+      createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp(),
+    });
+    tx.update(supRef, { outstanding: FieldValue.increment(total) });
+    return { purchaseId: purRef.id, billNo, total };
+  });
+  return result;
 });
 
 /** Admin: create or update an individual batch (separated from Product master) and sync product total stock. */

@@ -6,6 +6,8 @@ export interface MrSaleRule {
   allowedProductIds?: string[];
   blockedCompanies?: string[];
   allowedCompanies?: string[];
+  canGenerateBill?: boolean;
+  canAdvanceStage?: boolean;
 }
 
 export interface SaleControlsConfig {

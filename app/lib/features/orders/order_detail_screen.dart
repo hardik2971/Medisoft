@@ -27,9 +27,12 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
   Widget build(BuildContext context) {
     final order = ref.watch(orderProvider(widget.id));
     final me = ref.watch(currentUserProvider).value;
+    final sc = ref.watch(saleControlsProvider).value;
     final o = order.value;
     final isAdmin = me?.isAdmin == true;
     final next = o?.status.next;
+    final myRule = me != null ? sc?.mrRules[me.id] : null;
+    final canAdvance = o != null && next != null && (isAdmin || (next == OrderStatus.billed ? myRule?.canGenerateBill == true : myRule?.canAdvanceStage == true));
     final canCancel = o != null && isAdmin && o.status != OrderStatus.cancelled && o.status != OrderStatus.delivered;
 
     return PremiumPage(
@@ -39,7 +42,7 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
         if (o != null) IconButton(icon: const Icon(Icons.ios_share_rounded), onPressed: () => _share(o)),
         if (o != null && (o.status == OrderStatus.pending || isAdmin)) IconButton(icon: const Icon(Icons.edit_rounded), onPressed: () => context.push('/order/new', extra: o)),
       ],
-      bottom: o == null || !isAdmin || (next == null && !canCancel)
+      bottom: o == null || (!canAdvance && !canCancel)
           ? null
           : SafeArea(
               minimum: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -53,8 +56,8 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
                       label: const Text('Cancel'),
                     ),
                   ),
-                if (canCancel && next != null) const SizedBox(width: 12),
-                if (next != null) Expanded(flex: 2, child: GradientButton(label: _nextLabel(next), icon: orderStatusIcon(next), loading: _busy, onPressed: () => _advance(o, next))),
+                if (canCancel && canAdvance) const SizedBox(width: 12),
+                if (canAdvance) Expanded(flex: 2, child: GradientButton(label: _nextLabel(next), icon: orderStatusIcon(next), loading: _busy, onPressed: () => _advance(o, next))),
               ]),
             ),
       slivers: [
@@ -468,11 +471,15 @@ class _BillBatchSheetState extends ConsumerState<_BillBatchSheet> {
     if (allBatches != null) {
       for (final b in allBatches) {
         byId[b.id] = b;
-        if (b.stock <= 0 || b.expiryLevel == 2) continue;
         (byProd[b.productId] ??= []).add(b);
       }
       for (final list in byProd.values) {
-        list.sort(compareExpiry);
+        list.sort((a, b) {
+          final aOk = (a.stock > 0 && a.expiryLevel != 2) ? 0 : 1;
+          final bOk = (b.stock > 0 && b.expiryLevel != 2) ? 0 : 1;
+          if (aOk != bOk) return aOk - bOk;
+          return compareExpiry(a, b);
+        });
       }
     }
 

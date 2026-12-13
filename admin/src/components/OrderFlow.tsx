@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { motion } from "framer-motion";
-import { Check, CheckCircle2, ClipboardCheck, Layers, PackageCheck, Pencil, Printer, Receipt, RotateCcw, ShoppingCart, Truck, XCircle } from "lucide-react";
+import { Check, CheckCircle2, ClipboardCheck, Layers, PackageCheck, Pencil, Printer, Receipt, RotateCcw, ShoppingCart, Trash2, Truck, XCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "../firebase";
@@ -20,7 +20,7 @@ const batchExpiryMs = (b: Doc): number => {
 };
 
 /** SM order → Bill → Product ready → Dispatch → Deliver, with timeline, actions and invoice print. */
-export function OrderFlow({ order, onChanged, onEdit, onMessage }: { order: Doc; onChanged: () => void; onEdit?: () => void; onMessage: (m: string) => void }) {
+export function OrderFlow({ order, onChanged, onEdit, onDeleted, onMessage }: { order: Doc; onChanged: () => void; onEdit?: () => void; onDeleted?: () => void; onMessage: (m: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [dispatch, setDispatch] = useState(false);
   const [billing, setBilling] = useState(false);
@@ -29,6 +29,22 @@ export function OrderFlow({ order, onChanged, onEdit, onMessage }: { order: Doc;
   const next = !cancelled && idx >= 0 && idx < ORDER_FLOW.length - 1 ? ORDER_FLOW[idx + 1] : null;
   const timeline = (order.timeline ?? []) as Doc[];
   const when = (st: string) => [...timeline].reverse().find((t) => t.status === st);
+
+  const removeOrder = async () => {
+    if (!confirm(`Delete ${order.isReturn ? "return" : "bill / order"} ${order.billNo || "#" + order.orderNo}? Stock and party balance will be reversed.`)) return;
+    setBusy(true);
+    try {
+      await api("deleteOrder", { orderId: order.id });
+      notifyChanged("orders", "parties", "products", "batches");
+      onMessage("Bill deleted & stock restored ✓");
+      if (onDeleted) onDeleted();
+      else onChanged();
+    } catch (e: unknown) {
+      onMessage(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const move = async (status: string, extra: Record<string, unknown> = {}) => {
     setBusy(true);
@@ -90,6 +106,7 @@ export function OrderFlow({ order, onChanged, onEdit, onMessage }: { order: Doc;
         {!cancelled && !order.isReturn && order.status !== "delivered" && (
           <button className="btn-danger" disabled={busy} onClick={() => confirm("Cancel this order? Stock and outstanding will be reversed.") && move("cancelled")}><XCircle className="size-4" /> Cancel</button>
         )}
+        <button className="btn-danger" disabled={busy} onClick={removeOrder} title="Delete invoice and restore stock"><Trash2 className="size-4" /> Delete</button>
       </div>
 
       {!!timeline.length && (
@@ -141,9 +158,13 @@ function BillBatchModal({ order, busy, onClose, onConfirm }: {
   const batchesByProd = useMemo(() => {
     const map = new Map<string, Doc[]>();
     const now = Date.now();
-    const sorted = [...(batchesQ.data ?? [])]
-      .filter((b) => Number(b.stock) > 0 && batchExpiryMs(b) >= now)
-      .sort((a, b) => batchExpiryMs(a) - batchExpiryMs(b) || String(a.batchNo ?? "").localeCompare(String(b.batchNo ?? "")));
+    // Show ALL batches for the product (available non-expired sorted nearest-expiry first, then 0-stock / expired).
+    const sorted = [...(batchesQ.data ?? [])].sort((a, b) => {
+      const aOk = Number(a.stock) > 0 && batchExpiryMs(a) >= now ? 0 : 1;
+      const bOk = Number(b.stock) > 0 && batchExpiryMs(b) >= now ? 0 : 1;
+      if (aOk !== bOk) return aOk - bOk;
+      return batchExpiryMs(a) - batchExpiryMs(b) || String(a.batchNo ?? "").localeCompare(String(b.batchNo ?? ""));
+    });
     for (const b of sorted) {
       const pid = String(b.productId ?? "");
       if (!pid) continue;
@@ -155,12 +176,14 @@ function BillBatchModal({ order, busy, onClose, onConfirm }: {
   }, [batchesQ.data]);
 
   const computeFefo = useCallback(() => {
+    const now = Date.now();
     const taken = new Map<string, number>();
     return items.map((it) => {
       let rem = (Number(it.qty) || 0) + (Number(it.free) || 0);
       const map: Record<string, number> = {};
       for (const b of batchesByProd.get(String(it.productId)) ?? []) {
         if (rem <= 0) break;
+        if (batchExpiryMs(b) < now) continue;
         const avail = (Number(b.stock) || 0) - (taken.get(b.id) ?? 0);
         if (avail <= 0) continue;
         const q = Math.min(avail, rem);

@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { AnimatePresence, animate, motion, useMotionValue, useTransform } from "framer-motion";
 import { Inbox, X, type LucideIcon } from "lucide-react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { initials, inrShort, num } from "../lib/format";
@@ -120,19 +120,47 @@ export function ErrorBox({ error }: { error: string }) {
   return <div className="card border-rose-200 bg-rose-50/80 p-4 text-sm text-rose-700">⚠ {error}</div>;
 }
 
+const dialogStack: string[] = [];
+
+function useDialogKeys(open: boolean, onClose: () => void, panelRef: React.RefObject<HTMLElement | null>) {
+  const id = useId();
+  useEffect(() => {
+    if (!open) return;
+    dialogStack.push(id);
+    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const t = window.setTimeout(() => {
+      const root = panelRef.current;
+      if (!root) return;
+      if (root.contains(document.activeElement) && document.activeElement !== root) return;
+      const first = root.querySelector<HTMLElement>("input:not([disabled]):not([type='hidden']), select:not([disabled]), textarea:not([disabled])");
+      first?.focus();
+    }, 40);
+    const k = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented && dialogStack[dialogStack.length - 1] === id) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", k);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener("keydown", k);
+      const idx = dialogStack.lastIndexOf(id);
+      if (idx >= 0) dialogStack.splice(idx, 1);
+      prevFocused?.focus?.();
+    };
+  }, [open, onClose, id, panelRef]);
+}
+
 /** Right-side slide-over panel for record details. */
 export function Drawer({ open, onClose, title, subtitle, children, width = 560 }: { open: boolean; onClose: () => void; title: ReactNode; subtitle?: ReactNode; children: ReactNode; width?: number }) {
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
+  const panelRef = useRef<HTMLElement>(null);
+  useDialogKeys(open, onClose, panelRef);
   return createPortal(
     <AnimatePresence>
       {open && (
         <>
           <motion.div className="fixed inset-0 z-40 bg-slate-900/30 backdrop-blur-[2px]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} />
-          <motion.aside className="fixed inset-y-0 right-0 z-50 flex w-full flex-col bg-white shadow-2xl" style={{ maxWidth: width }}
+          <motion.aside ref={panelRef} role="dialog" aria-modal="true" className="fixed inset-y-0 right-0 z-50 flex w-full flex-col bg-white shadow-2xl" style={{ maxWidth: width }}
             initial={{ x: "100%" }} animate={{ x: 0 }} exit={{ x: "100%" }} transition={{ type: "spring", stiffness: 300, damping: 32 }}>
             <div className="flex items-start gap-3 border-b border-line px-4 py-3">
               <div className="min-w-0 flex-1">
@@ -151,12 +179,8 @@ export function Drawer({ open, onClose, title, subtitle, children, width = 560 }
 }
 
 export function Modal({ open, onClose, title, subtitle, width, fullScreen = false, children }: { open: boolean; onClose: () => void; title: string; subtitle?: string; width?: number; fullScreen?: boolean; children: ReactNode }) {
-  useEffect(() => {
-    if (!open) return;
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [open, onClose]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogKeys(open, onClose, panelRef);
   return createPortal(
     <AnimatePresence>
       {open && (
@@ -172,6 +196,9 @@ export function Modal({ open, onClose, title, subtitle, width, fullScreen = fals
         >
           {fullScreen ? (
             <motion.div
+              ref={panelRef}
+              role="dialog"
+              aria-modal="true"
               className="flex h-full w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
               initial={{ scale: 0.97, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
@@ -189,7 +216,7 @@ export function Modal({ open, onClose, title, subtitle, width, fullScreen = fals
               <div className="flex-1 overflow-y-auto px-4 py-3">{children}</div>
             </motion.div>
           ) : (
-            <motion.div className="card my-auto max-h-[92vh] w-full max-w-lg overflow-y-auto bg-white p-4" style={width ? { maxWidth: width } : undefined} initial={{ scale: 0.94, y: 12 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.96, opacity: 0 }}
+            <motion.div ref={panelRef} role="dialog" aria-modal="true" className="card my-auto max-h-[92vh] w-full max-w-lg overflow-y-auto bg-white p-4" style={width ? { maxWidth: width } : undefined} initial={{ scale: 0.94, y: 12 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.96, opacity: 0 }}
               transition={{ type: "spring", stiffness: 320, damping: 26 }} onClick={(e) => e.stopPropagation()}>
               <div className="mb-3 flex items-start justify-between gap-2">
                 <div>

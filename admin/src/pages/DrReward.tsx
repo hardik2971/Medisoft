@@ -113,7 +113,7 @@ export default function DrReward() {
     [doctorsQ.data],
   );
   const salesmen = useMemo(
-    () => (usersQ.data ?? []).filter((u) => u.active !== false && u.role === "salesman").sort((a, b) => String(a.name).localeCompare(String(b.name))),
+    () => (usersQ.data ?? []).filter((u) => u.active !== false && (u.role === "mr" || u.role === "manager")).sort((a, b) => String(a.name).localeCompare(String(b.name))),
     [usersQ.data],
   );
 
@@ -233,7 +233,18 @@ export default function DrReward() {
 
         const pid = String(it.productId ?? "");
         const pName = String(it.productName || prodMap.get(pid)?.name || pid || "Product");
-        let taxable = it.taxable != null ? Number(it.taxable) || 0 : (Number(it.amount) || 0) - (Number(it.gst) || 0);
+        const gstPct = Number(it.gstPct ?? prodMap.get(pid)?.gstPct) || 0;
+        let taxable = 0;
+        if (it.taxable != null) {
+          taxable = Number(it.taxable) || 0;
+        } else if (it.gross != null) {
+          taxable = (Number(it.gross) || 0) - (Number(it.discount) || 0);
+        } else if (it.gst != null) {
+          taxable = (Number(it.amount) || 0) - (Number(it.gst) || 0);
+        } else {
+          const amt = Number(it.amount) || 0;
+          taxable = gstPct > 0 ? r2(amt / (1 + gstPct / 100)) : amt;
+        }
         let grossAmt = it.amount != null ? Number(it.amount) || 0 : taxable + (Number(it.gst) || 0);
         if (o.isReturn) {
           if (taxable > 0) taxable = -taxable;
@@ -469,7 +480,7 @@ export default function DrReward() {
     },
     {
       key: "taxableSales",
-      label: "Taxable Sales",
+      label: "Sales (Without Tax)",
       align: "right",
       value: (r) => r.taxableSales,
       render: (r) => <span className="font-semibold tabular-nums">{inr(r.taxableSales)}</span>,
@@ -522,7 +533,7 @@ export default function DrReward() {
       ),
     },
     { key: "billCount", label: "Bills", align: "center", value: (r) => r.billCount },
-    { key: "taxableSales", label: "Total Taxable Sales", align: "right", value: (r) => r.taxableSales, render: (r) => <span className="font-semibold tabular-nums">{inr(r.taxableSales)}</span> },
+    { key: "taxableSales", label: "Total Sales (Without Tax)", align: "right", value: (r) => r.taxableSales, render: (r) => <span className="font-semibold tabular-nums">{inr(r.taxableSales)}</span> },
     { key: "effectivePct", label: "Avg %", align: "right", value: (r) => r.effectivePct, render: (r) => <Badge color="violet">{r.effectivePct}%</Badge> },
     { key: "reward", label: "Final Dr Reward", align: "right", value: (r) => r.reward, render: (r) => <b className="text-base text-emerald-600 tabular-nums">{inr(r.reward)}</b> },
   ];
@@ -532,10 +543,10 @@ export default function DrReward() {
   return (
     <>
       <PageHeader
-        title="Dr Reward"
+        title="Reward"
         icon={Award}
         tone="violet"
-        subtitle="Final doctor commission calculated across every associated party (Dr × Party × Product rules + Doctor default %)"
+        subtitle="Final doctor commission calculated on Without-Tax (pre-GST) sales across all linked parties"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -559,7 +570,7 @@ export default function DrReward() {
 
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Final Dr Reward" value={computed?.totalReward ?? 0} money icon={Award} tone="emerald" />
-        <StatCard label="Linked Taxable Sales" value={computed?.totalSales ?? 0} money icon={Stethoscope} tone="violet" delay={0.05} />
+        <StatCard label="Linked Sales (Without Tax)" value={computed?.totalSales ?? 0} money icon={Stethoscope} tone="violet" delay={0.05} />
         <StatCard label="Active Doctors" value={computed?.activeDrCount ?? 0} icon={Stethoscope} tone="sky" delay={0.1} />
         <StatCard label="Dr − Party Pairs" value={computed?.pairRows.length ?? 0} icon={Store} tone="amber" delay={0.15} />
       </div>

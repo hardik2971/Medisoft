@@ -654,7 +654,7 @@ export function Commission() {
   ];
   return (
     <>
-      <PageHeader title="Doctor Commission" icon={Percent} tone="violet" subtitle="Doctor × party × product commission rules (DrCommisionMaster)" />
+      <PageHeader title="Commission" icon={Percent} tone="violet" subtitle="Doctor × party × product commission rules (DrCommisionMaster)" />
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Rules" value={rows?.length ?? 0} icon={Percent} tone="violet" />
         <StatCard label="Doctors" value={new Set(rows?.map((r) => r.drCode)).size} icon={Stethoscope} tone="sky" delay={0.05} />
@@ -670,18 +670,113 @@ export function Commission() {
 export function Team() {
   const { data, error, refresh } = useCollection("users");
   const areas = useCollection("areas");
+  const products = useCollection("products");
+  const settingsQ = useCollection("settings");
   const [create, setCreate] = useState(false);
+  const [configUser, setConfigUser] = useState<Doc | null>(null);
+  const [cfgOnlySelectedCos, setCfgOnlySelectedCos] = useState(false);
+  const [cfgCompanies, setCfgCompanies] = useState<string[]>([]);
+  const [cfgCanBill, setCfgCanBill] = useState(false);
+  const [cfgCanAdvance, setCfgCanAdvance] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const aMap = byId(areas.data);
+
+  const saleControls = useMemo(
+    () => ((settingsQ.data ?? []).find((s) => s.id === "saleControls") ?? {}) as SaleControlsConfig,
+    [settingsQ.data],
+  );
+  const allCompanies = useMemo(
+    () => [...new Set((products.data ?? []).map((p) => String(p.company ?? "").trim()).filter(Boolean))].sort(),
+    [products.data],
+  );
+
+  const openAccessConfig = (u: Doc) => {
+    const r = saleControls.mrRules?.[u.id] ?? {};
+    setConfigUser(u);
+    setCfgOnlySelectedCos(r.mode === "onlySelected");
+    setCfgCompanies(Array.isArray(r.allowedCompanies) ? r.allowedCompanies.map(String) : []);
+    setCfgCanBill(r.canGenerateBill === true);
+    setCfgCanAdvance(r.canAdvanceStage === true);
+  };
+
+  const saveAccessConfig = async () => {
+    if (!configUser) return;
+    setBusy(true);
+    try {
+      const existingRules = { ...(saleControls.mrRules ?? {}) };
+      const curRule = existingRules[configUser.id] ?? {};
+      existingRules[configUser.id] = {
+        ...curRule,
+        mode: cfgOnlySelectedCos ? "onlySelected" : "all",
+        allowedCompanies: cfgOnlySelectedCos ? cfgCompanies : [],
+        canGenerateBill: cfgCanBill,
+        canAdvanceStage: cfgCanAdvance,
+      };
+      await setDoc(doc(db, "settings", "saleControls"), { mrRules: existingRules, updatedAt: serverTimestamp() }, { merge: true });
+      notifyChanged("settings");
+      setConfigUser(null);
+      setToast(`Updated access configuration for ${configUser.name}`);
+    } catch (e: unknown) {
+      setToast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const cols: Column<Doc>[] = [
     { key: "name", label: "Name", render: (u) => <div className="flex items-center gap-3"><Avatar name={u.name} size={32} /><div><div className="font-semibold">{u.name}</div><div className="text-xs text-muted">@{u.username}</div></div></div> },
     { key: "role", label: "Role", render: (u) => <Badge color={u.role === "admin" || u.role === "superadmin" ? "amber" : u.role === "manager" ? "blue" : "green"}>{u.role}</Badge> },
     { key: "mobile", label: "Mobile" },
-    { key: "email", label: "Login email", render: (u) => u.email || <span className="text-muted">—</span> },
-    { key: "salesmanCode", label: "Salesman code" },
-    { key: "login", label: "App login", value: (u) => (u.hasLogin === false ? "No" : "Yes"), render: (u) => <Badge color={u.hasLogin === false ? "gray" : "green"}>{u.hasLogin === false ? "Not created" : "Active"}</Badge> },
+    {
+      key: "companies",
+      label: "Allowed Companies",
+      value: (u) => {
+        const r = saleControls.mrRules?.[u.id];
+        return r?.mode === "onlySelected" ? (r.allowedCompanies ?? []).join(", ") : "All";
+      },
+      render: (u) => {
+        if (u.role === "admin" || u.role === "superadmin") return <Badge color="amber">All (Admin)</Badge>;
+        const r = saleControls.mrRules?.[u.id];
+        if (r?.mode !== "onlySelected") return <Badge color="green">All companies</Badge>;
+        const cos = r.allowedCompanies ?? [];
+        return (
+          <div className="flex max-w-52 flex-wrap gap-1">
+            {cos.slice(0, 2).map((c) => <Badge key={c} color="blue">{c}</Badge>)}
+            {cos.length > 2 && <Badge>+{cos.length - 2}</Badge>}
+            {cos.length === 0 && <Badge color="red">None</Badge>}
+          </div>
+        );
+      },
+    },
+    {
+      key: "billAccess",
+      label: "Bill / Stage Access",
+      value: (u) => {
+        const r = saleControls.mrRules?.[u.id];
+        return `${r?.canGenerateBill ? "Bill" : ""} ${r?.canAdvanceStage ? "Stage" : ""}`;
+      },
+      render: (u) => {
+        if (u.role === "admin" || u.role === "superadmin") return <span className="text-xs text-muted">Full access</span>;
+        const r = saleControls.mrRules?.[u.id] ?? {};
+        return (
+          <div className="flex flex-wrap gap-1">
+            <Badge color={r.canGenerateBill ? "green" : "gray"}>{r.canGenerateBill ? "Bill ✓" : "Bill ✕"}</Badge>
+            <Badge color={r.canAdvanceStage ? "blue" : "gray"}>{r.canAdvanceStage ? "Next stage ✓" : "Next stage ✕"}</Badge>
+          </div>
+        );
+      },
+    },
     { key: "areas", label: "Areas", value: (u) => (u.areaIds ?? []).map((id: string) => aMap.get(id)?.name).join(", ") },
+    {
+      key: "actions",
+      label: "",
+      render: (u) => u.role !== "admin" && u.role !== "superadmin" && (
+        <button type="button" className="rounded-lg bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-700 hover:bg-brand-100" onClick={(e) => { e.stopPropagation(); openAccessConfig(u); }}>
+          Configure
+        </button>
+      ),
+    },
   ];
   const submit = async (f: FormData) => {
     setBusy(true);
@@ -699,9 +794,9 @@ export function Team() {
   };
   return (
     <>
-      <PageHeader title="Salesmen & Users" icon={UserCog} tone="amber" subtitle="Salesmen and app logins" actions={<button className="btn-primary" onClick={() => setCreate(true)}><UserPlus className="size-4" /> New user</button>} />
+      <PageHeader title="Salesmen & Access Config" icon={UserCog} tone="amber" subtitle="Configure per-salesman manufacturer visibility, bill generation & order stage permissions" actions={<button className="btn-primary" onClick={() => setCreate(true)}><UserPlus className="size-4" /> New user</button>} />
       {error && <ErrorBox error={error} />}
-      <DataTable rows={data} columns={cols} exportName="users" initialSort={{ key: "name", dir: "asc" }} searchPlaceholder="Search name, username, code…" />
+      <DataTable rows={data} columns={cols} onRowClick={(u) => u.role !== "admin" && u.role !== "superadmin" && openAccessConfig(u)} exportName="users" initialSort={{ key: "name", dir: "asc" }} searchPlaceholder="Search name, username, code…" />
       <Modal open={create} onClose={() => setCreate(false)} title="Create app login">
         <form action={submit} className="grid grid-cols-2 gap-4">
           <label className="col-span-2"><span className="label">Full name</span><input name="name" className="input" required /></label>
@@ -712,6 +807,58 @@ export function Team() {
           <label><span className="label">Role</span><select name="role" className="input"><option value="mr">Medical rep</option><option value="manager">Manager</option><option value="admin">Admin</option></select></label>
           <button className="btn-primary col-span-2 mt-2" disabled={busy}>{busy ? "Creating…" : "Create user"}</button>
         </form>
+      </Modal>
+      <Modal open={!!configUser} onClose={() => setConfigUser(null)} width={640} title={`Salesman Access · ${configUser?.name ?? ""}`} subtitle="Control which manufacturers this salesman sees and whether they can bill / advance orders">
+        {configUser && (
+          <div className="space-y-4">
+            <div className="space-y-2 rounded-xl border border-line bg-slate-50/70 p-3.5">
+              <div className="text-xs font-extrabold tracking-wide text-ink uppercase">Order &amp; Billing Permissions</div>
+              <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold">
+                <input type="checkbox" checked={cfgCanBill} onChange={(e) => setCfgCanBill(e.target.checked)} className="size-4 accent-emerald-600" />
+                Salesman can Generate Bill (convert pending order to billed)
+              </label>
+              <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold">
+                <input type="checkbox" checked={cfgCanAdvance} onChange={(e) => setCfgCanAdvance(e.target.checked)} className="size-4 accent-brand-600" />
+                Salesman can move order to Next Stage (Product ready / Dispatch / Delivered)
+              </label>
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-line bg-white p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold tracking-wide text-ink uppercase">Manufacturer / Company Visibility</span>
+                <div className="flex gap-1 rounded-lg bg-slate-100 p-0.5 text-xs">
+                  <button type="button" onClick={() => setCfgOnlySelectedCos(false)} className={clsx("rounded-md px-2.5 py-1 font-bold", !cfgOnlySelectedCos ? "bg-white text-emerald-700 shadow-sm" : "text-muted")}>All companies</button>
+                  <button type="button" onClick={() => setCfgOnlySelectedCos(true)} className={clsx("rounded-md px-2.5 py-1 font-bold", cfgOnlySelectedCos ? "bg-white text-brand-700 shadow-sm" : "text-muted")}>Only selected ({cfgCompanies.length})</button>
+                </div>
+              </div>
+              {cfgOnlySelectedCos ? (
+                <div className="max-h-56 grid grid-cols-1 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-2">
+                  {allCompanies.map((c) => {
+                    const checked = cfgCompanies.includes(c);
+                    return (
+                      <label key={c} className={clsx("flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-semibold", checked ? "border-brand-300 bg-brand-50 text-brand-900" : "border-line hover:bg-slate-50")}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => setCfgCompanies((cur) => (e.target.checked ? [...cur, c] : cur.filter((x) => x !== c)))}
+                          className="size-3.5 accent-brand-600"
+                        />
+                        <span className="truncate">{c}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="text-xs text-muted">Salesman sees active products from all manufacturers (except globally blocked products).</div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
+              <button type="button" className="btn-ghost" onClick={() => setConfigUser(null)}>Cancel</button>
+              <button type="button" className="btn-primary" disabled={busy} onClick={saveAccessConfig}>Save salesman access</button>
+            </div>
+          </div>
+        )}
       </Modal>
       <Toast message={toast} onDone={() => setToast(null)} />
     </>

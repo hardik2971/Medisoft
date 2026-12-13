@@ -1,14 +1,15 @@
 import clsx from "clsx";
 import { collection, getDocs } from "firebase/firestore";
 import { AnimatePresence, motion } from "framer-motion";
-import { Calculator, ChevronsLeft, CornerDownLeft, LogOut, Menu, Search, Table2 } from "lucide-react";
+import { ChevronsLeft, CornerDownLeft, LogOut, Menu, Search, Table2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../auth";
 import { db } from "../firebase";
 import { ALL_NAV, NAV } from "../nav";
-import { GstReverseCalc, QuickCreate } from "./Forms";
+import { FloatingCalculators } from "./FloatingCalculators";
+import { QuickCreate } from "./Forms";
 import { Avatar } from "./ui";
 
 /** Medisoft mark — gradient tile with an "M" (same artwork as /favicon.svg and the app icons). */
@@ -46,7 +47,18 @@ function Sidebar({ collapsed, onCollapse, onNavigate }: { collapsed: boolean; on
           <button onClick={onCollapse} className="rounded-lg p-1 text-muted hover:bg-slate-100" aria-label="Collapse sidebar"><ChevronsLeft className="size-4" /></button>
         )}
       </div>
-      <nav className="flex-1 space-y-2.5 overflow-y-auto px-2 py-2">
+      <nav
+        className="flex-1 space-y-2.5 overflow-y-auto px-2 py-2"
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          const links = [...e.currentTarget.querySelectorAll<HTMLAnchorElement>("a[href]")];
+          const idx = links.indexOf(document.activeElement as HTMLAnchorElement);
+          if (idx < 0) return;
+          e.preventDefault();
+          const next = (idx + (e.key === "ArrowDown" ? 1 : -1) + links.length) % links.length;
+          links[next]?.focus();
+        }}
+      >
         {NAV.map((g) => (
           <div key={g.group}>
             {!collapsed && <div className="mb-1 px-2.5 text-[9.5px] font-bold tracking-[0.12em] text-slate-400 uppercase">{g.group}</div>}
@@ -144,49 +156,6 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
   );
 }
 
-function HeaderGstCalc() {
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  return (
-    <div ref={wrapRef} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((x) => !x)}
-        className={clsx(
-          "flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition",
-          open ? "border-sky-300 bg-sky-50 text-sky-800" : "border-line bg-white text-slate-700 hover:bg-slate-50",
-        )}
-        title="5% & 18% GST Reverse Calculator"
-      >
-        <Calculator className="size-3.5 text-sky-600" />
-        <span className="hidden md:inline">GST Calc</span>
-      </button>
-      {open && (
-        <div className="absolute right-0 top-full z-50 mt-2 w-[360px] max-w-[92vw] rounded-2xl border border-line bg-white p-2 shadow-xl">
-          <GstReverseCalc compact />
-        </div>
-      )}
-    </div>
-  );
-}
-
 export default function Layout() {
   const { profile, logout } = useAuth();
   const loc = useLocation();
@@ -242,7 +211,6 @@ export default function Layout() {
             <Search className="size-3.5" /> <span className="flex-1 text-left">Quick search…</span>
             <kbd className="rounded bg-slate-100 px-1 py-0.5 text-[10px] font-bold text-slate-500">⌘K</kbd>
           </button>
-          <HeaderGstCalc />
           <QuickCreate />
           <div className="flex items-center gap-2 pl-1">
             <Avatar name={profile?.name ?? "A"} size={30} />
@@ -264,6 +232,7 @@ export default function Layout() {
         </main>
       </div>
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
+      <FloatingCalculators />
     </div>
   );
 }

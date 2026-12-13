@@ -66,7 +66,7 @@ export function Expenses() {
   const [to, setTo] = useState(today());
 
   const [bookFilter, setBookFilter] = useState<"all" | Book>("all");
-  const [typeFilter, setTypeFilter] = useState<"all" | "receipt" | "payment">("all");
+  const [typeFilter, setTypeFilter] = useState<"all" | "receipt" | "payment" | "vatav">("all");
   const [bankAccId, setBankAccId] = useState("");
   const [catFilter, setCatFilter] = useState<string[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -176,6 +176,8 @@ export function Expenses() {
     const officeBankExpenses = officeEntries.filter((e) => e.book === "bank" && e.type === "payment").reduce((s, e) => s + (Number(e.amount) || 0), 0);
     const officeTotalReceipts = officeEntries.filter((e) => e.type === "receipt").reduce((s, e) => s + (Number(e.amount) || 0), 0);
     const officeTotalExpenses = officeCashExpenses + officeBankExpenses;
+    const totalVatav = Math.round(inRange.reduce((s, e) => s + (Number(e.vatavAmount) || 0), 0) * 100) / 100;
+    const vatavEntries = inRange.filter((e) => Number(e.vatavAmount) > 0);
 
     // Category summary across expense-kind entries (separated by Cash & Bank + combined total)
     const catMap = new Map<string, { id: string; name: string; altName: string; cashIn: number; cashOut: number; bankIn: number; bankOut: number }>();
@@ -212,7 +214,7 @@ export function Expenses() {
 
     const filtered = ledger.filter((e) =>
       (bookFilter === "all" || e.book === bookFilter) &&
-      (typeFilter === "all" || e.type === typeFilter) &&
+      (typeFilter === "all" || e.type === typeFilter || (typeFilter === "vatav" && Number(e.vatavAmount) > 0)) &&
       (!catFilter.length || (e.accountKind === "expense" && catFilter.includes(String(e.accountId)))),
     );
 
@@ -227,6 +229,8 @@ export function Expenses() {
       bankClosing: bankOpening + bankReceipts - bankExpenses,
       totalReceipts: cashReceipts + bankReceipts,
       totalExpenses: cashExpenses + bankExpenses,
+      totalVatav,
+      vatavEntries,
       cashChart: buildChart("cash"),
       bankChart: buildChart("bank"),
       combinedOfficeChart: buildChart("all", true),
@@ -387,7 +391,12 @@ export function Expenses() {
       label: "Amount",
       align: "right",
       value: (e) => (e.type === "receipt" ? 1 : -1) * (Number(e.amount) || 0),
-      render: (e) => <b className={clsx("tabular-nums", e.type === "receipt" ? "text-emerald-600" : "text-rose-600")}>{e.type === "receipt" ? "+" : "−"} {inr(e.amount)}</b>,
+      render: (e) => (
+        <div className="text-right">
+          <b className={clsx("tabular-nums", e.type === "receipt" ? "text-emerald-600" : "text-rose-600")}>{e.type === "receipt" ? "+" : "−"} {inr(e.amount)}</b>
+          {Number(e.vatavAmount) > 0 && <div className="text-[11px] font-bold text-amber-700 tabular-nums">Vatav: {inr(e.vatavAmount)}</div>}
+        </div>
+      ),
     },
     {
       key: "actions",
@@ -536,6 +545,26 @@ export function Expenses() {
           onClick={() => setTypeFilter((t) => (t === "payment" ? "all" : "payment"))}
           hint={`Cash ${inrShort(calc.cashExpenses)} · Bank ${inrShort(calc.bankExpenses)}`}
         />
+      </div>
+
+      {/* Vatav (Bill Diff) display section — does not affect Cash or Bank balance */}
+      <div
+        onClick={() => setTypeFilter((t) => (t === "vatav" ? "all" : "vatav"))}
+        className={clsx(
+          "mb-4 flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 transition",
+          typeFilter === "vatav" ? "border-amber-400 bg-amber-50 ring-1 ring-amber-300" : "border-amber-200/80 bg-amber-50/50 hover:bg-amber-50",
+        )}
+      >
+        <div className="flex items-center gap-2.5">
+          <Badge color="amber">Vatav (Bill Diff)</Badge>
+          <span className="text-xs font-semibold text-amber-950">
+            {calc.vatavEntries.length} entry(s) with bill difference · Shown for tracking only (not adjusted from Cash or Bank balance)
+          </span>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="text-base font-extrabold text-amber-800 tabular-nums">{inr(calc.totalVatav)}</span>
+          {typeFilter === "vatav" && <span className="text-xs font-bold text-brand-700 underline">Show all</span>}
+        </div>
       </div>
 
       {/* Cash, Bank & Combined Office Expense Graphs */}
@@ -729,7 +758,7 @@ export function Expenses() {
                 ))}
               </div>
               <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
-                {([["all", "All types"], ["receipt", "+ Receipts"], ["payment", "− Expenses"]] as const).map(([k, l]) => (
+                {([["all", "All types"], ["receipt", "+ Receipts"], ["payment", "− Expenses"], ["vatav", "Vatav"]] as const).map(([k, l]) => (
                   <button type="button" key={k} onClick={() => setTypeFilter(k)} className={clsx("rounded-lg px-3 py-1.5 text-xs font-bold", typeFilter === k ? "bg-white text-brand-700 shadow" : "text-muted")}>{l}</button>
                 ))}
               </div>
@@ -911,12 +940,18 @@ export function PendingPaymentApprovals({
   const [reviewBankId, setReviewBankId] = useState("");
   const [reviewBills, setReviewBills] = useState<Doc[] | null>(null);
   const [reviewAllocs, setReviewAllocs] = useState<Record<string, number>>({});
+  const [mrFilter, setMrFilter] = useState("");
+  const usersQ = useCollection("users");
 
   const bankAccs = useMemo(() => (accountsQ.data ?? []).filter((a) => a.book === "bank" && a.active !== false), [accountsQ.data]);
   const partyMap = useMemo(() => new Map((partiesQ.data ?? []).map((p) => [p.id, p])), [partiesQ.data]);
   const supMap = useMemo(() => new Map((suppliersQ.data ?? []).map((s) => [s.id, s])), [suppliersQ.data]);
+  const salesmen = useMemo(
+    () => (usersQ.data ?? []).filter((u) => u.active !== false && (u.role === "mr" || u.role === "manager")).sort((a, b) => String(a.name).localeCompare(String(b.name))),
+    [usersQ.data],
+  );
 
-  const pending = useMemo(() => {
+  const allPending = useMemo(() => {
     const out: Array<Doc & { _col: "payments" | "supplierPayments"; _kind: "party" | "supplier" }> = [];
     if (filterKind !== "supplier") {
       for (const p of payQ.data ?? []) {
@@ -930,6 +965,14 @@ export function PendingPaymentApprovals({
     }
     return out.sort((a, b) => (toDate(b.date ?? b.createdAt)?.getTime() ?? 0) - (toDate(a.date ?? a.createdAt)?.getTime() ?? 0));
   }, [payQ.data, supPayQ.data, filterKind]);
+
+  const pending = useMemo(() => {
+    if (!mrFilter) return allPending;
+    return allPending.filter((item) => {
+      const pMr = item._kind === "party" ? (item.mrId || partyMap.get(item.partyId)?.mrId) : "";
+      return String(item.mrId || item.createdBy || pMr || "") === mrFilter;
+    });
+  }, [allPending, mrFilter, partyMap]);
 
   const openReview = async (item: Doc & { _col: "payments" | "supplierPayments"; _kind: "party" | "supplier" }) => {
     setReview(item);
@@ -1002,17 +1045,24 @@ export function PendingPaymentApprovals({
     }
   };
 
-  if (!pending.length) return null;
+  if (!allPending.length) return null;
 
   return (
     <Card className="mb-5 border-amber-200 bg-amber-50/50 p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-sm font-extrabold text-amber-900">
           <Clock3 className="size-4 text-amber-600" />
-          Pending payment approvals ({pending.length})
+          Pending payment approvals ({pending.length}{mrFilter ? ` / ${allPending.length}` : ""})
           <span className="text-xs font-normal text-amber-800">— approve after deposit to clear bills &amp; balance</span>
         </div>
+        {salesmen.length > 0 && (
+          <select className="input w-auto bg-white py-1 text-xs" value={mrFilter} onChange={(e) => setMrFilter(e.target.value)}>
+            <option value="">All salesmen</option>
+            {salesmen.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+          </select>
+        )}
       </div>
+      {!pending.length && <div className="rounded-xl bg-white p-3 text-xs text-muted">No pending payment approvals for this salesman.</div>}
       <div className="grid gap-2.5 lg:grid-cols-2">
         {pending.map((item) => {
           const isSup = item._kind === "supplier";
@@ -1239,6 +1289,7 @@ function ExpenseEntryForm({
   const [accountId, setAccountId] = useState<string>(initialEntry && !isContraInit ? String(initialEntry.accountId ?? "") : (defaultAccountId ?? ""));
   const [accountNameInput, setAccountNameInput] = useState<string>(initialEntry?.accountKind === "ledger" && !initialEntry?.accountId ? String(initialEntry.accountName ?? "") : "");
   const [amountStr, setAmountStr] = useState<string>(initialEntry?.amount ? String(initialEntry.amount) : "");
+  const [vatavStr, setVatavStr] = useState<string>(initialEntry?.vatavAmount ? String(initialEntry.vatavAmount) : "");
   const [dateStr, setDateStr] = useState<string>(initialEntry?.dateKey || today());
   const [modeVal, setModeVal] = useState<string>(initialEntry?.mode && initialEntry.mode !== "Cash" ? String(initialEntry.mode) : "UPI");
   const [chequeNo, setChequeNo] = useState<string>(String(initialEntry?.chequeNo ?? ""));
@@ -1425,14 +1476,16 @@ function ExpenseEntryForm({
 
   const totalAllocated = Math.round(Object.values(billAllocs).reduce((s, v) => s + (Number(v) || 0), 0) * 100) / 100;
 
+  const vatavVal = Math.max(0, Number(vatavStr) || 0);
+
   const submit = async () => {
     const amount = Number(amountStr);
     if (!(amount > 0)) return setErr("Enter a positive amount.");
     if (kind !== "contra" && !accountId && !(accKind === "ledger" && accountNameInput.trim())) {
       return setErr(accKind === "expense" ? "Select an expense category." : "Select the account.");
     }
-    if ((accKind === "party" || accKind === "supplier") && totalAllocated > amount + 0.01) {
-      return setErr(`Bill allocations (${inr(totalAllocated)}) exceed total amount (${inr(amount)}).`);
+    if ((accKind === "party" || accKind === "supplier") && totalAllocated > amount + vatavVal + 0.01) {
+      return setErr(`Bill allocations (${inr(totalAllocated)}) exceed Cash/Bank (${inr(amount)}) + Vatav (${inr(vatavVal)}).`);
     }
     setBusy(true);
     setErr(null);
@@ -1476,6 +1529,7 @@ function ExpenseEntryForm({
         chequeNo: targetBook === "bank" ? chequeNo.trim() : "",
         narration: narration.trim(),
         paidTo: paidTo.trim(),
+        vatavAmount: vatavVal,
         ...(accKind === "supplier" && kind === "payment" && isAdvance ? { isAdvance: true } : {}),
         ...(!initialEntry && (accKind === "party" || accKind === "supplier") ? { requireApproval } : {}),
         ...(accKind === "party" || accKind === "supplier"
@@ -1723,8 +1777,27 @@ function ExpenseEntryForm({
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="border-b border-line bg-slate-50 text-left text-muted">
-                        <th className="px-2 py-1.5"></th>
-                        <th className="px-2 py-1.5">Bill</th>
+                        <th className="px-2 py-1.5" title="Settle all open bills">
+                          <input
+                            type="checkbox"
+                            checked={visibleBills.length > 0 && visibleBills.every((b) => (billAllocs[b.id] ?? 0) > 0)}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                const allNext: Record<string, number> = {};
+                                visibleBills.forEach((b) => {
+                                  const d = billDueOf(b).due;
+                                  if (d > 0) allNext[b.id] = d;
+                                });
+                                setBillAllocs(allNext);
+                                syncAmountFromAllocs(allNext);
+                              } else {
+                                setBillAllocs({});
+                              }
+                            }}
+                            className="size-3.5 accent-emerald-600"
+                          />
+                        </th>
+                        <th className="px-2 py-1.5">Settle Bill</th>
                         <th className="px-2 py-1.5">Date</th>
                         <th className="px-2 py-1.5 text-right">Bill Amt</th>
                         <th className="px-2 py-1.5 text-right">Due</th>
@@ -1763,9 +1836,20 @@ function ExpenseEntryForm({
                 </div>
               )}
               {totalAllocated > 0 && (
-                <div className="mt-1.5 text-[11px] font-semibold text-emerald-700">
-                  Allocated across {Object.keys(billAllocs).length} bill(s): {inr(totalAllocated)}
-                  {Number(amountStr) > totalAllocated + 0.01 && <span className="text-muted"> · On-account: {inr(Number(amountStr) - totalAllocated)}</span>}
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-emerald-700">
+                  <span>
+                    Settled across {Object.keys(billAllocs).length} bill(s): {inr(totalAllocated)}
+                    {Number(amountStr) > totalAllocated + 0.01 && <span className="text-muted"> · On-account: {inr(Number(amountStr) - totalAllocated)}</span>}
+                  </span>
+                  {Number(amountStr) > 0 && totalAllocated > Number(amountStr) + 0.01 && (
+                    <button
+                      type="button"
+                      onClick={() => setVatavStr(String(Math.round((totalAllocated - Number(amountStr)) * 100) / 100))}
+                      className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-200"
+                    >
+                      Set bill diff {inr(totalAllocated - Number(amountStr))} as Vatav
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1778,6 +1862,12 @@ function ExpenseEntryForm({
         <input type="number" step="0.01" min={0.01} required value={amountStr} onChange={(e) => setAmountStr(e.target.value)} className="input text-lg font-bold" autoFocus={!initialEntry} />
       </label>
       <label><span className="label">Date</span><DateInput value={dateStr} onChange={(v) => v && setDateStr(v)} required /></label>
+      {kind !== "contra" && (
+        <label className="col-span-2">
+          <span className="label">Vatav / Bill Difference ₹ <span className="font-normal text-muted">(shown in Vatav section only — does not reduce Cash/Bank balance)</span></span>
+          <input type="number" step="0.01" min={0} value={vatavStr} onChange={(e) => setVatavStr(e.target.value)} placeholder="0" className="input" />
+        </label>
+      )}
 
       {book === "bank" && kind !== "contra" && (
         <>

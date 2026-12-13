@@ -134,6 +134,70 @@ export function downloadCsv(filename: string, rows: Record<string, unknown>[], c
   URL.revokeObjectURL(url);
 }
 
+const xmlEsc = (v: unknown) =>
+  String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** Exports an Excel-compatible SpreadsheetML workbook (.xls). */
+export function downloadExcel(
+  filename: string,
+  sheetTitle: string,
+  rows: Record<string, unknown>[],
+  columns?: { key: string; label: string; type?: string }[],
+) {
+  const cols = columns ?? Object.keys(rows[0] ?? {}).map((k) => ({ key: k, label: k }));
+  const head = cols.map((c) => `<Cell ss:StyleID="hdr"><Data ss:Type="String">${xmlEsc(c.label)}</Data></Cell>`).join("");
+  const body = rows.map((r) => {
+    const cells = cols.map((c) => {
+      const raw = r[c.key];
+      const isNum = typeof raw === "number" && Number.isFinite(raw);
+      return isNum
+        ? `<Cell><Data ss:Type="Number">${raw}</Data></Cell>`
+        : `<Cell><Data ss:Type="String">${xmlEsc(raw == null ? "" : raw)}</Data></Cell>`;
+    }).join("");
+    return `<Row>${cells}</Row>`;
+  }).join("");
+  const xml = `<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+<Styles><Style ss:ID="hdr"><Font ss:Bold="1"/><Interior ss:Color="#E2E8F0" ss:Pattern="Solid"/></Style></Styles>
+<Worksheet ss:Name="${xmlEsc(sheetTitle.slice(0, 31) || "Sheet1")}"><Table><Row>${head}</Row>${body}</Table></Worksheet></Workbook>`;
+  const url = URL.createObjectURL(new Blob([xml], { type: "application/vnd.ms-excel;charset=utf-8" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: filename.endsWith(".xls") ? filename : `${filename}.xls` });
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/** Opens a print-ready A4 PDF view with summary cards and optional data table. */
+export function printPdfReport(opts: {
+  title: string;
+  subtitle?: string;
+  summary?: Array<{ label: string; value: string }>;
+  columns?: Array<{ key: string; label: string; align?: "right" }>;
+  rows?: Array<Record<string, string>>;
+}) {
+  const win = window.open("", "_blank");
+  if (!win) throw new Error("Allow pop-ups to export PDF.");
+  const sumHtml = (opts.summary ?? []).length
+    ? `<div class="cards">${opts.summary!.map((s) => `<div class="card"><div class="lbl">${xmlEsc(s.label)}</div><div class="val">${xmlEsc(s.value)}</div></div>`).join("")}</div>`
+    : "";
+  const tableHtml = opts.columns?.length && opts.rows
+    ? `<table><thead><tr>${opts.columns.map((c) => `<th class="${c.align === "right" ? "r" : ""}">${xmlEsc(c.label)}</th>`).join("")}</tr></thead><tbody>${opts.rows.map((r) => `<tr>${opts.columns!.map((c) => `<td class="${c.align === "right" ? "r" : ""}">${xmlEsc(r[c.key] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table>`
+    : "";
+  win.document.open();
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${xmlEsc(opts.title)}</title>
+<style>
+@page{size:A4 landscape;margin:10mm}
+*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#0f172a;margin:0;padding:16px}
+h1{margin:0;font-size:18px;color:#0c4a6e}.sub{color:#475569;margin-bottom:12px;font-size:12px}
+.cards{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+.card{border:1px solid #cbd5e1;border-radius:8px;padding:8px 14px;background:#f8fafc;min-width:140px}
+.lbl{font-size:10px;text-transform:uppercase;color:#64748b;font-weight:bold}.val{font-size:15px;font-weight:bold;margin-top:2px}
+table{width:100%;border-collapse:collapse}th{background:#f1f5f9;border-bottom:1.5px solid #94a3b8;padding:6px;text-align:left;font-size:10.5px}
+td{border-bottom:1px solid #e2e8f0;padding:5px 6px}th.r,td.r{text-align:right}
+</style></head><body><h1>MEDIPORT PHARMA PVT. LTD. · ${xmlEsc(opts.title)}</h1>${opts.subtitle ? `<div class="sub">${xmlEsc(opts.subtitle)}</div>` : ""}${sumHtml}${tableHtml}
+<script>setTimeout(()=>window.print(),200);</script></body></html>`);
+  win.document.close();
+}
+
 export const todayKey = () => new Date().toISOString().slice(0, 10);
 
 export function whatsappUrl(mobile: unknown, text: string): string {

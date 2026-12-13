@@ -10,7 +10,14 @@ export interface NavItem {
 }
 
 export const NAV: { group: string; items: NavItem[] }[] = [
-  { group: "Overview", items: [{ to: "/", label: "Dashboard", icon: LayoutDashboard, desc: "KPIs, charts and data health" }] },
+  {
+    group: "Overview",
+    items: [
+      { to: "/", label: "Dashboard", icon: LayoutDashboard, desc: "KPIs, charts and data health" },
+      { to: "/price-alerts", label: "Alerts", icon: BellRing, desc: "Orders, returns, collections & price changes" },
+      { to: "/reports", label: "Reports", icon: BarChart3, desc: "9 analytical reports" },
+    ],
+  },
   {
     group: "Sales",
     items: [
@@ -19,8 +26,6 @@ export const NAV: { group: string; items: NavItem[] }[] = [
       { to: "/outstanding", label: "Outstanding", icon: Wallet, desc: "Party balances by salesman" },
       { to: "/visits", label: "Doctor Visits", icon: MapPinCheck, desc: "Doctor calls by salesman, add visit" },
       { to: "/targets", label: "Sales Targets", icon: Target, desc: "Monthly target vs achievement per salesman" },
-      { to: "/dr-reward", label: "Dr Reward", icon: Award, desc: "Final doctor commission across all linked parties" },
-      { to: "/reports", label: "Reports", icon: BarChart3, desc: "9 analytical reports" },
     ],
   },
   {
@@ -28,7 +33,6 @@ export const NAV: { group: string; items: NavItem[] }[] = [
     items: [
       { to: "/purchases", label: "Purchase Bills", icon: ShoppingBag, desc: "Supplier bills, CSV upload, batches" },
       { to: "/suppliers", label: "Purchase Parties", icon: Truck, desc: "Suppliers and payables" },
-      { to: "/price-alerts", label: "Price Alerts", icon: BellRing, desc: "Batch-wise rate changes to accept" },
       { to: "/expiry", label: "Near Expiry", icon: CalendarClock, desc: "Expired and 6-month expiry batches" },
     ],
   },
@@ -39,14 +43,20 @@ export const NAV: { group: string; items: NavItem[] }[] = [
     ],
   },
   {
+    group: "Doctor",
+    items: [
+      { to: "/doctors", label: "Doctors", icon: Stethoscope, desc: "Doctors and linked parties" },
+      { to: "/commission", label: "Commission", icon: Percent, desc: "Doctor × party × product %" },
+      { to: "/dr-reward", label: "Reward", icon: Award, desc: "Final doctor commission across all linked parties" },
+    ],
+  },
+  {
     group: "Masters",
     items: [
       { to: "/parties", label: "Parties", icon: Store, desc: "Customers, GST, DL, rate type" },
       { to: "/products", label: "Products", icon: Package, desc: "Product master, rates & sale control" },
       { to: "/batches", label: "Batches", icon: Layers, desc: "Batch-wise MRP, rates, landing cost & stock" },
-      { to: "/doctors", label: "Doctors", icon: Stethoscope, desc: "Doctors and linked parties" },
-      { to: "/commission", label: "Doctor Commission", icon: Percent, desc: "Doctor × party × product %" },
-      { to: "/team", label: "Salesmen & Users", icon: UserCog, desc: "Logins, roles and territories" },
+      { to: "/team", label: "Salesmen & Access", icon: UserCog, desc: "Logins, companies allowed & bill permissions" },
       { to: "/areas", label: "Areas", icon: MapPinned, desc: "Territories and doctor targets" },
       { to: "/companies", label: "Companies", icon: Building2, desc: "Firms and financial years" },
       { to: "/settings", label: "Invoice Settings", icon: Settings2, desc: "Invoice header, bank and terms" },

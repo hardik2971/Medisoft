@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { motion } from "framer-motion";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Download, Search } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { downloadCsv } from "../lib/format";
 import { DateInput } from "./DateInput";
@@ -34,6 +34,8 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
   const [q, setQ] = useState("");
   const [sort, setSort] = useState(initialSort ?? null);
   const [page, setPage] = useState(0);
+  const [activeRow, setActiveRow] = useState(-1);
+  const rowRefs = useRef<(HTMLTableRowElement | null)[]>([]);
   const val = (c: Column<T>, r: T) => (c.value ? c.value(r) : r[c.key]);
 
   const filtered = useMemo(() => {
@@ -58,12 +60,36 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
   const p = Math.min(page, pages - 1);
   const slice = filtered.slice(p * pageSize, p * pageSize + pageSize);
 
+  useEffect(() => {
+    setActiveRow(-1);
+  }, [p, q, rows]);
+
+  const focusRow = (idx: number) => {
+    if (!slice.length) return;
+    const clamped = Math.min(Math.max(0, idx), slice.length - 1);
+    setActiveRow(clamped);
+    const tr = rowRefs.current[clamped];
+    tr?.focus();
+    tr?.scrollIntoView({ block: "nearest" });
+  };
+
   return (
     <div className="card overflow-hidden">
       <div className="flex flex-wrap items-center gap-2 border-b border-line p-2.5">
         <div className="relative min-w-48 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-slate-400" />
-          <input className="input pl-8" placeholder={searchPlaceholder} value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} />
+          <input
+            className="input pl-8"
+            placeholder={searchPlaceholder}
+            value={q}
+            onChange={(e) => { setQ(e.target.value); setPage(0); }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown" && slice.length) {
+                e.preventDefault();
+                focusRow(0);
+              }
+            }}
+          />
         </div>
         {toolbar}
         {exportName && (
@@ -78,8 +104,19 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
           <thead>
             <tr>
               {columns.map((c) => (
-                <th key={c.key} className={clsx("th", c.align === "right" && "text-right", c.align === "center" && "text-center")} style={{ width: c.width }}
-                  onClick={() => setSort((s) => (s?.key === c.key ? { key: c.key, dir: s.dir === "asc" ? "desc" : "asc" } : { key: c.key, dir: "asc" }))}>
+                <th
+                  key={c.key}
+                  tabIndex={0}
+                  className={clsx("th focus:bg-slate-100 focus:outline-none", c.align === "right" && "text-right", c.align === "center" && "text-center")}
+                  style={{ width: c.width }}
+                  onClick={() => setSort((s) => (s?.key === c.key ? { key: c.key, dir: s.dir === "asc" ? "desc" : "asc" } : { key: c.key, dir: "asc" }))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSort((s) => (s?.key === c.key ? { key: c.key, dir: s.dir === "asc" ? "desc" : "asc" } : { key: c.key, dir: "asc" }));
+                    }
+                  }}
+                >
                   <span className="inline-flex items-center gap-1">
                     {c.label}
                     {sort?.key === c.key && (sort.dir === "asc" ? <ArrowUp className="size-3" /> : <ArrowDown className="size-3" />)}
@@ -94,8 +131,39 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
                 <tr key={i}>{columns.map((c) => <td key={c.key} className="td"><Skeleton className="h-4 w-full max-w-40" /></td>)}</tr>
               ))}
             {slice.map((r, i) => (
-              <motion.tr key={(r.id as string) ?? i} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, delay: Math.min(i, 15) * 0.015 }}
-                onClick={() => onRowClick?.(r)} className={clsx("transition-colors hover:bg-brand-50/60", onRowClick && "cursor-pointer")}>
+              <motion.tr
+                ref={(el) => { rowRefs.current[i] = el; }}
+                key={(r.id as string) ?? i}
+                tabIndex={0}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, delay: Math.min(i, 15) * 0.015 }}
+                onFocus={() => setActiveRow(i)}
+                onClick={() => onRowClick?.(r)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    focusRow(i + 1);
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    focusRow(i - 1);
+                  } else if (e.key === "Enter" && onRowClick) {
+                    e.preventDefault();
+                    onRowClick(r);
+                  } else if (e.key === "PageDown" && p < pages - 1) {
+                    e.preventDefault();
+                    setPage(p + 1);
+                  } else if (e.key === "PageUp" && p > 0) {
+                    e.preventDefault();
+                    setPage(p - 1);
+                  }
+                }}
+                className={clsx(
+                  "transition-colors hover:bg-brand-50/60 focus:bg-brand-50 focus:outline-none",
+                  activeRow === i && "bg-brand-50/70 ring-1 ring-inset ring-brand-200",
+                  onRowClick && "cursor-pointer",
+                )}
+              >
                 {columns.map((c) => (
                   <td key={c.key} className={clsx("td", c.align === "right" && "text-right tabular-nums", c.align === "center" && "text-center")}>
                     {c.render ? c.render(r) : String(val(c, r) ?? "—")}

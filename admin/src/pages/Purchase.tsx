@@ -1,14 +1,14 @@
 import clsx from "clsx";
 import { addDoc, collection, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, ArrowRight, BellRing, Calculator, CalendarClock, Check, Download, FileUp, HandCoins, History, Layers, PackagePlus, Pencil, Plus, ShoppingBag, Trash2, Truck, X } from "lucide-react";
+import { AlertTriangle, BellRing, CalendarClock, Check, Download, FileUp, HandCoins, History, Layers, PackagePlus, Pencil, Plus, RotateCcw, ShoppingBag, Trash2, Truck } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { DataTable, DateRange, type Column } from "../components/DataTable";
 import { DateInput } from "../components/DateInput";
-import { GST_SLABS, GstReverseCalc, normGstin, panFromGst, ProductForm, SearchSelect } from "../components/Forms";
-import { Badge, Card, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, StatCard, Toast } from "../components/ui";
+import { GST_SLABS, normGstin, panFromGst, ProductForm, SearchSelect } from "../components/Forms";
+import { Badge, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, StatCard, Toast } from "../components/ui";
 import { api, db } from "../firebase";
 import { notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
 import { downloadCsv, fmtDate, fmtExpiry, inr, num, toDate } from "../lib/format";
@@ -248,6 +248,7 @@ export function Purchases() {
   const [to, setTo] = useState(iso(new Date()));
   const [open, setOpen] = useState<Doc | null>(null);
   const [form, setForm] = useState(params.get("new") === "1");
+  const [retModal, setRetModal] = useState(false);
   const [editPur, setEditPur] = useState<Doc | null>(null);
   const [delBusy, setDelBusy] = useState(false);
   useEffect(() => { if (params.get("new") === "1") setForm(true); }, [params]);
@@ -270,7 +271,7 @@ export function Purchases() {
   };
   const rows = data ?? [];
   const cols: Column<Doc>[] = [
-    { key: "billNo", label: "Bill no.", render: (p) => <span className="font-bold text-brand-700">{p.billNo}</span> },
+    { key: "billNo", label: "Bill no.", render: (p) => <div><span className="font-bold text-brand-700">{p.billNo}</span>{p.isReturn && <Badge color="red"> · {p.returnType || "damaged"} return</Badge>}</div> },
     { key: "billDate", label: "Date", value: (p) => toDate(p.billDate)?.getTime() ?? 0, render: (p) => fmtDate(p.billDate) },
     { key: "supplierName", label: "Purchase party", render: (p) => <span className="font-semibold">{p.supplierName}</span> },
     { key: "items", label: "Items", align: "center", value: (p) => p.items?.length ?? 0 },
@@ -282,7 +283,10 @@ export function Purchases() {
   return (
     <>
       <PageHeader title="Purchase Bills" icon={ShoppingBag} tone="sky" subtitle="Supplier bills — every line adds a batch and stock; rate changes raise an alert"
-        actions={<button className="btn-primary" onClick={() => setForm(true)}><Plus className="size-4" /> New purchase</button>} />
+        actions={<div className="flex gap-2">
+          <button className="btn-ghost" onClick={() => setRetModal(true)}><RotateCcw className="size-4" /> Purchase return</button>
+          <button className="btn-primary" onClick={() => setForm(true)}><Plus className="size-4" /> New purchase</button>
+        </div>} />
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Purchases in period" value={rows.reduce((s, p) => s + (Number(p.total) || 0), 0)} money icon={ShoppingBag} tone="sky" />
         <StatCard label="Bills" value={rows.length} icon={FileUp} tone="emerald" delay={0.05} />
@@ -330,8 +334,158 @@ export function Purchases() {
       <Modal open={form || !!editPur} fullScreen onClose={() => { setForm(false); setEditPur(null); setParams({}); }} title={editPur ? `Edit purchase · ${editPur.billNo}` : "New purchase bill"} subtitle="Enter lines or upload the supplier bill as CSV">
         {(form || !!editPur) && <PurchaseForm key={editPur?.id ?? "new"} initial={editPur} onDone={(m) => { setForm(false); setEditPur(null); setParams({}); refresh(); setToast(m); }} />}
       </Modal>
+      <PurchaseReturnModal open={retModal} onClose={() => setRetModal(false)} onDone={(m) => { setRetModal(false); setToast(m); refresh(); }} />
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
+  );
+}
+
+function PurchaseReturnModal({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: (m: string) => void }) {
+  const suppliersQ = useCollection("suppliers");
+  const batchesQ = useCollection("batches");
+  const productsQ = useCollection("products");
+  const [supplierId, setSupplierId] = useState("");
+  const [returnType, setReturnType] = useState<"damaged" | "expired">("damaged");
+  const [billNo, setBillNo] = useState("");
+  const [billDate, setBillDate] = useState(iso(new Date()));
+  const [remarks, setRemarks] = useState("");
+  const [retQtys, setRetQtys] = useState<Record<string, string>>({});
+  const [pickerProdId, setPickerProdId] = useState("");
+  const [extraBatchIds, setExtraBatchIds] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const supOpts = useMemo(
+    () => (suppliersQ.data ?? []).filter((s) => s.active !== false).sort((a, b) => a.name.localeCompare(b.name)).map((s) => ({ id: s.id, label: s.name, sub: s.city })),
+    [suppliersQ.data],
+  );
+  const prodMap = useMemo(() => new Map((productsQ.data ?? []).map((p) => [p.id, p])), [productsQ.data]);
+  const batchOpts = useMemo(
+    () => (batchesQ.data ?? [])
+      .filter((b) => Number(b.stock) > 0)
+      .map((b) => ({
+        id: b.id,
+        label: `${b.productName} · ${b.batchNo}`,
+        sub: `Exp ${fmtExpiry(b.expiryLabel, b.expiry)} · Stock ${b.stock} · Pur ${inr(b.purchaseRate)}`,
+      })),
+    [batchesQ.data],
+  );
+
+  const candidateBatches = useMemo(() => {
+    const all = (batchesQ.data ?? []).filter((b) => Number(b.stock) > 0);
+    const bySup = supplierId ? all.filter((b) => b.supplierId === supplierId) : [];
+    const seen = new Set(bySup.map((b) => b.id));
+    for (const id of extraBatchIds) {
+      if (!seen.has(id)) {
+        const found = all.find((b) => b.id === id);
+        if (found) bySup.push(found);
+      }
+    }
+    return bySup.sort((a, b) => expMs(a) - expMs(b));
+  }, [batchesQ.data, supplierId, extraBatchIds]);
+
+  const submit = async () => {
+    if (!supplierId) return setErr("Select purchase party.");
+    const picked = candidateBatches
+      .map((b) => ({ b, qty: Math.max(0, Math.floor(Number(retQtys[b.id]) || 0)) }))
+      .filter((x) => x.qty > 0);
+    if (!picked.length) return setErr("Enter return quantity for at least one batch.");
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await api<{ billNo: string; total: number }>("savePurchaseReturn", {
+        supplierId,
+        returnType,
+        billNo: billNo.trim(),
+        billDate: new Date(billDate + "T12:00:00+05:30").getTime(),
+        remarks,
+        items: picked.map(({ b, qty }) => {
+          const p = prodMap.get(b.productId);
+          return {
+            productId: b.productId,
+            batchNo: b.batchNo,
+            expiry: fmtExpiry(b.expiryLabel, b.expiry),
+            qty,
+            rate: Number(b.purchaseRate) || Number(p?.purchaseRate) || 0,
+            mrp: Number(b.mrp) || Number(p?.mrp) || 0,
+            discPct: Number(b.discountPct) || 0,
+            gstPct: Number(b.purchaseGstPct) || Number(p?.purchaseGstPct) || 12,
+          };
+        }),
+      });
+      notifyChanged("purchases", "suppliers", "batches", "products");
+      onDone(`Purchase return ${r.billNo} (${returnType}) saved · ${inr(Math.abs(r.total))}`);
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} width={820} title="Purchase Return (Damaged / Expired)" subtitle="Deducts returned qty from batch stock and supplier payable">
+      <div className="space-y-4">
+        <div className="grid gap-3 md:grid-cols-3">
+          <div className="md:col-span-2"><span className="label">Purchase party *</span><SearchSelect options={supOpts} value={supplierId} onChange={setSupplierId} placeholder="Search supplier…" /></div>
+          <label><span className="label">Return date</span><DateInput value={billDate} onChange={(v) => v && setBillDate(v)} required /></label>
+          <label><span className="label">Debit note / Bill no.</span><input className="input" value={billNo} onChange={(e) => setBillNo(e.target.value)} placeholder="Auto if empty" /></label>
+          <div className="md:col-span-2">
+            <span className="label">Return type</span>
+            <div className="grid grid-cols-2 gap-2">
+              {([["damaged", "Damaged Return"], ["expired", "Expired Return"]] as const).map(([k, l]) => (
+                <button key={k} type="button" onClick={() => setReturnType(k)}
+                  className={clsx("rounded-xl border px-3 py-2 text-xs font-bold transition", returnType === k ? "border-rose-400 bg-rose-50 text-rose-800" : "border-line bg-white hover:bg-slate-50")}>
+                  {l}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <span className="label">Add any stocked batch manually (optional)</span>
+          <SearchSelect options={batchOpts} value={pickerProdId} onChange={(id) => { if (id) setExtraBatchIds((cur) => (cur.includes(id) ? cur : [...cur, id])); setPickerProdId(""); }} placeholder="Search product / batch to return…" clearable={false} />
+        </div>
+
+        <div className="max-h-64 overflow-y-auto rounded-2xl border border-line bg-white">
+          {!candidateBatches.length ? (
+            <div className="p-4 text-xs text-muted">Select a supplier or pick a stocked batch above.</div>
+          ) : (
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50">
+                <tr>
+                  <th className="px-3 py-2 text-left">Product · Batch</th>
+                  <th className="px-3 py-2 text-left">Exp</th>
+                  <th className="px-3 py-2 text-right">Stock</th>
+                  <th className="px-3 py-2 text-right">Pur. Rate</th>
+                  <th className="px-3 py-2 text-right">Return Qty</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {candidateBatches.map((b) => (
+                  <tr key={b.id}>
+                    <td className="px-3 py-2"><div className="font-bold">{b.productName}</div><div className="text-muted">{b.batchNo}</div></td>
+                    <td className="px-3 py-2"><ExpiryBadge b={b} /></td>
+                    <td className="px-3 py-2 text-right font-semibold tabular-nums">{b.stock}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{inr(b.purchaseRate)}</td>
+                    <td className="px-3 py-2 text-right">
+                      <input type="number" min={0} max={Number(b.stock) || 0} placeholder="0" value={retQtys[b.id] ?? ""} onChange={(e) => setRetQtys((p) => ({ ...p, [b.id]: e.target.value }))} className="w-20 rounded border border-line px-2 py-1 text-right font-bold tabular-nums" />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        <label className="block"><span className="label">Remarks</span><input className="input" value={remarks} onChange={(e) => setRemarks(e.target.value)} /></label>
+        {err && <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700">{err}</div>}
+        <div className="flex justify-end gap-2 border-t border-line pt-3">
+          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="button" disabled={busy} onClick={submit} className="btn-primary"><Check className="size-4" /> Save purchase return</button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -363,27 +517,6 @@ function PurchaseForm({ initial, onDone }: { initial?: Doc | null; onDone: (msg:
   const recentPurQ = useCollection("purchases", [orderBy("billDate", "desc"), limit(150)], "purchases|recent150");
   const [supplierId, setSupplierId] = useState(String(initial?.supplierId ?? ""));
   const [advanceAdjust, setAdvanceAdjust] = useState("");
-  const [showGstCalc, setShowGstCalc] = useState(false);
-  const gstBtnRef = useRef<HTMLButtonElement>(null);
-  const gstPanelRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!showGstCalc) return;
-    const onDown = (e: PointerEvent) => {
-      const t = e.target as Node;
-      if (gstBtnRef.current?.contains(t) || gstPanelRef.current?.contains(t)) return;
-      setShowGstCalc(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowGstCalc(false);
-    };
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [showGstCalc]);
   const [billNo, setBillNo] = useState(String(initial?.billNo ?? ""));
   const [billDate, setBillDate] = useState(() => {
     const dt = toDate(initial?.billDate);
@@ -580,7 +713,17 @@ function PurchaseForm({ initial, onDone }: { initial?: Doc | null; onDone: (msg:
   };
 
   return (
-    <div className="space-y-3">
+    <div
+      className="space-y-3"
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && !e.defaultPrevented && e.target instanceof HTMLInputElement && e.target.type !== "file") {
+          e.preventDefault();
+          const els = [...e.currentTarget.querySelectorAll<HTMLElement>("input:not([disabled]):not([type='hidden']):not([type='file']), select:not([disabled]), textarea:not([disabled]), button:not([disabled]):not([tabindex='-1'])")].filter((el) => el.tabIndex !== -1);
+          const idx = els.indexOf(e.target);
+          if (idx >= 0 && idx + 1 < els.length) els[idx + 1].focus();
+        }
+      }}
+    >
       <div className="grid gap-2.5 md:grid-cols-4">
         <label className="md:col-span-2"><span className="label">Purchase party *</span>
           <div className="flex gap-2"><div className="flex-1"><SearchSelect options={supOpts} value={supplierId} onChange={setSupplierId} placeholder="Search supplier…" /></div>
@@ -606,7 +749,9 @@ function PurchaseForm({ initial, onDone }: { initial?: Doc | null; onDone: (msg:
               {lines.map((l) => {
                 const c = calc(l), p = pMap.get(l.productId), alert = changed(l);
                 const inp = (k: keyof PLine, w = "w-20", type = "number") => (
-                  <input type={type} value={(l[k] as any) ?? ""} onChange={(e) => set(l.key, { [k]: type === "number" ? Number(e.target.value) || 0 : e.target.value.toUpperCase() } as Partial<PLine>)}
+                  <input type={type} value={type === "number" && l[k] === 0 ? "" : ((l[k] as any) ?? "")}
+                    placeholder={type === "number" ? "0" : undefined}
+                    onChange={(e) => set(l.key, { [k]: type === "number" ? (e.target.value === "" ? 0 : Number(e.target.value) || 0) : e.target.value.toUpperCase() } as Partial<PLine>)}
                     className={clsx("rounded-lg border border-line px-2 py-1.5 text-sm tabular-nums outline-none focus:border-brand-400", w)} />
                 );
                 return (
@@ -629,8 +774,9 @@ function PurchaseForm({ initial, onDone }: { initial?: Doc | null; onDone: (msg:
                               <button
                                 key={h.batchNo}
                                 type="button"
-                                title="Click to copy Pur rate, MRP, Disc% & GST%"
-                                onClick={() => set(l.key, { rate: h.rate, mrp: h.mrp, discPct: h.discPct, gstPct: h.gstPct })}
+                                tabIndex={-1}
+                                title="Click to copy Batch, Expiry, Pur rate, MRP, Disc% & GST%"
+                                onClick={() => set(l.key, { batchNo: h.batchNo, expiry: h.expiry, rate: h.rate, mrp: h.mrp, discPct: h.discPct, gstPct: h.gstPct })}
                                 className="inline-flex items-center gap-1 rounded-md border border-line bg-white px-2 py-0.5 text-[11px] transition hover:border-brand-300 hover:bg-brand-50"
                               >
                                 <span className="font-bold text-ink">{h.batchNo}</span>
@@ -679,12 +825,9 @@ function PurchaseForm({ initial, onDone }: { initial?: Doc | null; onDone: (msg:
         <div className="flex flex-wrap items-center gap-3 border-t border-line p-3">
           <button type="button" className="btn-ghost py-2" onClick={() => setLines((ls) => [...ls, blank()])}><Plus className="size-4" /> Add line</button>
           <button type="button" className="btn-ghost py-2 text-brand-700" onClick={() => setNewProdFor(null)}><PackagePlus className="size-4" /> New product</button>
-          <button ref={gstBtnRef} type="button" className={clsx("btn-ghost py-2", showGstCalc && "bg-sky-50 text-sky-700")} onClick={() => setShowGstCalc((x) => !x)}><Calculator className="size-4" /> 5% / 18% GST Calc</button>
           <span className="text-xs text-muted">Each line creates or tops up a batch. Lines with a different MRP / purchase rate raise a price-change alert for approval.</span>
         </div>
       </div>
-
-      {showGstCalc && <div ref={gstPanelRef}><GstReverseCalc compact /></div>}
 
       {!initial && availableAdvance > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
@@ -942,63 +1085,182 @@ export function Suppliers() {
   );
 }
 
-// =========================================================== Price change alerts
+// =========================================================== Admin Alerts (Price Changes + Orders + Returns + Payments)
+const ALERT_KIND_LABEL: Record<string, { label: string; color: "rose" | "amber" | "blue" | "violet" | "green" }> = {
+  purchase_price: { label: "Purchase price change", color: "rose" },
+  sale_price: { label: "Sale price change", color: "amber" },
+  order_placed: { label: "Order placed", color: "blue" },
+  sale_return: { label: "Sale return", color: "violet" },
+  payment_collection: { label: "Payment collection", color: "green" },
+};
+
 export function PriceAlerts() {
   const { data, error } = useCollection("priceAlerts");
   const [tab, setTab] = useState<"pending" | "done">("pending");
+  const [kindFilter, setKindFilter] = useState<string>("all");
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const rows = (data ?? []).filter((a) => (tab === "pending" ? a.status === "pending" : a.status !== "pending")).sort((a, b) => (toDate(b.createdAt)?.getTime() ?? 0) - (toDate(a.createdAt)?.getTime() ?? 0));
+
+  const kindOf = (a: Doc) => String(a.type || "purchase_price");
+  const rows = useMemo(
+    () => (data ?? [])
+      .filter((a) => (tab === "pending" ? a.status === "pending" : a.status !== "pending"))
+      .filter((a) => kindFilter === "all" || kindOf(a) === kindFilter)
+      .sort((a, b) => (toDate(b.createdAt)?.getTime() ?? 0) - (toDate(a.createdAt)?.getTime() ?? 0)),
+    [data, tab, kindFilter],
+  );
+
   const decide = async (a: Doc, accept: boolean) => {
     setBusy(a.id);
     try {
-      await api("decidePriceAlert", { alertId: a.id, accept });
-      notifyChanged("priceAlerts", "products");
-      setToast(accept ? `${a.productName}: master rates updated` : "Alert ignored");
+      if (kindOf(a) === "purchase_price") {
+        await api("decidePriceAlert", { alertId: a.id, accept });
+        notifyChanged("priceAlerts", "products");
+        setToast(accept ? `${a.productName}: master rates updated` : "Alert ignored");
+      } else {
+        await updateDoc(doc(db, "priceAlerts", a.id), {
+          status: accept ? "accepted" : "ignored",
+          decidedBy: "Admin",
+          decidedAt: serverTimestamp(),
+        });
+        notifyChanged("priceAlerts");
+        setToast(accept ? "Alert acknowledged ✓" : "Alert dismissed");
+      }
     } catch (e: any) { setToast(e.message); } finally { setBusy(null); }
   };
-  const Diff = ({ label, o, n }: { label: string; o: number; n: number }) => {
-    const pct = o ? ((n - o) / o) * 100 : 0;
-    return (
-      <div className="rounded-xl bg-slate-50 px-3 py-2">
-        <div className="text-[11px] text-muted">{label}</div>
-        <div className="flex items-center gap-1.5 text-sm font-bold tabular-nums">{inr(o)} <ArrowRight className="size-3 text-muted" /> <span className={n > o ? "text-rose-600" : n < o ? "text-emerald-600" : ""}>{inr(n)}</span>
-          {!!o && Math.abs(pct) > 0.01 && <span className={clsx("text-[11px]", n > o ? "text-rose-500" : "text-emerald-500")}>{pct > 0 ? "+" : ""}{pct.toFixed(1)}%</span>}</div>
-      </div>
-    );
-  };
+
+  const countByKind = (k: string) => (data ?? []).filter((a) => a.status === "pending" && (k === "all" || kindOf(a) === k)).length;
+
+  const cols: Column<Doc>[] = [
+    {
+      key: "type",
+      label: "Alert type",
+      value: (a) => ALERT_KIND_LABEL[kindOf(a)]?.label ?? "Purchase price change",
+      render: (a) => {
+        const meta = ALERT_KIND_LABEL[kindOf(a)] ?? ALERT_KIND_LABEL.purchase_price;
+        return <Badge color={meta.color}>{meta.label}</Badge>;
+      },
+    },
+    {
+      key: "party",
+      label: "Party / Product",
+      value: (a) => [a.partyName, a.supplierName, a.productName, a.billNo, a.orderNo].filter(Boolean).join(" "),
+      render: (a) => (
+        <div>
+          <div className="font-bold text-ink">{a.productName || a.partyName || a.supplierName || "—"}</div>
+          <div className="text-xs text-muted">
+            {[a.partyName && a.productName ? a.partyName : "", a.supplierName, a.batchNo ? `Batch ${a.batchNo}` : "", a.billNo ? `Bill ${a.billNo}` : a.orderNo ? `Order #${a.orderNo}` : ""].filter(Boolean).join(" · ")}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: "orderPlaced",
+      label: "Order placed",
+      value: (a) => (kindOf(a) === "order_placed" ? Number(a.total) || 0 : 0),
+      render: (a) => kindOf(a) === "order_placed"
+        ? <div className="text-xs font-bold text-sky-700">#{a.orderNo} · {a.itemCount ?? 0} items · {inr(a.total)}</div>
+        : <span className="text-muted">—</span>,
+    },
+    {
+      key: "saleReturn",
+      label: "Sale return",
+      value: (a) => (kindOf(a) === "sale_return" ? Number(a.total) || 0 : 0),
+      render: (a) => kindOf(a) === "sale_return"
+        ? <div className="text-xs font-bold text-violet-700 uppercase">{a.returnType || "normal"} · {inr(a.total)}</div>
+        : <span className="text-muted">—</span>,
+    },
+    {
+      key: "paymentCollection",
+      label: "Payment collection",
+      value: (a) => (kindOf(a) === "payment_collection" ? Number(a.amount) || 0 : 0),
+      render: (a) => kindOf(a) === "payment_collection"
+        ? <div className="text-xs font-bold text-emerald-700">{a.mode} · {inr(a.amount)}</div>
+        : <span className="text-muted">—</span>,
+    },
+    {
+      key: "priceChange",
+      label: "Price change (Pur / Sale)",
+      value: (a) => (kindOf(a) === "purchase_price" || kindOf(a) === "sale_price" ? `${a.old?.purchaseRate ?? a.oldRate ?? ""} ${a.new?.purchaseRate ?? a.newRate ?? ""}` : ""),
+      render: (a) => {
+        const k = kindOf(a);
+        if (k === "purchase_price") {
+          return (
+            <div className="space-y-0.5 text-xs">
+              <div>Pur: <b>{inr(a.old?.purchaseRate)}</b> → <b className="text-rose-600">{inr(a.new?.purchaseRate)}</b></div>
+              <div>MRP: <b>{inr(a.old?.mrp)}</b> → <b className="text-amber-700">{inr(a.new?.mrp)}</b></div>
+            </div>
+          );
+        }
+        if (k === "sale_price") {
+          return <div className="text-xs">Sale rate: <b>{inr(a.oldRate)}</b> → <b className="text-amber-700">{inr(a.newRate)}</b></div>;
+        }
+        return <span className="text-muted">—</span>;
+      },
+    },
+    {
+      key: "createdAt",
+      label: "By / Date",
+      value: (a) => toDate(a.createdAt)?.getTime() ?? 0,
+      render: (a) => <div className="text-xs"><div>{a.mrName || a.createdBy || "System"}</div><div className="text-muted">{fmtDate(a.createdAt)}</div></div>,
+    },
+    {
+      key: "actions",
+      label: "",
+      render: (a) => a.status === "pending" ? (
+        <div className="flex items-center justify-end gap-1">
+          <button className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700" disabled={busy === a.id} onClick={() => decide(a, true)}>
+            {kindOf(a) === "purchase_price" ? "Accept" : "Ack"}
+          </button>
+          <button className="rounded-lg border border-line px-2 py-1 text-xs font-semibold text-muted hover:bg-slate-50" disabled={busy === a.id} onClick={() => decide(a, false)}>
+            Ignore
+          </button>
+        </div>
+      ) : (
+        <Badge color={a.status === "accepted" ? "green" : "gray"}>{a.status}</Badge>
+      ),
+    },
+  ];
+
   return (
     <>
-      <PageHeader title="Price Change Alerts" icon={BellRing} tone="rose" subtitle="Batch-wise rate changes found on purchase bills — accept to update the product master" />
-      <div className="mb-5 flex gap-1 rounded-xl bg-white/70 p-1 shadow-sm ring-1 ring-line sm:w-80">
-        {(["pending", "done"] as const).map((t) => <button key={t} onClick={() => setTab(t)} className={clsx("flex-1 rounded-lg py-2 text-sm font-bold", tab === t ? "bg-brand-500 text-white" : "text-muted")}>{t === "pending" ? `Pending (${(data ?? []).filter((a) => a.status === "pending").length})` : "History"}</button>)}
+      <PageHeader title="Alerts" icon={BellRing} tone="rose" subtitle="Order placed, sale return, payment collection, purchase &amp; sale price changes" />
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex gap-1 rounded-xl bg-white/70 p-1 shadow-sm ring-1 ring-line">
+          {(["pending", "done"] as const).map((t) => (
+            <button key={t} onClick={() => setTab(t)} className={clsx("rounded-lg px-4 py-1.5 text-xs font-bold", tab === t ? "bg-brand-500 text-white" : "text-muted")}>
+              {t === "pending" ? `Pending (${countByKind("all")})` : "History"}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {([
+            ["all", "All"],
+            ["order_placed", "Order placed"],
+            ["sale_return", "Sale return"],
+            ["payment_collection", "Payment collection"],
+            ["purchase_price", "Purchase price"],
+            ["sale_price", "Sale price"],
+          ] as const).map(([k, l]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setKindFilter(k)}
+              className={clsx("rounded-full border px-3 py-1 text-xs font-bold transition", kindFilter === k ? "border-brand-400 bg-brand-50 text-brand-800" : "border-line bg-white text-muted hover:bg-slate-50")}
+            >
+              {l} ({countByKind(k)})
+            </button>
+          ))}
+        </div>
       </div>
       {error && <ErrorBox error={error} />}
-      {!data && <div className="shimmer h-40 rounded-2xl" />}
-      {data && !rows.length && <Card className="p-6"><Empty title={tab === "pending" ? "No pending price changes" : "No history yet"} message="Alerts appear when a purchase bill has a different MRP or purchase rate than the product master." icon={BellRing} /></Card>}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <AnimatePresence>
-          {rows.map((a, i) => (
-            <motion.div key={a.id} layout initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0, transition: { delay: i * 0.03 } }} exit={{ opacity: 0, scale: 0.95 }} className="card p-5">
-              <div className="mb-3 flex items-start gap-3">
-                <div className="grid size-10 place-items-center rounded-xl bg-gradient-to-br from-rose-500 to-orange-500 text-white"><BellRing className="size-5" /></div>
-                <div className="min-w-0 flex-1"><div className="font-extrabold">{a.productName}</div><div className="text-xs text-muted">Batch {a.batchNo} · Exp {fmtExpiry(a.expiry)} · {a.supplierName} · bill {a.billNo} · {fmtDate(a.createdAt)}</div></div>
-                {a.status !== "pending" && <Badge color={a.status === "accepted" ? "green" : "gray"}>{a.status}</Badge>}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <Diff label="MRP" o={a.old?.mrp} n={a.new?.mrp} /><Diff label="Purchase rate" o={a.old?.purchaseRate} n={a.new?.purchaseRate} />
-                <Diff label="PTR" o={a.old?.ptr} n={a.new?.ptr} /><Diff label="PTS" o={a.old?.pts} n={a.new?.pts} />
-              </div>
-              {a.status === "pending" ? (
-                <div className="mt-4 flex gap-2">
-                  <button className="btn-primary flex-1" disabled={busy === a.id} onClick={() => decide(a, true)}><Check className="size-4" /> Accept new rates</button>
-                  <button className="btn-ghost" disabled={busy === a.id} onClick={() => decide(a, false)}><X className="size-4" /> Ignore</button>
-                </div>
-              ) : <div className="mt-3 text-xs text-muted">{a.status} by {a.decidedBy} · {fmtDate(a.decidedAt)}</div>}
-            </motion.div>
-          ))}
-        </AnimatePresence>
-      </div>
+      <DataTable
+        rows={data ? rows : null}
+        columns={cols}
+        exportName={`alerts_${kindFilter}_${tab}`}
+        initialSort={{ key: "createdAt", dir: "desc" }}
+        searchPlaceholder="Search party, product, salesman, bill no…"
+      />
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
   );
