@@ -88,7 +88,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
   double _ptrAdjustedNet(Product p, Party party) {
     final sch = parseScheme(party.scheme);
     if (sch == null || p.ptr <= 0) return p.netRate;
-    return double.parse(((p.ptr * sch.$1) / (sch.$1 + sch.$2)).toStringAsFixed(2));
+    return double.parse(((p.ptr * sch.buy) / (sch.buy + sch.free)).toStringAsFixed(2));
   }
 
   List<String> _siblingPartyIds(Party p, List<Party> parties) => p.relatedDoctorId.isEmpty
@@ -134,7 +134,6 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
   /// Re-price every line when the master rate or rate type changes ("rate change in master auto-changes in app").
   List<OrderItem> _priced(List<Product> products) {
     final byId = {for (final p in products) p.id: p};
-    final sch = _party != null ? parseScheme(_party!.scheme) : null;
     return _items.map((it) {
       if (it.customRate) return it;
       final p = byId[it.productId];
@@ -142,12 +141,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
       if ((_ptrToNet || it.ptrToNet) && _party != null) {
         return it.copyWith(rate: _ptrAdjustedNet(p, _party!), free: 0, ptrToNet: true);
       }
-      final base = p.rateFor(_rate);
-      if (sch != null && it.qty < sch.$1 && base > 0) {
-        final prop = double.parse(((base * sch.$1) / (sch.$1 + sch.$2)).toStringAsFixed(2));
-        return it.copyWith(rate: prop, free: 0, ptrToNet: false);
-      }
-      return it.copyWith(rate: base, ptrToNet: false);
+      return it.copyWith(rate: p.rateFor(_rate), ptrToNet: false);
     }).toList();
   }
 
@@ -582,13 +576,9 @@ class _QtySheetState extends ConsumerState<_QtySheet> {
     final activeStock = allBatches.isNotEmpty ? batchStock : (widget.totalStock ?? p.stock);
     final fallbackType = widget.rateType == RateType.custom ? widget.party.rateType : widget.rateType;
     final sch = parseScheme(widget.party.scheme);
-    final rawBase = widget.ptrToNet && sch != null && p.ptr > 0
-        ? double.parse(((p.ptr * sch.$1) / (sch.$1 + sch.$2)).toStringAsFixed(2))
+    final baseRate = widget.ptrToNet && sch != null && p.ptr > 0
+        ? double.parse(((p.ptr * sch.buy) / (sch.buy + sch.free)).toStringAsFixed(2))
         : p.rateFor(fallbackType);
-    final underSchemeMin = sch != null && _qty < sch.$1 && !_customRate && !widget.ptrToNet && rawBase > 0;
-    final baseRate = underSchemeMin
-        ? double.parse(((rawBase * sch.$1) / (sch.$1 + sch.$2)).toStringAsFixed(2))
-        : rawBase;
     final activeMrp = p.mrp;
     final lastGivenRate = (_historyEntries != null && _historyEntries!.isNotEmpty && _historyEntries!.first.rate > 0) ? _historyEntries!.first.rate : null;
     final defaultNewRate = lastGivenRate ?? activeMrp;
@@ -723,13 +713,11 @@ class _QtySheetState extends ConsumerState<_QtySheet> {
           const SizedBox(height: 8),
         Row(children: [
           Expanded(child: AppField(label: 'Free qty', controller: _free, keyboard: TextInputType.number, onChanged: (_) => _freeTouched = true)),
-          if (widget.isAdmin) ...[
-            const SizedBox(width: 12),
-            Expanded(child: AppField(label: 'Disc %', controller: _disc, keyboard: const TextInputType.numberWithOptions(decimal: true), onChanged: (_) => setState(() {}))),
-          ],
+          const SizedBox(width: 12),
+          Expanded(child: AppField(label: 'Disc %', controller: _disc, keyboard: const TextInputType.numberWithOptions(decimal: true), onChanged: (_) => setState(() {}))),
         ]),
         GradientButton(
-          label: '${widget.initial == null ? 'Add' : 'Update'} · ${inr(_qty * activeRate * (1 - ((widget.isAdmin ? (double.tryParse(_disc.text) ?? 0) : 0)) / 100) * (1 + p.gstPct / 100))}',
+          label: '${widget.initial == null ? 'Add' : 'Update'} · ${inr(_qty * activeRate * (1 - (double.tryParse(_disc.text) ?? 0) / 100) * (1 + p.gstPct / 100))}',
           icon: Icons.add_shopping_cart_rounded,
           onPressed: () => Navigator.pop(
             context,
@@ -739,11 +727,11 @@ class _QtySheetState extends ConsumerState<_QtySheet> {
               packing: p.packing,
               mrp: activeMrp,
               qty: _qty,
-              free: (widget.ptrToNet || underSchemeMin) ? (int.tryParse(_free.text) ?? 0) : math.max(int.tryParse(_free.text) ?? 0, schemeFreeFor(widget.party.scheme, _qty)),
+              free: widget.ptrToNet ? (int.tryParse(_free.text) ?? 0) : math.max(int.tryParse(_free.text) ?? 0, schemeFreeFor(widget.party.scheme, _qty)),
               rate: activeRate,
               customRate: _customRate,
               ptrToNet: widget.ptrToNet && !_customRate,
-              discPct: widget.isAdmin ? (double.tryParse(_disc.text) ?? 0) : 0,
+              discPct: double.tryParse(_disc.text) ?? 0,
               gstPct: p.gstPct,
             ),
           ),
