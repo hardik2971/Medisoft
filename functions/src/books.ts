@@ -33,12 +33,67 @@ const parseBillAllocs = (raw: unknown): { id: string; amount: number }[] => {
   if (!Array.isArray(raw)) return [];
   const merged = new Map<string, number>();
   for (const r of raw as Array<Record<string, unknown>>) {
-    const id = str(r?.id ?? r?.billId);
+    const id = str(r?.id ?? r?.billId ?? r?.cnId);
     const amt = round2(num(r?.amount));
     if (id && amt > 0) merged.set(id, round2((merged.get(id) ?? 0) + amt));
   }
   return [...merged.entries()].map(([id, amount]) => ({ id, amount }));
 };
+
+interface CnAllocItem { cnId: string; billNo: string; amount: number }
+
+function resolveCnAllocs(
+  cnIn: Array<{ id: string; amount: number }>,
+  cnSnaps: FirebaseFirestore.DocumentSnapshot[],
+  kind: "party" | "supplier",
+  accountId: string,
+  accountData: Record<string, any> | undefined,
+  prevByThisDoc: Map<string, number>,
+): { cnAllocations: CnAllocItem[]; cnTotal: number } {
+  const cnAllocations: CnAllocItem[] = [];
+  for (const [idx, a] of cnIn.entries()) {
+    const cs = cnSnaps[idx];
+    if (!cs?.exists) throw new HttpsError("not-found", "Selected Credit/Debit Note was not found.");
+    const c = cs.data()!;
+    if (!c.isReturn || c.cnMode !== "manual") {
+      throw new HttpsError("invalid-argument", `${str(c.billNo) || cs.id} is not an open manual CN.`);
+    }
+    if (!billBelongsToAccount(c, kind, accountId, accountData)) {
+      throw new HttpsError("invalid-argument", "Selected CN does not belong to this account.");
+    }
+    const cnTotalAmt = round2(num(c.cnAmount) || Math.abs(num(c.total)));
+    const usedByOthers = Math.max(0, round2(num(c.cnUsedAmount) - (prevByThisDoc.get(cs.id) ?? 0)));
+    const avail = round2(Math.max(0, cnTotalAmt - usedByOthers));
+    if (a.amount > avail + 0.01) {
+      throw new HttpsError("failed-precondition", `CN ${str(c.billNo) || cs.id} only has ₹${avail} available.`);
+    }
+    const billNo = kind === "party" ? (str(c.billNo) || `#${num(c.orderNo)}`) : str(c.billNo);
+    cnAllocations.push({ cnId: cs.id, billNo, amount: a.amount });
+  }
+  const cnTotal = round2(cnAllocations.reduce((s, x) => s + x.amount, 0));
+  return { cnAllocations, cnTotal };
+}
+
+const normText = (v: unknown) => str(v).toLowerCase().replace(/\s+/g, " ");
+
+/** Checks whether a sale order / purchase bill belongs to the target party or supplier (allowing same-name duplicate party docs). */
+export function billBelongsToAccount(
+  bill: Record<string, any>,
+  kind: "party" | "supplier",
+  accountId: string,
+  accountData?: Record<string, any>,
+): boolean {
+  const ownerId = kind === "party" ? str(bill.partyId) : str(bill.supplierId);
+  if (ownerId && ownerId === accountId) return true;
+  if (kind === "party" && accountData) {
+    const targetName = normText(accountData.name);
+    if (!targetName || normText(bill.partyName) !== targetName) return false;
+    const targetArea = normText(accountData.areaName);
+    const billArea = normText(bill.areaName);
+    return !targetArea || !billArea || billArea === targetArea;
+  }
+  return false;
+}
 
 /**
  * postBookEntry — admin: manual receipt / payment in the Cash Book or Bank Book, or a contra (cash ↔ bank).
@@ -53,11 +108,14 @@ export const postBookEntry = onCall(async (req) => {
   const type = d.type === "payment" ? "payment" : "receipt";
   const amount = round2(num(d.amount));
   const date = new Date(num(d.date, Date.now()));
-  if (!(amount > 0)) throw new HttpsError("invalid-argument", "Amount must be positive.");
+  const rawCnPre = !d.contra && (d.accountKind === "party" || d.accountKind === "supplier") ? parseBillAllocs(d.cnAllocations) : [];
+  if (!(amount > 0) && rawCnPre.length === 0) throw new HttpsError("invalid-argument", "Amount must be positive (or select a CN to adjust).");
   const acc = await bookAccount(book, str(d.accountBookId));
+  const vatavAmount = Math.max(0, round2(num(d.vatavAmount)));
   const common = {
     narration: str(d.narration).slice(0, 300), chequeNo: str(d.chequeNo).slice(0, 60), mode: str(d.mode) || (book === "cash" ? "Cash" : "Bank"),
     voucherNo: "", source: "Manual", createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp(),
+    ...(vatavAmount > 0 ? { vatavAmount } : {}),
   };
 
   // ---------- contra: cash deposited in bank / cash withdrawn from bank
@@ -76,9 +134,11 @@ export const postBookEntry = onCall(async (req) => {
   const accountId = str(d.accountId);
   let accountName = str(d.accountName);
   const rawAllocs = kind === "party" || kind === "supplier" ? parseBillAllocs(d.billAllocations) : [];
+  const rawCnAllocs = kind === "party" || kind === "supplier" ? parseBillAllocs(d.cnAllocations) : [];
   const billCol = kind === "party" ? "orders" : "purchases";
 
   if ((kind === "party" || kind === "supplier") && d.requireApproval === true) {
+    if (!(amount > 0)) throw new HttpsError("invalid-argument", "Pending approval payments must have a positive cash/bank amount.");
     const colName = kind === "party" ? "payments" : "supplierPayments";
     const pendingRef = db.collection(colName).doc();
     await db.runTransaction(async (tx) => {
@@ -87,16 +147,17 @@ export const postBookEntry = onCall(async (req) => {
       if (!p.exists) throw new HttpsError("not-found", "Account not found.");
       accountName = str(p.data()!.name);
       const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`${billCol}/${a.id}`))) : [];
+      const cnSnaps = rawCnAllocs.length ? await tx.getAll(...rawCnAllocs.map((a) => db.doc(`${billCol}/${a.id}`))) : [];
       const billAllocations: Array<{ billId: string; billNo: string; amount: number }> = [];
       for (const [idx, a] of rawAllocs.entries()) {
         const bs = billSnaps[idx];
         if (!bs?.exists) continue;
         const b = bs.data()!;
-        const ownerId = kind === "party" ? str(b.partyId) : str(b.supplierId);
-        if (ownerId !== accountId) throw new HttpsError("invalid-argument", "Selected bill does not belong to this account.");
+        if (!billBelongsToAccount(b, kind, accountId, p.data())) throw new HttpsError("invalid-argument", "Selected bill does not belong to this account.");
         const billNo = kind === "party" ? (str(b.billNo) || `#${num(b.orderNo)}`) : str(b.billNo);
         billAllocations.push({ billId: a.id, billNo, amount: a.amount });
       }
+      const { cnAllocations, cnTotal } = resolveCnAllocs(rawCnAllocs, cnSnaps, kind, accountId, p.data(), new Map());
       const allocatedTotal = round2(billAllocations.reduce((s, b) => s + b.amount, 0));
       const unallocatedAmount = round2(Math.max(0, amount - allocatedTotal));
       tx.set(pendingRef, {
@@ -113,6 +174,7 @@ export const postBookEntry = onCall(async (req) => {
         chequeNo: common.chequeNo,
         narration: common.narration,
         ...(billAllocations.length ? { billAllocations } : {}),
+        ...(cnAllocations.length ? { cnAllocations, cnTotal } : {}),
         ...(kind === "supplier" && type === "payment" ? { allocatedAmount: allocatedTotal, unallocatedAmount, isAdvance: d.isAdvance === true || unallocatedAmount > 0 } : {}),
         date: Timestamp.fromDate(date),
         approval: "pending",
@@ -126,52 +188,71 @@ export const postBookEntry = onCall(async (req) => {
   }
 
   const ref = db.collection("bookEntries").doc();
+  let pureCnOnly = false;
   await db.runTransaction(async (tx) => {
     const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`${billCol}/${a.id}`))) : [];
+    const cnSnaps = (kind === "party" || kind === "supplier") && rawCnAllocs.length ? await tx.getAll(...rawCnAllocs.map((a) => db.doc(`${billCol}/${a.id}`))) : [];
     const entry: Record<string, any> = { ...entryBase(book, acc.id, type, amount, date), ...common, accountKind: kind, accountId, accountGroup: "" };
     if (kind === "party" || kind === "supplier") {
       const pRef = db.doc(`${kind === "party" ? "parties" : "suppliers"}/${accountId}`);
       const p = await tx.get(pRef);
       if (!p.exists) throw new HttpsError("not-found", "Account not found.");
       accountName = str(p.data()!.name);
+      const { cnAllocations, cnTotal } = resolveCnAllocs(rawCnAllocs, cnSnaps, kind, accountId, p.data(), new Map());
       const billAllocations: Array<{ billId: string; billNo: string; amount: number }> = [];
       for (const [idx, a] of rawAllocs.entries()) {
         const bs = billSnaps[idx];
         if (!bs?.exists) continue;
         const b = bs.data()!;
-        const ownerId = kind === "party" ? str(b.partyId) : str(b.supplierId);
-        if (ownerId !== accountId) throw new HttpsError("invalid-argument", "Selected bill does not belong to this account.");
+        if (!billBelongsToAccount(b, kind, accountId, p.data())) throw new HttpsError("invalid-argument", "Selected bill does not belong to this account.");
         const billNo = kind === "party" ? (str(b.billNo) || `#${num(b.orderNo)}`) : str(b.billNo);
         billAllocations.push({ billId: a.id, billNo, amount: a.amount });
         tx.update(bs.ref, { paidAmount: FieldValue.increment(a.amount) });
       }
+      for (const ca of cnAllocations) {
+        tx.update(db.doc(`${billCol}/${ca.cnId}`), { cnUsedAmount: FieldValue.increment(ca.amount) });
+      }
       if (billAllocations.length) entry.billAllocations = billAllocations;
+      if (cnAllocations.length) { entry.cnAllocations = cnAllocations; entry.cnTotal = cnTotal; }
+      pureCnOnly = amount <= 0 && cnTotal > 0;
 
-      // party: receipt reduces receivable; supplier: payment reduces payable (opposite direction adds)
-      const delta = kind === "party" ? (type === "receipt" ? -amount : amount) : (type === "payment" ? -amount : amount);
+      // party: receipt reduces receivable by amount + cnTotal; supplier: payment reduces payable by amount + cnTotal
+      const settledTotal = round2(amount + cnTotal);
+      const delta = kind === "party" ? (type === "receipt" ? -settledTotal : amount) : (type === "payment" ? -settledTotal : amount);
       tx.update(pRef, { outstanding: FieldValue.increment(delta), ...(kind === "party" && type === "receipt" ? { lastPaymentAt: Timestamp.fromDate(date) } : {}) });
       entry.accountGroup = kind === "party" ? "Sundry Debtors" : "Sundry Creditors";
       if (kind === "party" && type === "receipt") {
         const payRef = db.collection("payments").doc();
         tx.set(payRef, {
-          partyId: accountId, partyName: accountName, amount, mode: common.mode, reference: common.chequeNo || common.narration.slice(0, 80),
+          partyId: accountId, partyName: accountName, amount,
+          mode: pureCnOnly ? "CN Adjustment" : common.mode,
+          reference: common.chequeNo || common.narration.slice(0, 80),
           ...(billAllocations.length ? { billAllocations } : {}),
+          ...(cnAllocations.length ? { cnAllocations, cnTotal } : {}),
+          ...(vatavAmount > 0 ? { vatavAmount } : {}),
           approval: "approved",
-          date: Timestamp.fromDate(date), mrId: str(p.data()!.mrId), mrName: str(p.data()!.mrName), source: "Cash/Bank book", bookEntryId: ref.id,
+          date: Timestamp.fromDate(date), mrId: str(p.data()!.mrId), mrName: str(p.data()!.mrName),
+          source: pureCnOnly ? "CN adjustment" : "Cash/Bank book",
+          ...(pureCnOnly ? {} : { bookEntryId: ref.id }),
         });
         entry.paymentId = payRef.id;
       }
       if (kind === "supplier" && type === "payment") {
         const allocatedTotal = round2(billAllocations.reduce((s, b) => s + b.amount, 0));
-        const unallocatedAmount = round2(Math.max(0, amount - allocatedTotal));
+        const unallocatedAmount = round2(Math.max(0, amount + cnTotal - allocatedTotal));
         const spRef = db.collection("supplierPayments").doc();
         tx.set(spRef, {
           supplierId: accountId, supplierName: accountName, amount,
-          allocatedAmount: allocatedTotal, unallocatedAmount, isAdvance: d.isAdvance === true || unallocatedAmount > 0,
-          mode: common.mode, reference: common.chequeNo || common.narration.slice(0, 80), chequeNo: common.chequeNo, narration: common.narration,
+          allocatedAmount: allocatedTotal, unallocatedAmount, isAdvance: d.isAdvance === true || (amount > 0 && unallocatedAmount > 0),
+          mode: pureCnOnly ? "CN Adjustment" : common.mode,
+          reference: common.chequeNo || common.narration.slice(0, 80), chequeNo: common.chequeNo, narration: common.narration,
           ...(billAllocations.length ? { billAllocations } : {}),
+          ...(cnAllocations.length ? { cnAllocations, cnTotal } : {}),
+          ...(vatavAmount > 0 ? { vatavAmount } : {}),
           approval: "approved", book, accountBookId: acc.id,
-          date: Timestamp.fromDate(date), source: "Cash/Bank book", bookEntryId: ref.id,
+          date: Timestamp.fromDate(date),
+          source: pureCnOnly ? "CN adjustment" : "Cash/Bank book",
+          ...(pureCnOnly ? {} : { bookEntryId: ref.id }),
           createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp(),
         });
         entry.supplierPaymentId = spRef.id;
@@ -197,16 +278,16 @@ export const postBookEntry = onCall(async (req) => {
       if (l.exists) { accountName = str(l.data()!.name); entry.accountGroup = str(l.data()!.group); }
     }
     if (!accountName) throw new HttpsError("invalid-argument", "Select or enter the account.");
-    tx.set(ref, { ...entry, accountName });
+    if (!pureCnOnly) tx.set(ref, { ...entry, accountName });
     writeAuditLog(tx, {
       vouchType: book === "cash" ? "CB" : "BK",
-      bookCode: str(acc.name) || (book === "cash" ? "CASH" : "BANK"),
+      bookCode: pureCnOnly ? "CN" : (str(acc.name) || (book === "cash" ? "CASH" : "BANK")),
       invoiceNo: common.voucherNo || ref.id.slice(-6).toUpperCase(),
-      docId: ref.id,
+      docId: pureCnOnly ? (entry.paymentId || entry.supplierPaymentId || ref.id) : ref.id,
       entryType: "Add",
       partyName: accountName,
-      amount,
-      note: `${type} (${kind})`,
+      amount: pureCnOnly ? num(entry.cnTotal) : amount,
+      note: pureCnOnly ? `CN adjustment (${kind})` : `${type} (${kind})`,
       invDate: date,
       userId: me.uid,
       userName: me.name,
@@ -226,11 +307,13 @@ export const updateBookEntry = onCall(async (req) => {
   const type = d.type === "payment" ? "payment" : "receipt";
   const amount = round2(num(d.amount));
   const date = new Date(num(d.date, Date.now()));
-  if (!(amount > 0)) throw new HttpsError("invalid-argument", "Amount must be positive.");
+  const rawCnPre = !d.contra && (d.accountKind === "party" || d.accountKind === "supplier") ? parseBillAllocs(d.cnAllocations) : [];
+  if (!(amount > 0) && rawCnPre.length === 0) throw new HttpsError("invalid-argument", "Amount must be positive (or select a CN to adjust).");
   const acc = await bookAccount(book, str(d.accountBookId));
   const mode = str(d.mode) || (book === "cash" ? "Cash" : "Bank");
   const chequeNo = str(d.chequeNo).slice(0, 60);
   const narration = str(d.narration).slice(0, 300);
+  const vatavAmount = Math.max(0, round2(num(d.vatavAmount)));
 
   await db.runTransaction(async (tx) => {
     const ref = db.doc(`bookEntries/${id}`);
@@ -265,6 +348,8 @@ export const updateBookEntry = onCall(async (req) => {
     const oldBillCol = old.accountKind === "party" ? "orders" : "purchases";
     const newAllocsIn = kind === "party" || kind === "supplier" ? parseBillAllocs(d.billAllocations) : [];
     const newBillCol = kind === "party" ? "orders" : "purchases";
+    const oldCnAllocs = Array.isArray(old.cnAllocations) ? (old.cnAllocations as Array<Record<string, any>>) : [];
+    const newCnAllocsIn = kind === "party" || kind === "supplier" ? parseBillAllocs(d.cnAllocations) : [];
 
     // Read all referenced docs before writing.
     const oldPartyRef = (old.accountKind === "party" || old.accountKind === "supplier") && old.accountId
@@ -277,6 +362,9 @@ export const updateBookEntry = onCall(async (req) => {
     const oldBillRefs = (old.accountKind === "party" || old.accountKind === "supplier")
       ? oldAllocs.map((a) => db.doc(`${oldBillCol}/${str(a.billId)}`)) : [];
     const newBillRefs = newAllocsIn.map((a) => db.doc(`${newBillCol}/${a.id}`));
+    const oldCnRefs = (old.accountKind === "party" || old.accountKind === "supplier")
+      ? oldCnAllocs.map((a) => db.doc(`${oldBillCol}/${str(a.cnId ?? a.billId)}`)) : [];
+    const newCnRefs = newCnAllocsIn.map((a) => db.doc(`${newBillCol}/${a.id}`));
 
     const oldSnap = oldPartyRef ? await tx.get(oldPartyRef) : null;
     const samePartyRef = oldPartyRef && newPartyRef && oldPartyRef.path === newPartyRef.path;
@@ -285,6 +373,8 @@ export const updateBookEntry = onCall(async (req) => {
     const ledSnap = ledRef ? await tx.get(ledRef) : null;
     const oldBillSnaps = oldBillRefs.length ? await tx.getAll(...oldBillRefs) : [];
     const newBillSnaps = newBillRefs.length ? await tx.getAll(...newBillRefs) : [];
+    const oldCnSnaps = oldCnRefs.length ? await tx.getAll(...oldCnRefs) : [];
+    const newCnSnaps = newCnRefs.length ? await tx.getAll(...newCnRefs) : [];
 
     // Resolve new account name / group
     let accountGroup = "";
@@ -304,12 +394,35 @@ export const updateBookEntry = onCall(async (req) => {
     }
     if (!accountName) throw new HttpsError("invalid-argument", "Select or enter the account.");
 
+    const prevCnByDoc = new Map<string, number>();
+    const cnDeltas = new Map<string, { ref: FirebaseFirestore.DocumentReference; delta: number }>();
+    oldCnAllocs.forEach((a, i) => {
+      const cs = oldCnSnaps[i];
+      if (!cs?.exists) return;
+      const amt = num(a.amount);
+      prevCnByDoc.set(cs.id, (prevCnByDoc.get(cs.id) ?? 0) + amt);
+      const cur = cnDeltas.get(cs.ref.path) ?? { ref: cs.ref, delta: 0 };
+      cur.delta -= amt;
+      cnDeltas.set(cs.ref.path, cur);
+    });
+    const { cnAllocations: newCnAllocs, cnTotal: newCnTotal } = (kind === "party" || kind === "supplier")
+      ? resolveCnAllocs(newCnAllocsIn, newCnSnaps, kind, accountId, newSnap?.data(), prevCnByDoc)
+      : { cnAllocations: [], cnTotal: 0 };
+    newCnAllocs.forEach((ca, i) => {
+      const cs = newCnSnaps[i];
+      if (!cs?.exists) return;
+      const cur = cnDeltas.get(cs.ref.path) ?? { ref: cs.ref, delta: 0 };
+      cur.delta += ca.amount;
+      cnDeltas.set(cs.ref.path, cur);
+    });
+
     // Combine outstanding balance deltas cleanly per document path
     const oldAmt = num(old.amount);
-    const oldDelta = old.accountKind === "party" ? (old.type === "receipt" ? oldAmt : -oldAmt)
-      : old.accountKind === "supplier" ? (old.type === "payment" ? oldAmt : -oldAmt) : 0;
-    const newDelta = kind === "party" ? (type === "receipt" ? -amount : amount)
-      : kind === "supplier" ? (type === "payment" ? -amount : amount) : 0;
+    const oldCnSum = round2(oldCnAllocs.reduce((s, a) => s + num(a.amount), 0));
+    const oldDelta = old.accountKind === "party" ? (old.type === "receipt" ? oldAmt + oldCnSum : -oldAmt)
+      : old.accountKind === "supplier" ? (old.type === "payment" ? oldAmt + oldCnSum : -oldAmt) : 0;
+    const newDelta = kind === "party" ? (type === "receipt" ? -(amount + newCnTotal) : amount)
+      : kind === "supplier" ? (type === "payment" ? -(amount + newCnTotal) : amount) : 0;
 
     if (oldPartyRef && oldSnap?.exists && (!samePartyRef) && oldDelta !== 0) {
       tx.update(oldPartyRef, { outstanding: FieldValue.increment(oldDelta) });
@@ -320,6 +433,9 @@ export const updateBookEntry = onCall(async (req) => {
       if (netDelta !== 0) patch.outstanding = FieldValue.increment(netDelta);
       if (kind === "party" && type === "receipt") patch.lastPaymentAt = Timestamp.fromDate(date);
       if (Object.keys(patch).length) tx.update(newPartyRef, patch);
+    }
+    for (const { ref: cRef, delta: cDelta } of cnDeltas.values()) {
+      if (Math.abs(cDelta) > 0.001) tx.update(cRef, { cnUsedAmount: FieldValue.increment(round2(cDelta)) });
     }
 
     // Combine paidAmount deltas cleanly per bill doc path
@@ -336,8 +452,7 @@ export const updateBookEntry = onCall(async (req) => {
       const bs = newBillSnaps[i];
       if (!bs?.exists) return;
       const b = bs.data()!;
-      const ownerId = kind === "party" ? str(b.partyId) : str(b.supplierId);
-      if (ownerId !== accountId) throw new HttpsError("invalid-argument", "Selected bill does not belong to this account.");
+      if (!billBelongsToAccount(b, kind, accountId, newSnap?.data())) throw new HttpsError("invalid-argument", "Selected bill does not belong to this account.");
       const billNo = kind === "party" ? (str(b.billNo) || `#${num(b.orderNo)}`) : str(b.billNo);
       newBillAllocs.push({ billId: a.id, billNo, amount: a.amount });
       const cur = billDeltas.get(bs.ref.path) ?? { ref: bs.ref, delta: 0 };
@@ -359,7 +474,10 @@ export const updateBookEntry = onCall(async (req) => {
       paymentId = pRef.id;
       tx.set(pRef, {
         partyId: accountId, partyName: accountName, amount, mode, reference: chequeNo || narration.slice(0, 80),
-        billAllocations: newBillAllocs, approval: "approved",
+        billAllocations: newBillAllocs,
+        cnAllocations: newCnAllocs.length ? newCnAllocs : FieldValue.delete(),
+        cnTotal: newCnTotal || FieldValue.delete(),
+        vatavAmount: vatavAmount || FieldValue.delete(), approval: "approved",
         date: Timestamp.fromDate(date), mrId: str(newSnap!.data()!.mrId), mrName: str(newSnap!.data()!.mrName), source: "Cash/Bank book", bookEntryId: id,
       }, { merge: true });
     } else if (paymentId) {
@@ -371,12 +489,15 @@ export const updateBookEntry = onCall(async (req) => {
       const spRef = supplierPaymentId ? db.doc(`supplierPayments/${supplierPaymentId}`) : db.collection("supplierPayments").doc();
       supplierPaymentId = spRef.id;
       const allocTot = round2(newBillAllocs.reduce((s, b) => s + b.amount, 0));
-      const unalloc = round2(Math.max(0, amount - allocTot));
+      const unalloc = round2(Math.max(0, amount + newCnTotal - allocTot));
       tx.set(spRef, {
         supplierId: accountId, supplierName: accountName, amount,
         allocatedAmount: allocTot, unallocatedAmount: unalloc, isAdvance: d.isAdvance === true || unalloc > 0,
         mode, reference: chequeNo || narration.slice(0, 80), chequeNo, narration,
-        billAllocations: newBillAllocs, approval: "approved", book, accountBookId: acc.id,
+        billAllocations: newBillAllocs,
+        cnAllocations: newCnAllocs.length ? newCnAllocs : FieldValue.delete(),
+        cnTotal: newCnTotal || FieldValue.delete(),
+        vatavAmount: vatavAmount || FieldValue.delete(), approval: "approved", book, accountBookId: acc.id,
         date: Timestamp.fromDate(date), source: "Cash/Bank book", bookEntryId: id,
         updatedAt: FieldValue.serverTimestamp(), updatedBy: me.name,
       }, { merge: true });
@@ -401,7 +522,10 @@ export const updateBookEntry = onCall(async (req) => {
       ...base,
       accountKind: kind, accountId, accountName, accountAltName: accountAltName || FieldValue.delete(), accountGroup,
       mode, chequeNo, narration, paidTo: paidToVal,
+      vatavAmount: vatavAmount || FieldValue.delete(),
       billAllocations: newBillAllocs,
+      cnAllocations: newCnAllocs.length ? newCnAllocs : FieldValue.delete(),
+      cnTotal: newCnTotal || FieldValue.delete(),
       paymentId: paymentId || FieldValue.delete(),
       supplierPaymentId: supplierPaymentId || FieldValue.delete(),
       expenseId: expenseId || FieldValue.delete(),
@@ -437,7 +561,8 @@ export const updateReceipt = onCall(async (req) => {
   const reference = str(d.reference).slice(0, 100);
   const date = new Date(num(d.date, Date.now()));
   if (!id) throw new HttpsError("invalid-argument", "Receipt ID required.");
-  if (!(amount > 0)) throw new HttpsError("invalid-argument", "Amount must be positive.");
+  const hasCnIn = d.cnAllocations !== undefined ? parseBillAllocs(d.cnAllocations).length > 0 : false;
+  if (!(amount > 0) && !hasCnIn && amount !== 0) throw new HttpsError("invalid-argument", "Amount must be non-negative.");
 
   await db.runTransaction(async (tx) => {
     const pRef = db.doc(`payments/${id}`);
@@ -451,10 +576,42 @@ export const updateReceipt = onCall(async (req) => {
     const wasApproved = approval !== "pending" && approval !== "rejected";
     const oldAllocs = Array.isArray(old.billAllocations) ? (old.billAllocations as Array<Record<string, any>>) : [];
     const newAllocsIn = d.billAllocations !== undefined ? parseBillAllocs(d.billAllocations) : oldAllocs.map((a) => ({ id: str(a.billId), amount: round2(num(a.amount)) }));
+    const oldCnAllocs = Array.isArray(old.cnAllocations) ? (old.cnAllocations as Array<Record<string, any>>) : [];
+    const newCnAllocsIn = d.cnAllocations !== undefined ? parseBillAllocs(d.cnAllocations) : oldCnAllocs.map((a) => ({ id: str(a.cnId ?? a.billId), amount: round2(num(a.amount)) }));
+    if (!(amount > 0) && newCnAllocsIn.length === 0) throw new HttpsError("invalid-argument", "Amount must be positive.");
+
     const oldBillSnaps = oldAllocs.length ? await tx.getAll(...oldAllocs.map((a) => db.doc(`orders/${str(a.billId)}`))) : [];
     const newBillSnaps = newAllocsIn.length ? await tx.getAll(...newAllocsIn.map((a) => db.doc(`orders/${a.id}`))) : [];
+    const oldCnSnaps = oldCnAllocs.length ? await tx.getAll(...oldCnAllocs.map((a) => db.doc(`orders/${str(a.cnId ?? a.billId)}`))) : [];
+    const newCnSnaps = newCnAllocsIn.length ? await tx.getAll(...newCnAllocsIn.map((a) => db.doc(`orders/${a.id}`))) : [];
     const bookId = str(old.bookEntryId);
     const bookSnap = bookId ? await tx.get(db.doc(`bookEntries/${bookId}`)) : null;
+
+    const prevCnByDoc = new Map<string, number>();
+    const cnDeltas = new Map<string, { ref: FirebaseFirestore.DocumentReference; delta: number }>();
+    if (wasApproved) {
+      oldCnAllocs.forEach((a, i) => {
+        const cs = oldCnSnaps[i];
+        if (!cs?.exists) return;
+        const amt = num(a.amount);
+        prevCnByDoc.set(cs.id, (prevCnByDoc.get(cs.id) ?? 0) + amt);
+        const cur = cnDeltas.get(cs.ref.path) ?? { ref: cs.ref, delta: 0 };
+        cur.delta -= amt;
+        cnDeltas.set(cs.ref.path, cur);
+      });
+    }
+    const { cnAllocations: cnAllocs, cnTotal: newCnTotal } = resolveCnAllocs(
+      newCnAllocsIn, newCnSnaps, "party", partyId, partySnap.data() ?? { name: old.partyName }, prevCnByDoc,
+    );
+    if (wasApproved) {
+      cnAllocs.forEach((ca, i) => {
+        const cs = newCnSnaps[i];
+        if (!cs?.exists) return;
+        const cur = cnDeltas.get(cs.ref.path) ?? { ref: cs.ref, delta: 0 };
+        cur.delta += ca.amount;
+        cnDeltas.set(cs.ref.path, cur);
+      });
+    }
 
     const billAllocs: Array<{ billId: string; billNo: string; amount: number }> = [];
     const billDeltas = new Map<string, { ref: FirebaseFirestore.DocumentReference; delta: number }>();
@@ -471,7 +628,7 @@ export const updateReceipt = onCall(async (req) => {
       const bs = newBillSnaps[i];
       if (!bs?.exists) return;
       const b = bs.data()!;
-      if (str(b.partyId) !== partyId) throw new HttpsError("invalid-argument", "Selected bill does not belong to party.");
+      if (!billBelongsToAccount(b, "party", partyId, partySnap.data() ?? { name: old.partyName })) throw new HttpsError("invalid-argument", "Selected bill does not belong to party.");
       const billNo = str(b.billNo) || `#${num(b.orderNo)}`;
       billAllocs.push({ billId: a.id, billNo, amount: a.amount });
       if (wasApproved) {
@@ -483,23 +640,34 @@ export const updateReceipt = onCall(async (req) => {
     for (const { ref: bRef, delta } of billDeltas.values()) {
       if (Math.abs(delta) > 0.001) tx.update(bRef, { paidAmount: FieldValue.increment(round2(delta)) });
     }
+    for (const { ref: cRef, delta } of cnDeltas.values()) {
+      if (Math.abs(delta) > 0.001) tx.update(cRef, { cnUsedAmount: FieldValue.increment(round2(delta)) });
+    }
+    const oldCnSum = round2(oldCnAllocs.reduce((s, a) => s + num(a.amount), 0));
     if (wasApproved && partySnap.exists) {
-      const diff = round2(num(old.amount) - amount);
+      const diff = round2((num(old.amount) + oldCnSum) - (amount + newCnTotal));
       if (diff !== 0) tx.update(partyRef, { outstanding: FieldValue.increment(diff) });
     }
-    if (bookSnap?.exists) {
+    if (bookSnap?.exists && amount > 0) {
       const book = bookOfMode(mode);
       tx.update(bookSnap.ref, {
         ...entryBase(book, str(bookSnap.data()!.accountBookId), "receipt", amount, date),
         mode, chequeNo: reference, billAllocations: billAllocs,
+        cnAllocations: cnAllocs.length ? cnAllocs : FieldValue.delete(),
+        cnTotal: newCnTotal || FieldValue.delete(),
         vatavAmount: vatavAmount || FieldValue.delete(),
         updatedAt: FieldValue.serverTimestamp(), updatedBy: me.name,
       });
+    } else if (bookSnap?.exists && amount <= 0) {
+      tx.delete(bookSnap.ref);
     }
     tx.update(pRef, {
-      amount, mode, reference, date: Timestamp.fromDate(date),
+      amount, mode: amount <= 0 && newCnTotal > 0 ? "CN Adjustment" : mode, reference, date: Timestamp.fromDate(date),
       billAllocations: billAllocs,
+      cnAllocations: cnAllocs.length ? cnAllocs : FieldValue.delete(),
+      cnTotal: newCnTotal || FieldValue.delete(),
       vatavAmount: vatavAmount || FieldValue.delete(),
+      ...(amount <= 0 && bookSnap?.exists ? { bookEntryId: FieldValue.delete() } : {}),
       updatedAt: FieldValue.serverTimestamp(), updatedBy: me.name,
     });
     writeAuditLog(tx, {
@@ -536,17 +704,25 @@ export const deleteReceipt = onCall(async (req) => {
     const approval = str(old.approval) || "approved";
     const wasApproved = approval !== "pending" && approval !== "rejected";
     const oldAllocs = Array.isArray(old.billAllocations) ? (old.billAllocations as Array<Record<string, any>>) : [];
+    const oldCnAllocs = Array.isArray(old.cnAllocations) ? (old.cnAllocations as Array<Record<string, any>>) : [];
     const partySnap = partyId ? await tx.get(db.doc(`parties/${partyId}`)) : null;
     const oldBillSnaps = wasApproved && oldAllocs.length ? await tx.getAll(...oldAllocs.map((a) => db.doc(`orders/${str(a.billId)}`))) : [];
+    const oldCnSnaps = wasApproved && oldCnAllocs.length ? await tx.getAll(...oldCnAllocs.map((a) => db.doc(`orders/${str(a.cnId ?? a.billId)}`))) : [];
     const bookId = str(old.bookEntryId);
     const bookSnap = bookId ? await tx.get(db.doc(`bookEntries/${bookId}`)) : null;
 
     if (wasApproved) {
-      if (partySnap?.exists) tx.update(partySnap.ref, { outstanding: FieldValue.increment(num(old.amount)) });
+      const oldCnSum = round2(oldCnAllocs.reduce((s, a) => s + num(a.amount), 0));
+      if (partySnap?.exists) tx.update(partySnap.ref, { outstanding: FieldValue.increment(round2(num(old.amount) + oldCnSum)) });
       oldAllocs.forEach((a, i) => {
         const bs = oldBillSnaps[i];
         const amt = num(a.amount);
         if (bs?.exists && amt > 0) tx.update(bs.ref, { paidAmount: FieldValue.increment(-amt) });
+      });
+      oldCnAllocs.forEach((a, i) => {
+        const cs = oldCnSnaps[i];
+        const amt = num(a.amount);
+        if (cs?.exists && amt > 0) tx.update(cs.ref, { cnUsedAmount: FieldValue.increment(-amt) });
       });
     }
     if (bookSnap?.exists) tx.delete(bookSnap.ref);
@@ -614,28 +790,37 @@ export const decidePaymentApproval = onCall(async (req) => {
     const rawAllocs = req.data?.billAllocations !== undefined
       ? parseBillAllocs(req.data.billAllocations)
       : parseBillAllocs(d.billAllocations);
+    const rawCnAllocs = req.data?.cnAllocations !== undefined
+      ? parseBillAllocs(req.data.cnAllocations)
+      : parseBillAllocs(d.cnAllocations);
 
     const accSnap = await tx.get(accRef);
     if (!accSnap.exists) throw new HttpsError("not-found", "Account not found.");
     const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`${billCol}/${a.id}`))) : [];
+    const cnSnaps = rawCnAllocs.length ? await tx.getAll(...rawCnAllocs.map((a) => db.doc(`${billCol}/${a.id}`))) : [];
 
+    const { cnAllocations, cnTotal } = resolveCnAllocs(rawCnAllocs, cnSnaps, kind, accountId, accSnap.data(), new Map());
     const billAllocations: Array<{ billId: string; billNo: string; amount: number }> = [];
     for (const [idx, a] of rawAllocs.entries()) {
       const bs = billSnaps[idx];
       if (!bs?.exists) continue;
       const b = bs.data()!;
-      const ownerId = kind === "party" ? str(b.partyId) : str(b.supplierId);
-      if (ownerId !== accountId) throw new HttpsError("invalid-argument", "Selected bill does not belong to this account.");
+      if (!billBelongsToAccount(b, kind, accountId, accSnap.data())) throw new HttpsError("invalid-argument", "Selected bill does not belong to this account.");
       const billNo = kind === "party" ? (str(b.billNo) || `#${num(b.orderNo)}`) : str(b.billNo);
       billAllocations.push({ billId: a.id, billNo, amount: a.amount });
       tx.update(bs.ref, { paidAmount: FieldValue.increment(a.amount) });
     }
+    for (const ca of cnAllocations) {
+      tx.update(db.doc(`${billCol}/${ca.cnId}`), { cnUsedAmount: FieldValue.increment(ca.amount) });
+    }
 
     const entryRef = db.collection("bookEntries").doc(colName === "payments" ? `pay-${id}` : `spay-${id}`);
     const accountName = str(accSnap.data()!.name);
-    const delta = kind === "party" ? (type === "receipt" ? -amount : amount) : (type === "payment" ? -amount : amount);
+    const settledTot = round2(amount + cnTotal);
+    const delta = kind === "party" ? (type === "receipt" ? -settledTot : amount) : (type === "payment" ? -settledTot : amount);
     tx.update(accRef, { outstanding: FieldValue.increment(delta), ...(kind === "party" && type === "receipt" ? { lastPaymentAt: Timestamp.fromDate(date) } : {}) });
 
+    const vatavAmount = Math.max(0, round2(num(req.data?.vatavAmount ?? d.vatavAmount)));
     tx.set(entryRef, {
       ...entryBase(book, acc!.id, type, amount, date),
       accountKind: kind,
@@ -648,6 +833,8 @@ export const decidePaymentApproval = onCall(async (req) => {
       voucherNo: "",
       source: kind === "party" ? "Party receipt" : "Purchase payment",
       ...(billAllocations.length ? { billAllocations } : {}),
+      ...(cnAllocations.length ? { cnAllocations, cnTotal } : {}),
+      ...(vatavAmount > 0 ? { vatavAmount } : {}),
       ...(kind === "party" ? { paymentId: id } : { supplierPaymentId: id }),
       createdBy: me.uid,
       createdByName: str(d.mrName || d.createdByName || me.name),
@@ -656,12 +843,14 @@ export const decidePaymentApproval = onCall(async (req) => {
 
     tx.set(pDocRef, {}, { merge: true }); // keep lint quiet if needed
     const allocatedTotal = round2(billAllocations.reduce((s, b) => s + b.amount, 0));
-    const unallocatedAmount = round2(Math.max(0, amount - allocatedTotal));
+    const unallocatedAmount = round2(Math.max(0, amount + cnTotal - allocatedTotal));
     tx.update(pDocRef, {
       approval: "approved",
       book,
       accountBookId: acc!.id,
       ...(billAllocations.length ? { billAllocations } : {}),
+      ...(cnAllocations.length ? { cnAllocations, cnTotal } : {}),
+      ...(vatavAmount > 0 ? { vatavAmount } : {}),
       ...(kind === "supplier" && type === "payment" ? { allocatedAmount: allocatedTotal, unallocatedAmount, isAdvance: d.isAdvance === true || unallocatedAmount > 0 } : {}),
       bookEntryId: entryRef.id,
       decisionNote: note,
@@ -684,14 +873,24 @@ export const deleteBookEntry = onCall(async (req) => {
     if (!s.exists) throw new HttpsError("not-found", "Entry not found.");
     const e = s.data()!;
     const amount = num(e.amount);
-    if (e.accountKind === "party" && e.accountId) tx.update(db.doc(`parties/${e.accountId}`), { outstanding: FieldValue.increment(e.type === "receipt" ? amount : -amount) });
-    if (e.accountKind === "supplier" && e.accountId) tx.update(db.doc(`suppliers/${e.accountId}`), { outstanding: FieldValue.increment(e.type === "payment" ? amount : -amount) });
+    const cnAllocs = Array.isArray(e.cnAllocations) ? (e.cnAllocations as Array<Record<string, any>>) : [];
+    const cnSum = round2(cnAllocs.reduce((sum, a) => sum + num(a.amount), 0));
+    if (e.accountKind === "party" && e.accountId) tx.update(db.doc(`parties/${e.accountId}`), { outstanding: FieldValue.increment(e.type === "receipt" ? round2(amount + cnSum) : -amount) });
+    if (e.accountKind === "supplier" && e.accountId) tx.update(db.doc(`suppliers/${e.accountId}`), { outstanding: FieldValue.increment(e.type === "payment" ? round2(amount + cnSum) : -amount) });
     if (Array.isArray(e.billAllocations) && (e.accountKind === "party" || e.accountKind === "supplier")) {
       const col = e.accountKind === "party" ? "orders" : "purchases";
       for (const a of e.billAllocations as Array<Record<string, any>>) {
         const bid = str(a.billId);
         const amt = num(a.amount);
         if (bid && amt > 0) tx.update(db.doc(`${col}/${bid}`), { paidAmount: FieldValue.increment(-amt) });
+      }
+    }
+    if (cnAllocs.length > 0 && (e.accountKind === "party" || e.accountKind === "supplier")) {
+      const col = e.accountKind === "party" ? "orders" : "purchases";
+      for (const a of cnAllocs) {
+        const cid = str(a.cnId ?? a.billId);
+        const amt = num(a.amount);
+        if (cid && amt > 0) tx.update(db.doc(`${col}/${cid}`), { cnUsedAmount: FieldValue.increment(-amt) });
       }
     }
     if (e.paymentId) tx.delete(db.doc(`payments/${e.paymentId}`));

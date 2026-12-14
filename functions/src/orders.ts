@@ -2,9 +2,9 @@ import { FieldValue } from "firebase-admin/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
 import { caller, db, HttpsError, istDayKey, istMonthKey, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
-import { bookAccount, entryBase } from "./books";
+import { billBelongsToAccount, bookAccount, entryBase } from "./books";
 
-interface InItem { productId: string; batchId?: string; qty: number; free: number; discPct: number; rate?: number; customRate?: boolean; ptrToNet?: boolean }
+interface InItem { productId: string; batchId?: string; qty: number; free: number; discPct: number; rate?: number; customRate?: boolean; ptrToNet?: boolean; alloc?: Array<{ batchId: string; qty: number }> }
 
 /**
  * placeOrder — create or update (pending only) a sales order.
@@ -118,7 +118,8 @@ export const placeOrder = onCall(async (req) => {
       const r = num(((hd?.entries as Array<Record<string, unknown>> | undefined)?.[0])?.rate);
       if (pid && r > 0 && !sibBestRateByProd.has(pid)) sibBestRateByProd.set(pid, r);
     }
-    const effectiveMrId = onBehalf?.mrId || str(existing?.mrId) || me.uid;
+    const effectiveMrId = onBehalf?.mrId || str(existing?.mrId) || (!existing ? str(party.mrId) : "") || me.uid;
+    const effectiveMrName = onBehalf?.mrName || str(existing?.mrName) || (!existing && str(party.mrId) ? str(party.mrName) : "") || me.name;
     const sc = (saleControlSnap.data() ?? {}) as Record<string, any>;
     const globalMode = str(sc.mode) === "onlySelected" ? "onlySelected" : "all";
     const globalAllowed = new Set<string>(Array.isArray(sc.allowedProductIds) ? sc.allowedProductIds.map(String) : []);
@@ -260,25 +261,45 @@ export const placeOrder = onCall(async (req) => {
       for (const arr of poolByProd.values()) arr.sort((a, b) => batchExpMs(a) - batchExpMs(b));
 
       const newAllocated = new Map<string, number>();
-      finalLines = lines.map((it) => {
+      finalLines = lines.map((it, idx) => {
         const pid = str(it.productId);
         const p = soldProdMap.get(pid) ?? prods.get(pid) ?? {};
         let need = num(it.qty) + num(it.free);
         prodDelta.set(pid, (prodDelta.get(pid) ?? 0) - need);
         const alloc: Array<Record<string, any>> = [];
         const allBatches = poolByProd.get(pid) ?? [];
-        const prefId = str((it as Record<string, any>).batchId);
-        const ordered = prefId
-          ? [...allBatches.filter((b) => b.id === prefId), ...allBatches.filter((b) => b.id !== prefId)]
-          : allBatches;
-        for (const b of ordered) {
-          if (need <= 0) break;
-          const avail = num(b._restoredStock) - (newAllocated.get(b.id) ?? 0);
-          if (avail <= 0) continue;
-          const q = Math.min(avail, need);
-          newAllocated.set(b.id, (newAllocated.get(b.id) ?? 0) + q);
-          alloc.push({ batchId: b.id, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
-          need -= q;
+        const batchById = new Map(allBatches.map((b) => [b.id, b]));
+        const rawPicks = Array.isArray(items[idx]?.alloc) ? items[idx].alloc! : null;
+        if (rawPicks && rawPicks.length > 0) {
+          let pickedTotal = 0;
+          for (const pk of rawPicks) {
+            const bid = str(pk?.batchId);
+            const q = Math.max(0, Math.floor(num(pk?.qty)));
+            if (!bid || q <= 0) continue;
+            const b = batchById.get(bid);
+            if (!b) throw new HttpsError("failed-precondition", `Selected batch for ${str(it.productName) || pid} is unavailable or expired.`);
+            const avail = num(b._restoredStock) - (newAllocated.get(bid) ?? 0);
+            if (q > avail) throw new HttpsError("failed-precondition", `Insufficient stock in batch ${str(b.batchNo)} for ${str(it.productName) || pid} (available ${avail}).`);
+            pickedTotal += q;
+            if (pickedTotal > need) throw new HttpsError("invalid-argument", `Allocated qty exceeds ordered qty for ${str(it.productName) || pid}.`);
+            newAllocated.set(bid, (newAllocated.get(bid) ?? 0) + q);
+            alloc.push({ batchId: bid, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
+          }
+          need -= pickedTotal;
+        } else {
+          const prefId = str((it as Record<string, any>).batchId);
+          const ordered = prefId
+            ? [...allBatches.filter((b) => b.id === prefId), ...allBatches.filter((b) => b.id !== prefId)]
+            : allBatches;
+          for (const b of ordered) {
+            if (need <= 0) break;
+            const avail = num(b._restoredStock) - (newAllocated.get(b.id) ?? 0);
+            if (avail <= 0) continue;
+            const q = Math.min(avail, need);
+            newAllocated.set(b.id, (newAllocated.get(b.id) ?? 0) + q);
+            alloc.push({ batchId: b.id, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
+            need -= q;
+          }
         }
         const first = alloc[0] ?? {};
         return {
@@ -310,8 +331,8 @@ export const placeOrder = onCall(async (req) => {
       partyId,
       partyName: str(party.name),
       areaName: str(party.areaName),
-      mrId: onBehalf?.mrId || str(existing?.mrId) || me.uid,
-      mrName: onBehalf?.mrName || str(existing?.mrName) || me.name,
+      mrId: effectiveMrId,
+      mrName: effectiveMrName,
       rateType,
       items: finalLines,
       productIds: finalLines.map((l) => l.productId),
@@ -640,7 +661,7 @@ export const recordPayment = onCall(async (req) => {
       const bs = billSnaps[i];
       if (!bs?.exists) return;
       const b = bs.data()!;
-      if (str(b.partyId) !== partyId) throw new HttpsError("invalid-argument", "Bill does not belong to party.");
+      if (!billBelongsToAccount(b, "party", partyId, p.data())) throw new HttpsError("invalid-argument", "Bill does not belong to party.");
       billAllocations.push({ billId: a.id, billNo: str(b.billNo) || `#${num(b.orderNo)}`, amount: a.amount });
       if (!requireApproval) tx.update(bs.ref, { paidAmount: FieldValue.increment(a.amount) });
     });
@@ -741,7 +762,11 @@ export const deleteOrder = onCall(async (req) => {
       }
     }
 
-    if ((wasSold || o.isReturn) && partySnap?.exists) {
+    if (o.isReturn && o.cnMode === "manual") {
+      if (num(o.cnUsedAmount) > 0.01) {
+        throw new HttpsError("failed-precondition", "This sale return CN is already adjusted in a receipt — edit or delete that receipt first.");
+      }
+    } else if ((wasSold || o.isReturn) && partySnap?.exists) {
       tx.update(partySnap.ref, { outstanding: FieldValue.increment(-num(o.total)) });
     }
     writeAuditLog(tx, {
@@ -873,6 +898,9 @@ export const saveSaleReturn = onCall(async (req) => {
       discount,
       gst,
       total,
+      cnMode: "manual",
+      cnAmount: Math.abs(total),
+      cnUsedAmount: 0,
       remarks,
       dateKey: istDayKey(billDate),
       monthKey: istMonthKey(billDate),
@@ -883,7 +911,6 @@ export const saveSaleReturn = onCall(async (req) => {
       createdByName: me.name,
     });
 
-    tx.update(partyRef, { outstanding: FieldValue.increment(total) });
     tx.set(db.doc(`priceAlerts/ret_${retRef.id}`), {
       type: "sale_return",
       status: "pending",

@@ -968,6 +968,7 @@ class SalesOrder {
   final OrderStatus status;
   final String remarks;
   final String scheme;
+  final String source;
   final List<OrderEvent> timeline;
   final String transport;
   final String lrNo;
@@ -995,6 +996,7 @@ class SalesOrder {
     required this.status,
     required this.remarks,
     this.scheme = '',
+    this.source = '',
     this.timeline = const [],
     this.transport = '',
     this.lrNo = '',
@@ -1041,6 +1043,7 @@ class SalesOrder {
       status: OrderStatus.values.firstWhere((s) => s.name == m['status'], orElse: () => OrderStatus.pending),
       remarks: _s(m['remarks']),
       scheme: _s(m['scheme']),
+      source: _s(m['source']),
       timeline: ((m['timeline'] as List?) ?? const []).whereType<Map>().map((e) => OrderEvent.fromMap(Map<String, dynamic>.from(e))).toList(),
       transport: _s(m['transport']),
       lrNo: _s(m['lrNo']),

@@ -799,6 +799,8 @@ interface Line {
   rate?: number;
   customRate?: boolean;
   ptrToNet?: boolean;
+  batchId?: string;
+  alloc?: Array<{ batchId: string; qty: number }>;
   qtyStr?: string;
   freeStr?: string;
   discStr?: string;
@@ -827,6 +829,8 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
         : "net",
   );
   const [ptrToNet, setPtrToNet] = useState<boolean>(() => (initial ? (initial.items ?? []).some((i: Doc) => !!i.ptrToNet) : !!startDraft?.ptrToNet));
+  const isEditingSold = !!initial && ["billed", "ready", "dispatched", "delivered"].includes(String(initial.status));
+  const [splitEditIdx, setSplitEditIdx] = useState<number | null>(null);
   const [lines, setLines] = useState<Line[]>(() =>
     initial
       ? (initial.items ?? []).map((i: Doc) => ({
@@ -837,6 +841,10 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           rate: i.customRate || initial?.rateType === "custom" ? Number(i.rate) || undefined : undefined,
           customRate: !!i.customRate || initial?.rateType === "custom",
           ptrToNet: !!i.ptrToNet,
+          batchId: i.batchId || (Array.isArray(i.alloc) && i.alloc[0]?.batchId ? String(i.alloc[0].batchId) : undefined),
+          alloc: Array.isArray(i.alloc) && i.alloc.length > 0
+            ? (i.alloc as Doc[]).map((a) => ({ batchId: String(a.batchId ?? ""), qty: Number(a.qty) || 0 })).filter((a) => a.batchId && a.qty > 0)
+            : undefined,
         }))
       : (startDraft?.lines ?? []),
   );
@@ -880,7 +888,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     setDrPast([]);
     setExtraHist({});
     if (!partyId) return;
-    if (!initial && !startDraft && party) { setMrId((x) => x || party.mrId || ""); setRateType(["retail", "pts"].includes(party.rateType) ? party.rateType : "net"); setPtrToNet(false); }
+    if (!initial && !startDraft && party) { setMrId(party.mrId || ""); setRateType(["retail", "pts"].includes(party.rateType) ? party.rateType : "net"); setPtrToNet(false); }
     getDocs(query(collection(db, "partyProductHistory"), where("partyId", "==", partyId), orderBy("lastDate", "desc"), limit(1000)))
       .then((s) => setPast(s.docs.map((x) => ({ id: x.id, ...x.data() }))))
       .catch(() => setPast([]));
@@ -1093,9 +1101,9 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     if (j !== i) return l;
     if (k === "qty") {
       const nextFree = ptrToNet ? 0 : (schBuy > 0 && v < schBuy && !l.customRate && rateType !== "custom" ? 0 : schemeFree(v));
-      return { ...l, qty: v, qtyStr: undefined, free: nextFree, freeStr: undefined };
+      return { ...l, qty: v, qtyStr: undefined, free: nextFree, freeStr: undefined, alloc: undefined };
     }
-    return { ...l, [k]: v, ...(k === "free" ? { freeStr: undefined } : { discStr: undefined }) };
+    return { ...l, [k]: v, ...(k === "free" ? { freeStr: undefined, alloc: undefined } : { discStr: undefined }) };
   }));
   const setRaw = (i: number, key: "qtyStr" | "freeStr" | "discStr" | "rateStr", raw: string) => {
     setLines((ls) => ls.map((l, j) => {
@@ -1105,11 +1113,11 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
         if (raw.trim() === "" || !Number.isFinite(parsed) || parsed <= 0) return { ...l, qtyStr: raw };
         const q = Math.floor(parsed);
         const nextFree = ptrToNet ? 0 : (schBuy > 0 && q < schBuy && !l.customRate && rateType !== "custom" ? 0 : schemeFree(q));
-        return { ...l, qty: q, qtyStr: raw, free: nextFree, freeStr: undefined };
+        return { ...l, qty: q, qtyStr: raw, free: nextFree, freeStr: undefined, alloc: undefined };
       }
       if (key === "freeStr") {
         const parsed = Math.max(0, Math.floor(Number(raw) || 0));
-        return { ...l, free: raw.trim() === "" ? 0 : parsed, freeStr: raw };
+        return { ...l, free: raw.trim() === "" ? 0 : parsed, freeStr: raw, alloc: undefined };
       }
       if (key === "discStr") {
         const parsed = Math.min(100, Math.max(0, Number(raw) || 0));
@@ -1141,6 +1149,8 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           discPct: l.discStr === "" ? 0 : Math.min(100, Math.max(0, Number(l.discPct) || 0)),
           ...(useCustom ? { customRate: true, rate: lineRateOf(l) } : {}),
           ...(!useCustom && (ptrToNet || l.ptrToNet) ? { ptrToNet: true } : {}),
+          ...(l.batchId ? { batchId: l.batchId } : {}),
+          ...(l.alloc && l.alloc.length > 0 ? { alloc: l.alloc } : {}),
         };
       });
       const r = await api<{ orderNo: number; total: number }>("placeOrder", {
@@ -1172,7 +1182,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
       className="space-y-3.5"
     >
       <div className="grid gap-2.5 sm:grid-cols-2">
-        <Field label="Party *" span={2}><SearchSelect options={m.partyOpts} value={partyId} onChange={(v) => { setPartyId(v); if (!initial) setLines([]); }} placeholder="Search party / chemist…" /></Field>
+        <Field label="Party *" span={2}><SearchSelect options={m.partyOpts} value={partyId} onChange={(v) => { setPartyId(v); const np = m.parties.find((x) => x.id === v); if (!initial) { setLines([]); setMrId(np?.mrId || ""); } }} placeholder="Search party / chemist…" /></Field>
         {party && (
           <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="grid grid-cols-3 gap-2 sm:col-span-2">
             <div className="rounded-lg bg-rose-50 px-2.5 py-2"><div className="text-[11px] text-rose-700">Outstanding</div><div className="text-sm font-extrabold">{inr(party.outstanding)}</div></div>
@@ -1181,9 +1191,9 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           </motion.div>
         )}
         {blocked && <div className="rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800 sm:col-span-2">{blocked}</div>}
-        <Field label="Salesman">
+        <Field label={party?.mrId ? `Salesman (Party default: ${party.mrName || "Assigned"})` : "Salesman"}>
           <select className="input" value={mrId} onChange={(e) => setMrId(e.target.value)}>
-            <option value="">— Admin (me) —</option>
+            <option value="">{party?.mrId ? `Party salesman (${party.mrName || "Assigned"})` : "— Admin (me) —"}</option>
             {m.salesmen.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select>
         </Field>
@@ -1356,6 +1366,100 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                       <button type="button" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))} className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="size-3.5" /></button>
                     </div>
                   </div>
+                  {isEditingSold && (() => {
+                    const needQty = Math.max(1, l.qty) + Math.max(0, l.free);
+                    const now = Date.now();
+                    const origAllocMap = new Map<string, number>();
+                    for (const oit of (initial?.items ?? []) as Doc[]) {
+                      if (oit.productId !== l.productId) continue;
+                      for (const a of (oit.alloc ?? []) as Doc[]) {
+                        const bid = String(a.batchId ?? "");
+                        if (bid) origAllocMap.set(bid, (origAllocMap.get(bid) ?? 0) + (Number(a.qty) || 0));
+                      }
+                    }
+                    const prodBatches = [...(batchesByProd.get(l.productId) ?? [])]
+                      .map((b): Doc & { _avail: number; _expMs: number } => ({ ...b, _avail: (Number(b.stock) || 0) + (origAllocMap.get(b.id) ?? 0), _expMs: batchExpiryMs(b) }))
+                      .sort((a, b) => a._expMs - b._expMs);
+                    const pickedAllocSum = (l.alloc ?? []).reduce((s, a) => s + a.qty, 0);
+                    return (
+                      <div className="mt-1.5 rounded-lg border border-sky-200/80 bg-sky-50/40 px-2.5 py-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-sky-900">Batch:</span>
+                            <select
+                              value={l.batchId ?? ""}
+                              onChange={(e) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, batchId: e.target.value || undefined, alloc: undefined } : x)))}
+                              className="h-7 rounded-md border border-line bg-white px-2 text-xs font-semibold outline-none focus:border-brand-400"
+                            >
+                              <option value="">Auto (nearest expiry FIFO)</option>
+                              {prodBatches.map((b) => (
+                                <option key={b.id} value={b.id} disabled={b._avail <= 0 || b._expMs < now} style={{ color: b._avail > 0 && b._expMs >= now ? "#047857" : "#be123c" }}>
+                                  {b.batchNo} · Exp {fmtExpiry(b.expiryLabel, b.expiry)} · Avail {b._avail}{b._expMs < now ? " (Expired)" : b._avail <= 0 ? " (Out)" : ""}
+                                </option>
+                              ))}
+                            </select>
+                            {l.alloc && l.alloc.length > 0 && (
+                              <span className="font-semibold text-emerald-700">
+                                Split: {l.alloc.map((a) => `${prodBatches.find((b) => b.id === a.batchId)?.batchNo ?? a.batchId} (${a.qty})`).join(" + ")}
+                              </span>
+                            )}
+                          </div>
+                          {prodBatches.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSplitEditIdx((cur) => (cur === i ? null : i))}
+                              className="rounded-md border border-sky-300 bg-white px-2 py-0.5 text-[11px] font-bold text-sky-800 hover:bg-sky-50"
+                            >
+                              {splitEditIdx === i ? "Hide split" : "Split batches"}
+                            </button>
+                          )}
+                        </div>
+                        {splitEditIdx === i && (
+                          <div className="mt-2 space-y-1 border-t border-sky-200/70 pt-2">
+                            <div className="flex items-center justify-between text-[10.5px] text-muted">
+                              <span>Pick qty across batches (Need: <b>{needQty}</b> · Picked: <b className={pickedAllocSum === needQty ? "text-emerald-700" : "text-amber-700"}>{pickedAllocSum}</b>)</span>
+                              {l.alloc && l.alloc.length > 0 && (
+                                <button type="button" onClick={() => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, alloc: undefined } : x)))} className="font-semibold text-rose-600 underline">
+                                  Reset to Auto FIFO
+                                </button>
+                              )}
+                            </div>
+                            {prodBatches.map((b) => {
+                              const qVal = l.alloc?.find((a) => a.batchId === b.id)?.qty ?? 0;
+                              const disabledBatch = b._avail <= 0 || b._expMs < now;
+                              return (
+                                <div key={b.id} className={clsx("flex items-center justify-between gap-2 rounded px-2 py-1 text-xs", disabledBatch ? "bg-rose-50/70 text-rose-700" : "bg-white")}>
+                                  <span className="truncate font-semibold">
+                                    {b.batchNo} · Exp {fmtExpiry(b.expiryLabel, b.expiry)} · <span className={disabledBatch ? "text-rose-700" : "text-emerald-700"}>Avail {b._avail}</span>
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={b._avail}
+                                    disabled={disabledBatch}
+                                    value={qVal || ""}
+                                    placeholder="0"
+                                    onChange={(e) => {
+                                      const v = Math.max(0, Math.min(b._avail, Math.floor(Number(e.target.value) || 0)));
+                                      setLines((ls) => ls.map((x, j) => {
+                                        if (j !== i) return x;
+                                        const curMap = new Map((x.alloc ?? []).map((a) => [a.batchId, a.qty]));
+                                        if (v > 0) curMap.set(b.id, v);
+                                        else curMap.delete(b.id);
+                                        const nextAlloc = [...curMap.entries()].map(([batchId, qty]) => ({ batchId, qty }));
+                                        return { ...x, batchId: nextAlloc[0]?.batchId ?? x.batchId, alloc: nextAlloc.length ? nextAlloc : undefined };
+                                      }));
+                                    }}
+                                    className="w-20 rounded border border-line px-2 py-0.5 text-right font-bold tabular-nums"
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {!!h?.entries?.length && (
                     <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-dashed border-line pt-1.5">
                       <span className="text-[10.5px] font-bold text-muted">Last {h.entries.length}:</span>

@@ -5,7 +5,7 @@ import { CheckCircle2, ChevronDown, ChevronRight, FileText, HandCoins, MessageCi
 import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
-import { BillPaymentModal, computeEffectiveBillDues, PendingPaymentApprovals } from "./Accounts";
+import { BillPaymentModal, cnAvailOf, computeEffectiveBillDues, fetchAccountBills, fetchAvailableCNs, PendingPaymentApprovals } from "./Accounts";
 
 import { DataTable, DateRange, type Column } from "../components/DataTable";
 import { DateInput } from "../components/DateInput";
@@ -56,7 +56,21 @@ export function Invoices() {
     { key: "partyName", label: "Party", render: (o) => <div><div className="font-semibold">{o.partyName}</div><div className="text-xs text-muted">{o.areaName}</div></div> },
     { key: "mrName", label: "Salesman" },
     { key: "items", label: "Items", align: "center", value: (o) => o.items?.length ?? 0 },
-    { key: "status", label: "Status", value: (o) => (o.isReturn ? `return ${o.returnType ?? ""}` : o.status), render: (o) => (o.isReturn ? <Badge color={o.returnType === "normal" ? "blue" : "violet"}>{o.returnType ? `${o.returnType} return` : "return"}</Badge> : <Badge color={statusColor(o.status)}>{o.status}</Badge>) },
+    {
+      key: "status",
+      label: "Status",
+      value: (o) => (o.isReturn ? `return ${o.returnType ?? ""}` : o.status),
+      render: (o) => {
+        if (!o.isReturn) return <Badge color={statusColor(o.status)}>{o.status}</Badge>;
+        const rem = o.cnMode === "manual" ? Math.max(0, Math.round(((Number(o.cnAmount) || Math.abs(Number(o.total) || 0)) - (Number(o.cnUsedAmount) || 0)) * 100) / 100) : 0;
+        return (
+          <div className="flex flex-wrap items-center gap-1">
+            <Badge color={o.returnType === "normal" ? "blue" : "violet"}>{o.returnType ? `${o.returnType} return` : "return"}</Badge>
+            {o.cnMode === "manual" && <Badge color={rem > 0.01 ? "amber" : "green"}>{rem > 0.01 ? `CN Open ${inr(rem)}` : "CN Adjusted"}</Badge>}
+          </div>
+        );
+      },
+    },
     { key: "source", label: "Source", render: (o) => <Badge color={o.source ? "blue" : "green"}>{o.source ? "Imported" : "MR App"}</Badge>, value: (o) => (o.source ? "Imported" : "MR App") },
     { key: "total", label: "Amount", align: "right", value: (o) => Number(o.total) || 0, render: (o) => <span className={clsx("font-bold", o.total < 0 && "text-violet-600")}>{inr(o.total)}</span> },
   ];
@@ -679,6 +693,13 @@ export function Receipts() {
               ))}
             </div>
           )}
+          {Array.isArray(p.cnAllocations) && p.cnAllocations.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {(p.cnAllocations as Doc[]).map((c, i) => (
+                <Badge key={i} color="violet">CN {c.billNo} (−{inr(c.amount)})</Badge>
+              ))}
+            </div>
+          )}
         </div>
       ),
     },
@@ -691,7 +712,15 @@ export function Receipts() {
         return <Badge color={st === "pending" ? "amber" : st === "rejected" ? "red" : "green"}>{st === "pending" ? "Pending approval" : st === "rejected" ? "Rejected" : "Approved"}</Badge>;
       },
     },
-    { key: "source", label: "Source", value: (p) => (p.source ? "Imported" : "MR App"), render: (p) => <Badge color={p.source ? "gray" : "green"}>{p.source ? "Imported" : "MR App"}</Badge> },
+    {
+      key: "source",
+      label: "Source",
+      value: (p) => (!p.source ? "MR App" : String(p.source).startsWith("NeoSoft") ? "Imported" : String(p.source)),
+      render: (p) => {
+        const lbl = !p.source ? "MR App" : String(p.source).startsWith("NeoSoft") ? "Imported" : String(p.source);
+        return <Badge color={!p.source ? "green" : lbl === "Imported" ? "gray" : "blue"}>{lbl}</Badge>;
+      },
+    },
     { key: "amount", label: "Amount", align: "right", value: (p) => Number(p.amount) || 0, render: (p) => <div className="text-right"><b className={approvalOf(p) === "rejected" ? "line-through text-muted" : ""}>{inr(p.amount)}</b>{Number(p.vatavAmount) > 0 && <div className="text-[10.5px] font-semibold text-amber-700">Vatav {inr(p.vatavAmount)}</div>}</div> },
     {
       key: "wa",
@@ -745,13 +774,16 @@ export function Receipts() {
         }
         footer={(r) => <span className="font-semibold text-ink">Total {inr(r.filter((p) => approvalOf(p) !== "rejected").reduce((s, p) => s + (Number(p.amount) || 0), 0))}</span>} />
       <BillPaymentModal open={payOpen} mode="party" onClose={() => setPayOpen(false)} onDone={(m) => { setPayOpen(false); setToast(m); refresh(); }} />
-      <ReceiptEditModal receipt={editPay} party={editPay ? partyBy.get(editPay.partyId) : undefined} onClose={() => setEditPay(null)} onDone={(m) => { setEditPay(null); setToast(m); refresh(); }} />
+      <ReceiptEditModal
+        receipt={editPay}
+        party={editPay ? (partyBy.get(editPay.partyId) ?? (parties ?? []).find((pt) => String(pt.name).trim().toLowerCase() === String(editPay.partyName ?? "").trim().toLowerCase())) : undefined}
+        onClose={() => setEditPay(null)}
+        onDone={(m) => { setEditPay(null); setToast(m); refresh(); }}
+      />
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
   );
 }
-
-const SOLD_ORDER_STATUSES = new Set(["billed", "ready", "dispatched", "delivered"]);
 
 function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | null; party?: Doc; onClose: () => void; onDone: (m: string) => void }) {
   const [amount, setAmount] = useState("");
@@ -760,9 +792,12 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
   const [reference, setReference] = useState("");
   const [dateStr, setDateStr] = useState(iso(new Date()));
   const [bills, setBills] = useState<Doc[] | null>(null);
+  const [cns, setCns] = useState<Doc[] | null>(null);
   const [showAllBills, setShowAllBills] = useState(false);
+  const [newestFirst, setNewestFirst] = useState(true);
   const [billSearch, setBillSearch] = useState("");
   const [billAllocs, setBillAllocs] = useState<Record<string, number>>({});
+  const [cnAllocs, setCnAllocs] = useState<Record<string, number>>({});
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -772,6 +807,17 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
       for (const a of receipt.billAllocations as Array<Record<string, unknown>>) {
         const bid = String(a.billId ?? "");
         if (bid) m.set(bid, Number(a.amount) || 0);
+      }
+    }
+    return m;
+  }, [receipt]);
+
+  const prevCnMap = useMemo(() => {
+    const m = new Map<string, number>();
+    if (Array.isArray(receipt?.cnAllocations)) {
+      for (const a of receipt.cnAllocations as Array<Record<string, unknown>>) {
+        const cid = String(a.cnId ?? a.billId ?? "");
+        if (cid) m.set(cid, Number(a.amount) || 0);
       }
     }
     return m;
@@ -796,31 +842,45 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
       }
     }
     setBillAllocs(initAllocs);
+    const initCnAllocs: Record<string, number> = {};
+    if (Array.isArray(receipt.cnAllocations)) {
+      for (const a of receipt.cnAllocations as Array<Record<string, unknown>>) {
+        const cid = String(a.cnId ?? a.billId ?? "");
+        const amt = Number(a.amount) || 0;
+        if (cid && amt > 0) initCnAllocs[cid] = amt;
+      }
+    }
+    setCnAllocs(initCnAllocs);
     setErr(null);
 
     const targetPartyId = String(receipt.partyId || party?.id || "");
-    if (!targetPartyId) {
+    const targetPartyName = String(party?.name || receipt.partyName || "");
+    if (!targetPartyId && !targetPartyName) {
       setBills([]);
+      setCns([]);
       return;
     }
     let alive = true;
     setBills(null);
-    getDocs(query(collection(db, "orders"), where("partyId", "==", targetPartyId)))
-      .then((snap) => {
+    setCns(null);
+    Promise.all([
+      fetchAccountBills("party", targetPartyId || "__none__", targetPartyName, String(party?.areaName ?? "")),
+      fetchAvailableCNs("party", targetPartyId || "__none__", targetPartyName, String(party?.areaName ?? "")).catch(() => [] as Doc[]),
+    ])
+      .then(([rows, cnRows]) => {
         if (!alive) return;
-        const rows = snap.docs
-          .map((d) => ({ id: d.id, ...d.data() }) as Doc)
-          .filter((b) => !b.isReturn && SOLD_ORDER_STATUSES.has(String(b.status)))
-          .sort((a, b) => (toDate(a.billedAt ?? a.billDate ?? a.createdAt)?.getTime() ?? 0) - (toDate(b.billedAt ?? b.billDate ?? b.createdAt)?.getTime() ?? 0));
         setBills(rows);
+        setCns(cnRows);
       })
-      .catch(() => alive && setBills([]));
+      .catch(() => { if (alive) { setBills([]); setCns([]); } });
     return () => { alive = false; };
-  }, [receipt, party?.id]);
+  }, [receipt, party?.id, party?.name, party?.areaName]);
 
   const effectiveDueMap = useMemo(() => {
     if (!bills || !receipt) return new Map<string, { total: number; paidOther: number; due: number }>();
-    const ledgerOs = party ? (Number(party.outstanding) || 0) + (Number(receipt.amount) || 0) : undefined;
+    const isApplied = !receipt.approval || receipt.approval === "approved";
+    const prevCnSum = Array.isArray(receipt.cnAllocations) ? (receipt.cnAllocations as Doc[]).reduce((s, a) => s + (Number(a.amount) || 0), 0) : 0;
+    const ledgerOs = party ? (Number(party.outstanding) || 0) + (isApplied ? (Number(receipt.amount) || 0) + prevCnSum : 0) : undefined;
     return computeEffectiveBillDues(bills, prevAllocMap, ledgerOs);
   }, [bills, party, prevAllocMap, receipt]);
 
@@ -829,21 +889,47 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
   const visibleBills = useMemo(() => {
     if (!bills) return [];
     const q = billSearch.trim().toLowerCase();
-    return bills.filter((b) => {
+    const list = bills.filter((b) => {
       if (!showAllBills && !((billAllocs[b.id] ?? 0) > 0 || (prevAllocMap.get(b.id) ?? 0) > 0 || billDueOf(b).due > 0.01)) return false;
       if (!q) return true;
       const label = String(b.billNo || (b.orderNo ? `#${b.orderNo}` : "")).toLowerCase();
       return label.includes(q);
     });
-  }, [bills, showAllBills, billSearch, billAllocs, prevAllocMap, effectiveDueMap]); // eslint-disable-line react-hooks/exhaustive-deps
+    return newestFirst ? [...list].reverse() : list;
+  }, [bills, showAllBills, newestFirst, billSearch, billAllocs, prevAllocMap, effectiveDueMap]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const totalAllocated = Math.round(Object.values(billAllocs).reduce((s, v) => s + (Number(v) || 0), 0) * 100) / 100;
-  const amtNum = Number(amount) || 0;
+  const totalCnAllocated = Math.round(Object.values(cnAllocs).reduce((s, v) => s + (Number(v) || 0), 0) * 100) / 100;
+  const amtNum = Math.max(0, Number(amount) || 0);
   const vatavNum = Math.max(0, Number(vatav) || 0);
 
-  const syncAmountFromAllocs = (next: Record<string, number>) => {
-    const sum = Object.values(next).reduce((s, v) => s + (Number(v) || 0), 0);
-    if (sum > 0) setAmount(String(Math.round(sum * 100) / 100));
+  const syncAmountFromAllocs = (nextBills: Record<string, number>, nextCns: Record<string, number> = cnAllocs) => {
+    const billSum = Object.values(nextBills).reduce((s, v) => s + (Number(v) || 0), 0);
+    const cnSum = Object.values(nextCns).reduce((s, v) => s + (Number(v) || 0), 0);
+    if (billSum > 0) setAmount(String(Math.max(0, Math.round((billSum - cnSum) * 100) / 100)));
+  };
+
+  const toggleCn = (c: Doc) => {
+    const { avail } = cnAvailOf(c, prevCnMap);
+    setCnAllocs((prev) => {
+      const cur = prev[c.id] ?? 0;
+      const next = { ...prev };
+      if (cur > 0) delete next[c.id];
+      else if (avail > 0) next[c.id] = avail;
+      syncAmountFromAllocs(billAllocs, next);
+      return next;
+    });
+  };
+
+  const setCnAmt = (cid: string, val: number, maxAvail: number) => {
+    const clean = Math.max(0, Math.min(maxAvail, Math.round((Number(val) || 0) * 100) / 100));
+    setCnAllocs((prev) => {
+      const next = { ...prev };
+      if (clean <= 0) delete next[cid];
+      else next[cid] = clean;
+      syncAmountFromAllocs(billAllocs, next);
+      return next;
+    });
   };
 
   const toggleBill = (b: Doc) => {
@@ -889,14 +975,17 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!receipt) return;
-    if (!(amtNum > 0)) return setErr("Enter a positive amount.");
-    if (totalAllocated > amtNum + vatavNum + 0.01) {
-      return setErr(`Bill allocations (${inr(totalAllocated)}) exceed Receipt (${inr(amtNum)}) + Vatav (${inr(vatavNum)}).`);
+    if (!(amtNum > 0) && totalCnAllocated <= 0) return setErr("Enter a positive amount or select a CN to adjust.");
+    if (totalAllocated > amtNum + vatavNum + totalCnAllocated + 0.01) {
+      return setErr(`Bill allocations (${inr(totalAllocated)}) exceed Receipt (${inr(amtNum)}) + CN (${inr(totalCnAllocated)}) + Vatav (${inr(vatavNum)}).`);
     }
     setBusy(true);
     setErr(null);
     try {
       const allocList = Object.entries(billAllocs)
+        .filter(([, a]) => a > 0)
+        .map(([id, a]) => ({ id, amount: Math.round(a * 100) / 100 }));
+      const cnList = Object.entries(cnAllocs)
         .filter(([, a]) => a > 0)
         .map(([id, a]) => ({ id, amount: Math.round(a * 100) / 100 }));
       await api("updateReceipt", {
@@ -907,6 +996,7 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
         reference: reference.trim(),
         date: new Date(dateStr + "T12:00:00+05:30").getTime(),
         billAllocations: allocList,
+        cnAllocations: cnList,
       });
       notifyChanged("payments", "bookEntries", "parties", "orders");
       onDone("Receipt updated");
@@ -942,7 +1032,7 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
       {receipt && (
         <form onSubmit={save} className="space-y-3">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <label><span className="label">Amount ₹ *</span><input type="number" step="0.01" min={0.01} required className="input font-bold" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+            <label><span className="label">{totalCnAllocated > 0 ? "Cash / Bank Amount ₹" : "Amount ₹ *"}</span><input type="number" step="0.01" min={totalCnAllocated > 0 ? 0 : 0.01} required={totalCnAllocated <= 0} className="input font-bold" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
             <label><span className="label">Vatav (bill diff ₹)</span><input type="number" step="0.01" min={0} className="input" value={vatav} onChange={(e) => setVatav(e.target.value)} placeholder="0" /></label>
             <label><span className="label">Date</span><DateInput value={dateStr} onChange={(v) => v && setDateStr(v)} required /></label>
             <label><span className="label">Mode</span>
@@ -967,6 +1057,11 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
                     placeholder="Filter bill no…"
                     className="h-7 w-28 rounded-lg border border-line bg-white px-2 text-[11px] outline-none focus:border-brand-400"
                   />
+                )}
+                {bills && bills.length > 1 && (
+                  <button type="button" onClick={() => setNewestFirst((n) => !n)} className="text-[11px] font-semibold text-muted underline">
+                    {newestFirst ? "Newest first" : "Oldest first"}
+                  </button>
                 )}
                 {bills && bills.length > 0 && (
                   <button type="button" onClick={() => setShowAllBills((s) => !s)} className="text-[11px] font-semibold text-muted underline">
@@ -1036,7 +1131,7 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
                           <td className="px-2 py-1.5 font-bold text-brand-700">
                             <div className="flex items-center gap-1.5">
                               <span>{b.billNo || `#${b.orderNo}`}</span>
-                              {!b.source && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">New</span>}
+                              {!String(b.source ?? "").startsWith("NeoSoft") && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">New</span>}
                               {wasOriginal && <Badge color="amber">In receipt</Badge>}
                             </div>
                           </td>
@@ -1066,18 +1161,69 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold">
               <span className="text-emerald-700">
                 Settled across {Object.keys(billAllocs).length} bill(s): <b>{inr(totalAllocated)}</b>
-                {amtNum > totalAllocated + 0.01 && <span className="text-muted"> · On-account: {inr(amtNum - totalAllocated)}</span>}
+                {totalCnAllocated > 0 && <span className="text-violet-700"> · CN: {inr(totalCnAllocated)}</span>}
+                {amtNum + totalCnAllocated > totalAllocated + 0.01 && <span className="text-muted"> · On-account: {inr(amtNum + totalCnAllocated - totalAllocated)}</span>}
               </span>
-              {amtNum > 0 && totalAllocated > amtNum + 0.01 && (
+              {totalAllocated > amtNum + totalCnAllocated + 0.01 && (
                 <button
                   type="button"
-                  onClick={() => setVatav(String(Math.round((totalAllocated - amtNum) * 100) / 100))}
+                  onClick={() => setVatav(String(Math.round((totalAllocated - amtNum - totalCnAllocated) * 100) / 100))}
                   className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-200"
                 >
-                  Set bill diff {inr(totalAllocated - amtNum)} as Vatav
+                  Set bill diff {inr(totalAllocated - amtNum - totalCnAllocated)} as Vatav
                 </button>
               )}
             </div>
+
+            {cns && cns.some((c) => cnAvailOf(c, prevCnMap).avail > 0.01 || (cnAllocs[c.id] ?? 0) > 0) && (
+              <div className="mt-2.5 border-t border-line pt-2.5">
+                <div className="mb-1.5 flex items-center justify-between text-[11px] font-extrabold tracking-wide text-violet-700 uppercase">
+                  <span>Credit Notes · Sale Return (CN Setup)</span>
+                  {totalCnAllocated > 0 && <span className="font-bold">Adjusted: {inr(totalCnAllocated)}</span>}
+                </div>
+                <div className="max-h-40 overflow-auto rounded-lg border border-violet-200 bg-white">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b border-violet-100 bg-violet-50/70 text-left text-violet-900">
+                        <th className="px-2 py-1"></th>
+                        <th className="px-2 py-1">CN No</th>
+                        <th className="px-2 py-1">Date</th>
+                        <th className="px-2 py-1">Type</th>
+                        <th className="px-2 py-1 text-right">CN Bal</th>
+                        <th className="px-2 py-1 text-right">Adjust ₹</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-violet-50">
+                      {cns.filter((c) => cnAvailOf(c, prevCnMap).avail > 0.01 || (cnAllocs[c.id] ?? 0) > 0).map((c) => {
+                        const { avail } = cnAvailOf(c, prevCnMap);
+                        const picked = cnAllocs[c.id] ?? 0;
+                        return (
+                          <tr key={c.id} className={clsx(picked > 0 && "bg-violet-50/50")}>
+                            <td className="px-2 py-1"><input type="checkbox" checked={picked > 0} onChange={() => toggleCn(c)} className="size-3.5 accent-violet-600" /></td>
+                            <td className="px-2 py-1 font-bold text-violet-700">{c.billNo || `#${c.orderNo}`}</td>
+                            <td className="px-2 py-1 text-muted">{fmtDate(c.billedAt ?? c.billDate ?? c.createdAt)}</td>
+                            <td className="px-2 py-1 capitalize text-muted">{c.returnType || "return"}</td>
+                            <td className="px-2 py-1 text-right font-semibold text-emerald-700 tabular-nums">{inr(avail)}</td>
+                            <td className="px-2 py-1 text-right">
+                              <input
+                                type="number"
+                                min={0}
+                                max={avail}
+                                step="0.01"
+                                value={picked || ""}
+                                placeholder="0"
+                                onChange={(e) => setCnAmt(c.id, Number(e.target.value), avail)}
+                                className="w-24 rounded border border-line px-2 py-1 text-right font-bold tabular-nums outline-none focus:border-violet-400"
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
 
           {err && <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700">{err}</div>}
@@ -1094,8 +1240,31 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
 
 // =========================================================== Outstanding
 export function Outstanding() {
-  const { data, error } = useCollection("parties");
+  const { data, error, refresh } = useCollection("parties");
   const [mr, setMr] = useState<string | null>(null);
+  const [selectedParty, setSelectedParty] = useState<Doc | null>(null);
+  const [partyBills, setPartyBills] = useState<Doc[] | null>(null);
+  const [payOpen, setPayOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selectedParty) { setPartyBills(null); return; }
+    let alive = true;
+    setPartyBills(null);
+    fetchAccountBills("party", selectedParty.id, String(selectedParty.name ?? ""), String(selectedParty.areaName ?? ""))
+      .then((rows) => { if (alive) setPartyBills(rows); })
+      .catch(() => alive && setPartyBills([]));
+    return () => { alive = false; };
+  }, [selectedParty]);
+
+  const pendingBillRows = useMemo(() => {
+    if (!partyBills || !selectedParty) return [];
+    const dueMap = computeEffectiveBillDues(partyBills, new Map(), Number(selectedParty.outstanding) || 0);
+    return [...partyBills]
+      .map((b) => ({ bill: b, ...(dueMap.get(b.id) ?? { total: Number(b.total) || 0, paidOther: 0, due: Number(b.total) || 0 }) }))
+      .filter((x) => x.due > 0.01)
+      .reverse();
+  }, [partyBills, selectedParty]);
   const due = useMemo(() => (data ?? []).filter((p) => p.active !== false && Number(p.outstanding) > 0), [data]);
   const groups = useMemo(() => {
     const m = new Map<string, { name: string; total: number; count: number }>();
@@ -1152,9 +1321,83 @@ export function Outstanding() {
           ))}
         </Card>
       </div>
-      <DataTable rows={data ? rows : null} columns={cols} exportName="outstanding" initialSort={{ key: "outstanding", dir: "desc" }} searchPlaceholder="Search party, area…"
+      <DataTable rows={data ? rows : null} columns={cols} onRowClick={setSelectedParty} exportName="outstanding" initialSort={{ key: "outstanding", dir: "desc" }} searchPlaceholder="Search party, area…"
         toolbar={mr && <button className="btn-ghost" onClick={() => setMr(null)}>Salesman: {mr} ✕</button>}
         footer={(r) => <span className="font-semibold text-ink">Total {inr(r.reduce((s, p) => s + Number(p.outstanding), 0))}</span>} />
+      <Drawer
+        open={!!selectedParty}
+        onClose={() => setSelectedParty(null)}
+        width={760}
+        title={selectedParty ? `Pending bills · ${selectedParty.name}` : ""}
+        subtitle={selectedParty && `${selectedParty.areaName || "—"} · Salesman: ${selectedParty.mrName || "Unassigned"}`}
+      >
+        {selectedParty && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="rounded-xl bg-rose-50 p-3">
+                <div className="text-xs text-rose-700">Total outstanding</div>
+                <div className="text-lg font-extrabold text-rose-700">{inr(selectedParty.outstanding)}</div>
+              </div>
+              <div className="rounded-xl bg-slate-50 p-3">
+                <div className="text-xs text-muted">Pending bills</div>
+                <div className="text-lg font-extrabold">{partyBills === null ? "…" : pendingBillRows.length}</div>
+              </div>
+              <div className="flex items-center justify-end">
+                <button type="button" className="btn-primary w-full" onClick={() => setPayOpen(true)}>
+                  <HandCoins className="size-4" /> Receive payment
+                </button>
+              </div>
+            </div>
+            {partyBills === null ? (
+              <div className="shimmer h-32 rounded-xl" />
+            ) : pendingBillRows.length === 0 ? (
+              <div className="rounded-xl border border-line bg-slate-50 p-6 text-center text-sm text-muted">
+                No unpaid bill records found — outstanding balance ({inr(selectedParty.outstanding)}) is on-account.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-line bg-white">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-line bg-slate-50 text-left text-xs text-muted">
+                      <th className="px-3 py-2">Bill No</th>
+                      <th className="px-3 py-2">Date</th>
+                      <th className="px-3 py-2">Salesman</th>
+                      <th className="px-3 py-2 text-right">Bill Amt</th>
+                      <th className="px-3 py-2 text-right">Paid</th>
+                      <th className="px-3 py-2 text-right">Pending Due</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {pendingBillRows.map(({ bill: b, total: bTot, paidOther, due: bDue }) => (
+                      <tr key={b.id}>
+                        <td className="px-3 py-2 font-bold text-brand-700">
+                          <div className="flex items-center gap-1.5">
+                            <span>{b.billNo || `#${b.orderNo}`}</span>
+                            {!String(b.source ?? "").startsWith("NeoSoft") && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">New</span>}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-muted">{fmtDate(b.billedAt ?? b.billDate ?? b.createdAt)}</td>
+                        <td className="px-3 py-2">{b.mrName || "—"}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{inr(bTot)}</td>
+                        <td className="px-3 py-2 text-right text-muted tabular-nums">{paidOther > 0 ? inr(paidOther) : "—"}</td>
+                        <td className="px-3 py-2 text-right font-extrabold text-rose-600 tabular-nums">{inr(bDue)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </Drawer>
+      <BillPaymentModal
+        open={payOpen}
+        mode="party"
+        accountId={selectedParty?.id}
+        onClose={() => setPayOpen(false)}
+        onDone={(m) => { setPayOpen(false); setSelectedParty(null); setToast(m); refresh(); }}
+      />
+      <Toast message={toast} onDone={() => setToast(null)} />
     </>
   );
 }

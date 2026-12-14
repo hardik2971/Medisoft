@@ -253,7 +253,7 @@ export function Expenses() {
       } else {
         await api("deleteBookEntry", { id: e.id });
       }
-      notifyChanged("bookEntries", "expenses", "parties", "suppliers", "payments");
+      notifyChanged("bookEntries", "expenses", "parties", "suppliers", "payments", "supplierPayments", "orders", "purchases");
       setToast("Entry deleted");
     } catch (err: unknown) {
       setToast(err instanceof Error ? err.message : String(err));
@@ -892,6 +892,92 @@ export function Expenses() {
 }
 
 const SOLD_STATUSES = new Set(["billed", "ready", "dispatched", "delivered"]);
+const normPartyText = (v: unknown) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+
+/** Loads sold orders or purchase bills for an account, merging any duplicate same-name party bills. */
+export async function fetchAccountBills(
+  kind: "party" | "supplier",
+  accountId: string,
+  accountName?: string,
+  areaName?: string,
+): Promise<Doc[]> {
+  const colName = kind === "party" ? "orders" : "purchases";
+  const fieldName = kind === "party" ? "partyId" : "supplierId";
+  const queries: Promise<Awaited<ReturnType<typeof getDocs>> | null>[] = [
+    getDocs(query(collection(db, colName), where(fieldName, "==", accountId))),
+  ];
+  const rawName = String(accountName ?? "").trim();
+  if (kind === "party" && rawName) {
+    queries.push(getDocs(query(collection(db, "orders"), where("partyName", "==", rawName))).catch(() => null));
+  }
+  const snaps = await Promise.all(queries);
+  const merged = new Map<string, Doc>();
+  const targetName = normPartyText(rawName);
+  const targetArea = normPartyText(areaName);
+  for (const snap of snaps) {
+    if (!snap) continue;
+    for (const d of snap.docs) {
+      const row = { id: d.id, ...(d.data() as Record<string, unknown>) } as Doc;
+      if (kind === "party") {
+        if (row.isReturn || !SOLD_STATUSES.has(String(row.status))) continue;
+        if (String(row.partyId ?? "") !== accountId) {
+          const rowArea = normPartyText(row.areaName);
+          if (!targetName || normPartyText(row.partyName) !== targetName) continue;
+          if (targetArea && rowArea && rowArea !== targetArea) continue;
+        }
+      }
+      merged.set(d.id, row);
+    }
+  }
+  return [...merged.values()].sort(
+    (a, b) => (toDate(a.billedAt ?? a.billDate ?? a.createdAt)?.getTime() ?? 0) - (toDate(b.billedAt ?? b.billDate ?? b.createdAt)?.getTime() ?? 0),
+  );
+}
+
+/** Loads open manual Credit/Debit Notes (Sale Return SR-x / Purchase Return PR-x) for an account. */
+export async function fetchAvailableCNs(
+  kind: "party" | "supplier",
+  accountId: string,
+  accountName?: string,
+  areaName?: string,
+): Promise<Doc[]> {
+  const colName = kind === "party" ? "orders" : "purchases";
+  const fieldName = kind === "party" ? "partyId" : "supplierId";
+  const queries: Promise<Awaited<ReturnType<typeof getDocs>> | null>[] = [
+    getDocs(query(collection(db, colName), where(fieldName, "==", accountId))),
+  ];
+  const rawName = String(accountName ?? "").trim();
+  if (kind === "party" && rawName) {
+    queries.push(getDocs(query(collection(db, "orders"), where("partyName", "==", rawName))).catch(() => null));
+  }
+  const snaps = await Promise.all(queries);
+  const merged = new Map<string, Doc>();
+  const targetName = normPartyText(rawName);
+  const targetArea = normPartyText(areaName);
+  for (const snap of snaps) {
+    if (!snap) continue;
+    for (const d of snap.docs) {
+      const row = { id: d.id, ...(d.data() as Record<string, unknown>) } as Doc;
+      if (!row.isReturn || row.cnMode !== "manual") continue;
+      if (kind === "party" && String(row.partyId ?? "") !== accountId) {
+        const rowArea = normPartyText(row.areaName);
+        if (!targetName || normPartyText(row.partyName) !== targetName) continue;
+        if (targetArea && rowArea && rowArea !== targetArea) continue;
+      }
+      merged.set(d.id, row);
+    }
+  }
+  return [...merged.values()].sort(
+    (a, b) => (toDate(b.billedAt ?? b.billDate ?? b.createdAt)?.getTime() ?? 0) - (toDate(a.billedAt ?? a.billDate ?? a.createdAt)?.getTime() ?? 0),
+  );
+}
+
+export function cnAvailOf(cn: Doc, prevUsedMap?: Map<string, number>) {
+  const total = Math.round((Number(cn.cnAmount) || Math.abs(Number(cn.total) || 0)) * 100) / 100;
+  const usedOther = Math.max(0, Math.round(((Number(cn.cnUsedAmount) || 0) - (prevUsedMap?.get(cn.id) ?? 0)) * 100) / 100);
+  const avail = Math.max(0, Math.round((total - usedOther) * 100) / 100);
+  return { total, usedOther, avail };
+}
 
 /** Reconciles open bill dues against party/supplier ledger outstanding FIFO so historically settled imported bills drop off cleanly without hiding newly generated bills. */
 export function computeEffectiveBillDues(
@@ -907,7 +993,7 @@ export function computeEffectiveBillDues(
       total,
       paidOther,
       rawDue: Math.max(0, Math.round((total - paidOther) * 100) / 100),
-      isImported: Boolean(b.source),
+      isImported: String(b.source ?? "").startsWith("NeoSoft"),
     };
   });
   const map = new Map<string, { total: number; paidOther: number; due: number }>();
@@ -945,8 +1031,11 @@ export function PendingPaymentApprovals({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewBook, setReviewBook] = useState<Book>("cash");
   const [reviewBankId, setReviewBankId] = useState("");
+  const [reviewVatav, setReviewVatav] = useState("");
   const [reviewBills, setReviewBills] = useState<Doc[] | null>(null);
   const [reviewAllocs, setReviewAllocs] = useState<Record<string, number>>({});
+  const [reviewCns, setReviewCns] = useState<Doc[] | null>(null);
+  const [reviewCnAllocs, setReviewCnAllocs] = useState<Record<string, number>>({});
   const [mrFilter, setMrFilter] = useState("");
   const usersQ = useCollection("users");
 
@@ -985,7 +1074,9 @@ export function PendingPaymentApprovals({
     setReview(item);
     setReviewBook(item.book === "bank" ? "bank" : /^cash$/i.test(String(item.mode ?? "")) ? "cash" : "bank");
     setReviewBankId(String(item.accountBookId ?? bankAccs[0]?.id ?? ""));
+    setReviewVatav(item.vatavAmount ? String(item.vatavAmount) : "");
     setReviewBills(null);
+    setReviewCns(null);
     const seed: Record<string, number> = {};
     if (Array.isArray(item.billAllocations)) {
       for (const a of item.billAllocations as Array<Record<string, unknown>>) {
@@ -995,17 +1086,26 @@ export function PendingPaymentApprovals({
       }
     }
     setReviewAllocs(seed);
-    const colName = item._kind === "party" ? "orders" : "purchases";
-    const field = item._kind === "party" ? "partyId" : "supplierId";
+    const cnSeed: Record<string, number> = {};
+    if (Array.isArray(item.cnAllocations)) {
+      for (const a of item.cnAllocations as Array<Record<string, unknown>>) {
+        const cid = String(a.cnId ?? a.billId ?? "");
+        const q = Number(a.amount) || 0;
+        if (cid && q > 0) cnSeed[cid] = q;
+      }
+    }
+    setReviewCnAllocs(cnSeed);
     const accId = item._kind === "party" ? item.partyId : item.supplierId;
-    const snap = await getDocs(query(collection(db, colName), where(field, "==", accId)));
-    const list = snap.docs
-      .map((d) => ({ id: d.id, ...d.data() }) as Doc)
-      .filter((b) => (item._kind === "party" ? !b.isReturn && SOLD_STATUSES.has(String(b.status)) : true))
-      .sort((a, b) => (toDate(a.billedAt ?? a.billDate ?? a.createdAt)?.getTime() ?? 0) - (toDate(b.billedAt ?? b.billDate ?? b.createdAt)?.getTime() ?? 0));
+    const accDoc = item._kind === "party" ? partyMap.get(item.partyId) : supMap.get(item.supplierId);
+    const accNm = String(accDoc?.name ?? (item._kind === "party" ? item.partyName : item.supplierName) ?? "");
+    const accArea = String(accDoc?.areaName ?? "");
+    const [list, cnList] = await Promise.all([
+      fetchAccountBills(item._kind === "party" ? "party" : "supplier", accId, accNm, accArea),
+      fetchAvailableCNs(item._kind === "party" ? "party" : "supplier", accId, accNm, accArea).catch(() => [] as Doc[]),
+    ]);
     setReviewBills(list);
+    setReviewCns(cnList);
     if (!Object.keys(seed).length && list.length) {
-      const accDoc = item._kind === "party" ? partyMap.get(item.partyId) : supMap.get(item.supplierId);
       const dueMap = computeEffectiveBillDues(list, new Map(), accDoc ? Number(accDoc.outstanding) : undefined);
       let rem = Number(item.amount) || 0;
       const autoSeed: Record<string, number> = {};
@@ -1030,7 +1130,15 @@ export function PendingPaymentApprovals({
     return computeEffectiveBillDues(reviewBills, new Map(), reviewAccDoc ? Number(reviewAccDoc.outstanding) : undefined);
   }, [reviewBills, reviewAccDoc]);
 
-  const decide = async (item: Doc & { _col: "payments" | "supplierPayments" }, approve: boolean, allocs?: Array<{ id: string; amount: number }>, book?: Book, accBookId?: string) => {
+  const decide = async (
+    item: Doc & { _col: "payments" | "supplierPayments" },
+    approve: boolean,
+    allocs?: Array<{ id: string; amount: number }>,
+    book?: Book,
+    accBookId?: string,
+    vatavAmt?: number,
+    cnAllocs?: Array<{ id: string; amount: number }>,
+  ) => {
     setBusyId(item.id);
     try {
       await api("decidePaymentApproval", {
@@ -1038,8 +1146,10 @@ export function PendingPaymentApprovals({
         col: item._col,
         approve,
         ...(allocs ? { billAllocations: allocs } : {}),
+        ...(cnAllocs ? { cnAllocations: cnAllocs } : {}),
         ...(book ? { book } : {}),
         ...(accBookId ? { accountBookId: accBookId } : {}),
+        ...(vatavAmt && vatavAmt > 0 ? { vatavAmount: vatavAmt } : {}),
       });
       notifyChanged("payments", "supplierPayments", "bookEntries", "parties", "suppliers", "orders", "purchases");
       setReview(null);
@@ -1143,6 +1253,10 @@ export function PendingPaymentApprovals({
                 <div className="font-bold">{review.mode} · {fmtDate(review.date ?? review.createdAt)}</div>
               </div>
             </div>
+            <label className="block">
+              <span className="label">Vatav (bill diff ₹ — optional, shown only to Admin)</span>
+              <input type="number" step="0.01" min={0} className="input" value={reviewVatav} onChange={(e) => setReviewVatav(e.target.value)} placeholder="0" />
+            </label>
             <div className="grid grid-cols-2 gap-2">
               <button type="button" onClick={() => setReviewBook("cash")} className={clsx("flex items-center justify-center gap-2 rounded-xl border p-2 text-xs font-bold", reviewBook === "cash" ? "border-emerald-400 bg-emerald-50 text-emerald-700" : "border-line text-muted")}>
                 <Banknote className="size-4" /> Deposit in Cash
@@ -1161,7 +1275,7 @@ export function PendingPaymentApprovals({
               {reviewBills === null ? (
                 <div className="shimmer h-16 rounded-lg" />
               ) : (() => {
-                const open = reviewBills.filter((b) => (reviewDueMap.get(b.id)?.due ?? 0) > 0.01 || (reviewAllocs[b.id] ?? 0) > 0);
+                const open = [...reviewBills.filter((b) => (reviewDueMap.get(b.id)?.due ?? 0) > 0.01 || (reviewAllocs[b.id] ?? 0) > 0)].reverse();
                 if (!open.length) return <div className="text-xs text-muted">No open unpaid bills — will reduce balance on-account.</div>;
                 return (
                   <div className="max-h-52 overflow-auto rounded-lg border border-line">
@@ -1171,10 +1285,16 @@ export function PendingPaymentApprovals({
                         {open.map((b) => {
                           const due = reviewDueMap.get(b.id)?.due ?? 0;
                           const picked = reviewAllocs[b.id] ?? 0;
+                          const isNewBill = !String(b.source ?? "").startsWith("NeoSoft");
                           return (
                             <tr key={b.id}>
                               <td className="px-2 py-1.5"><input type="checkbox" checked={picked > 0} onChange={() => setReviewAllocs((p) => { const n = { ...p }; if (picked > 0) delete n[b.id]; else n[b.id] = due; return n; })} className="size-3.5 accent-emerald-600" /></td>
-                              <td className="px-2 py-1.5 font-bold text-brand-700">{reviewKind === "party" ? (b.billNo || `#${b.orderNo}`) : b.billNo}</td>
+                              <td className="px-2 py-1.5 font-bold text-brand-700">
+                                <div className="flex items-center gap-1.5">
+                                  <span>{reviewKind === "party" ? (b.billNo || `#${b.orderNo}`) : b.billNo}</span>
+                                  {isNewBill && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">New</span>}
+                                </div>
+                              </td>
                               <td className="px-2 py-1.5 text-muted">{fmtDate(b.billedAt ?? b.billDate ?? b.createdAt)}</td>
                               <td className="px-2 py-1.5 text-right text-rose-600 tabular-nums">{inr(due)}</td>
                               <td className="px-2 py-1.5 text-right">
@@ -1189,23 +1309,72 @@ export function PendingPaymentApprovals({
                 );
               })()}
             </div>
-            <div className="flex gap-2 border-t border-line pt-3">
-              <button type="button" className="btn-danger" disabled={busyId === review.id} onClick={() => decide(review, false)}>Reject</button>
-              <button
-                type="button"
-                className="btn-primary flex-1"
-                disabled={busyId === review.id}
-                onClick={() => decide(
-                  review,
-                  true,
-                  Object.entries(reviewAllocs).filter(([, v]) => v > 0).map(([id, amount]) => ({ id, amount })),
-                  reviewBook,
-                  reviewBook === "bank" ? (reviewBankId || bankAccs[0]?.id) : undefined,
-                )}
-              >
-                <CheckCircle2 className="size-4" /> Confirm &amp; clear bills
-              </button>
-            </div>
+            {reviewCns && reviewCns.some((c) => cnAvailOf(c).avail > 0.01 || (reviewCnAllocs[c.id] ?? 0) > 0) && (
+              <div>
+                <div className="mb-1.5 text-xs font-extrabold text-violet-700 uppercase">Credit / Debit Notes (CN Setup)</div>
+                <div className="max-h-40 overflow-auto rounded-lg border border-violet-200 bg-violet-50/30">
+                  <table className="w-full text-xs">
+                    <thead><tr className="border-b border-violet-200 bg-violet-50 text-left text-violet-900"><th className="px-2 py-1.5"></th><th className="px-2 py-1.5">CN No</th><th className="px-2 py-1.5">Date</th><th className="px-2 py-1.5 text-right">Available</th><th className="px-2 py-1.5 text-right">Adjust ₹</th></tr></thead>
+                    <tbody className="divide-y divide-violet-100">
+                      {reviewCns.filter((c) => cnAvailOf(c).avail > 0.01 || (reviewCnAllocs[c.id] ?? 0) > 0).map((c) => {
+                        const { avail } = cnAvailOf(c);
+                        const picked = reviewCnAllocs[c.id] ?? 0;
+                        return (
+                          <tr key={c.id} className="bg-white">
+                            <td className="px-2 py-1.5"><input type="checkbox" checked={picked > 0} onChange={() => setReviewCnAllocs((p) => { const n = { ...p }; if (picked > 0) delete n[c.id]; else n[c.id] = avail; return n; })} className="size-3.5 accent-violet-600" /></td>
+                            <td className="px-2 py-1.5 font-bold text-violet-700">{c.billNo || `#${c.orderNo}`}</td>
+                            <td className="px-2 py-1.5 text-muted">{fmtDate(c.billedAt ?? c.billDate ?? c.createdAt)}</td>
+                            <td className="px-2 py-1.5 text-right font-semibold text-emerald-700 tabular-nums">{inr(avail)}</td>
+                            <td className="px-2 py-1.5 text-right">
+                              <input type="number" min={0} max={avail} step="0.01" value={picked || ""} placeholder="0" onChange={(e) => setReviewCnAllocs((p) => ({ ...p, [c.id]: Math.max(0, Math.min(avail, Number(e.target.value) || 0)) }))} className="w-24 rounded border border-line px-2 py-1 text-right font-bold tabular-nums" />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+            {(() => {
+              const allocSum = Math.round(Object.values(reviewAllocs).reduce((s, v) => s + (Number(v) || 0), 0) * 100) / 100;
+              const cnSum = Math.round(Object.values(reviewCnAllocs).reduce((s, v) => s + (Number(v) || 0), 0) * 100) / 100;
+              const revAmt = Number(review.amount) || 0;
+              const vAmt = Math.max(0, Number(reviewVatav) || 0);
+              return (
+                <>
+                  {(allocSum > 0 || cnSum > 0) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-emerald-700">
+                      <span>Allocated: {inr(allocSum)} (Receipt {inr(revAmt)}{cnSum > 0 ? ` + CN ${inr(cnSum)}` : ""}{vAmt > 0 ? ` + Vatav ${inr(vAmt)}` : ""})</span>
+                      {allocSum > revAmt + cnSum + 0.01 && (
+                        <button type="button" onClick={() => setReviewVatav(String(Math.round((allocSum - revAmt - cnSum) * 100) / 100))} className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-200">
+                          Set diff {inr(allocSum - revAmt - cnSum)} as Vatav
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <div className="flex gap-2 border-t border-line pt-3">
+                    <button type="button" className="btn-danger" disabled={busyId === review.id} onClick={() => decide(review, false)}>Reject</button>
+                    <button
+                      type="button"
+                      className="btn-primary flex-1"
+                      disabled={busyId === review.id}
+                      onClick={() => decide(
+                        review,
+                        true,
+                        Object.entries(reviewAllocs).filter(([, v]) => v > 0).map(([id, amount]) => ({ id, amount })),
+                        reviewBook,
+                        reviewBook === "bank" ? (reviewBankId || bankAccs[0]?.id) : undefined,
+                        vAmt,
+                        Object.entries(reviewCnAllocs).filter(([, v]) => v > 0).map(([id, amount]) => ({ id, amount })),
+                      )}
+                    >
+                      <CheckCircle2 className="size-4" /> Confirm &amp; clear bills
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         )}
       </Modal>
@@ -1326,7 +1495,10 @@ function ExpenseEntryForm({
   } | null>(null);
 
   const [bills, setBills] = useState<Doc[] | null>(null);
+  const [cns, setCns] = useState<Doc[] | null>(null);
+  const [billErr, setBillErr] = useState<string | null>(null);
   const [showAllBills, setShowAllBills] = useState(false);
+  const [newestFirst, setNewestFirst] = useState(true);
   const [billSearch, setBillSearch] = useState("");
   const [billAllocs, setBillAllocs] = useState<Record<string, number>>(() => {
     const m: Record<string, number> = {};
@@ -1335,6 +1507,17 @@ function ExpenseEntryForm({
         const bid = String(a.billId ?? "");
         const q = Number(a.amount) || 0;
         if (bid && q > 0) m[bid] = q;
+      }
+    }
+    return m;
+  });
+  const [cnAllocs, setCnAllocs] = useState<Record<string, number>>(() => {
+    const m: Record<string, number> = {};
+    if (Array.isArray(initialEntry?.cnAllocations)) {
+      for (const a of initialEntry.cnAllocations as Array<Record<string, unknown>>) {
+        const cid = String(a.cnId ?? a.billId ?? "");
+        const q = Number(a.amount) || 0;
+        if (cid && q > 0) m[cid] = q;
       }
     }
     return m;
@@ -1355,27 +1538,53 @@ function ExpenseEntryForm({
     return m;
   }, [initialEntry]);
 
+  const prevCnAllocMap = useMemo(() => {
+    const m = new Map<string, number>();
+    if (Array.isArray(initialEntry?.cnAllocations)) {
+      for (const a of initialEntry.cnAllocations as Array<Record<string, unknown>>) {
+        const cid = String(a.cnId ?? a.billId ?? "");
+        if (cid) m.set(cid, Number(a.amount) || 0);
+      }
+    }
+    return m;
+  }, [initialEntry]);
+
+  const selectedAccountDoc = useMemo(() => {
+    if (accKind === "party") return (parties.data ?? []).find((p) => p.id === accountId);
+    if (accKind === "supplier") return (suppliers.data ?? []).find((s) => s.id === accountId);
+    return undefined;
+  }, [accKind, accountId, parties.data, suppliers.data]);
+
   useEffect(() => {
     if (kind === "contra" || (accKind !== "party" && accKind !== "supplier") || !accountId) {
       setBills(null);
+      setCns(null);
+      setBillErr(null);
       return;
     }
     let alive = true;
     setBills(null);
-    const colName = accKind === "party" ? "orders" : "purchases";
-    const fieldName = accKind === "party" ? "partyId" : "supplierId";
-    getDocs(query(collection(db, colName), where(fieldName, "==", accountId)))
-      .then((snap) => {
+    setCns(null);
+    setBillErr(null);
+    const nm = String(selectedAccountDoc?.name ?? "");
+    const ar = String(selectedAccountDoc?.areaName ?? "");
+    Promise.all([
+      fetchAccountBills(accKind, accountId, nm, ar),
+      fetchAvailableCNs(accKind, accountId, nm, ar).catch(() => [] as Doc[]),
+    ])
+      .then(([rows, cnRows]) => {
         if (!alive) return;
-        const rows = snap.docs
-          .map((d) => ({ id: d.id, ...d.data() }) as Doc)
-          .filter((b) => (accKind === "party" ? !b.isReturn && SOLD_STATUSES.has(String(b.status)) : true))
-          .sort((a, b) => (toDate(a.billedAt ?? a.billDate ?? a.createdAt)?.getTime() ?? 0) - (toDate(b.billedAt ?? b.billDate ?? b.createdAt)?.getTime() ?? 0));
         setBills(rows);
+        setCns(cnRows);
       })
-      .catch(() => alive && setBills([]));
+      .catch((e: unknown) => {
+        if (!alive) return;
+        setBillErr(e instanceof Error ? e.message : String(e));
+        setBills([]);
+        setCns([]);
+      });
     return () => { alive = false; };
-  }, [accKind, accountId, kind]);
+  }, [accKind, accountId, kind, selectedAccountDoc?.name, selectedAccountDoc?.areaName]);
 
   useEffect(() => {
     if (initialEntry || kind === "contra" || !accountId) {
@@ -1422,12 +1631,6 @@ function ExpenseEntryForm({
     return act(ledgers.data).filter((l) => l.kind !== "expense").map((l) => ({ id: l.id, label: l.name, sub: l.group }));
   }, [accKind, parties.data, suppliers.data, cats, ledgers.data]);
 
-  const selectedAccountDoc = useMemo(() => {
-    if (accKind === "party") return (parties.data ?? []).find((p) => p.id === accountId);
-    if (accKind === "supplier") return (suppliers.data ?? []).find((s) => s.id === accountId);
-    return undefined;
-  }, [accKind, accountId, parties.data, suppliers.data]);
-
   const effectiveDueMap = useMemo(() => {
     if (!bills) return new Map<string, { total: number; paidOther: number; due: number }>();
     const prevEntryAmt = initialEntry ? (Number(initialEntry.amount) || 0) : 0;
@@ -1437,9 +1640,10 @@ function ExpenseEntryForm({
 
   const billDueOf = (b: Doc) => effectiveDueMap.get(b.id) ?? { total: Number(b.total) || 0, paidOther: 0, due: Number(b.total) || 0 };
 
-  const syncAmountFromAllocs = (next: Record<string, number>) => {
-    const sum = Object.values(next).reduce((s, v) => s + (Number(v) || 0), 0);
-    if (sum > 0) setAmountStr(String(Math.round(sum * 100) / 100));
+  const syncAmountFromAllocs = (nextBills: Record<string, number>, nextCns: Record<string, number> = cnAllocs) => {
+    const billSum = Object.values(nextBills).reduce((s, v) => s + (Number(v) || 0), 0);
+    const cnSum = Object.values(nextCns).reduce((s, v) => s + (Number(v) || 0), 0);
+    if (billSum > 0) setAmountStr(String(Math.max(0, Math.round((billSum - cnSum) * 100) / 100)));
   };
 
   const toggleBill = (b: Doc) => {
@@ -1465,8 +1669,35 @@ function ExpenseEntryForm({
     });
   };
 
+  const toggleCn = (c: Doc) => {
+    const { avail } = cnAvailOf(c, prevCnAllocMap);
+    setCnAllocs((prev) => {
+      const cur = prev[c.id] ?? 0;
+      const next = { ...prev };
+      if (cur > 0) delete next[c.id];
+      else if (avail > 0) next[c.id] = avail;
+      syncAmountFromAllocs(billAllocs, next);
+      return next;
+    });
+  };
+
+  const setCnAmt = (cid: string, val: number, maxAvail: number) => {
+    const amt = Math.max(0, Math.min(maxAvail, Math.round((Number(val) || 0) * 100) / 100));
+    setCnAllocs((prev) => {
+      const next = { ...prev };
+      if (amt <= 0) delete next[cid];
+      else next[cid] = amt;
+      syncAmountFromAllocs(billAllocs, next);
+      return next;
+    });
+  };
+
+  const totalAllocated = Math.round(Object.values(billAllocs).reduce((s, v) => s + (Number(v) || 0), 0) * 100) / 100;
+  const totalCnAllocated = Math.round(Object.values(cnAllocs).reduce((s, v) => s + (Number(v) || 0), 0) * 100) / 100;
+  const vatavVal = Math.max(0, Number(vatavStr) || 0);
+
   const autoAllocateOldest = () => {
-    let rem = Math.max(0, Number(amountStr) || 0);
+    let rem = Math.max(0, (Number(amountStr) || 0) + totalCnAllocated + vatavVal);
     if (!(rem > 0) || !bills?.length) return;
     const next: Record<string, number> = {};
     for (const b of bills) {
@@ -1482,18 +1713,14 @@ function ExpenseEntryForm({
     setBillAllocs(next);
   };
 
-  const totalAllocated = Math.round(Object.values(billAllocs).reduce((s, v) => s + (Number(v) || 0), 0) * 100) / 100;
-
-  const vatavVal = Math.max(0, Number(vatavStr) || 0);
-
   const submit = async () => {
-    const amount = Number(amountStr);
-    if (!(amount > 0)) return setErr("Enter a positive amount.");
+    const amount = Math.max(0, Number(amountStr) || 0);
+    if (!(amount > 0) && totalCnAllocated <= 0) return setErr("Enter a positive amount or select a CN to adjust.");
     if (kind !== "contra" && !accountId && !(accKind === "ledger" && accountNameInput.trim())) {
       return setErr(accKind === "expense" ? "Select an expense category." : "Select the account.");
     }
-    if ((accKind === "party" || accKind === "supplier") && totalAllocated > amount + vatavVal + 0.01) {
-      return setErr(`Bill allocations (${inr(totalAllocated)}) exceed Cash/Bank (${inr(amount)}) + Vatav (${inr(vatavVal)}).`);
+    if ((accKind === "party" || accKind === "supplier") && totalAllocated > amount + vatavVal + totalCnAllocated + 0.01) {
+      return setErr(`Bill allocations (${inr(totalAllocated)}) exceed Cash/Bank (${inr(amount)}) + CN (${inr(totalCnAllocated)}) + Vatav (${inr(vatavVal)}).`);
     }
     setBusy(true);
     setErr(null);
@@ -1541,7 +1768,10 @@ function ExpenseEntryForm({
         ...(accKind === "supplier" && kind === "payment" && isAdvance ? { isAdvance: true } : {}),
         ...(!initialEntry && (accKind === "party" || accKind === "supplier") ? { requireApproval } : {}),
         ...(accKind === "party" || accKind === "supplier"
-          ? { billAllocations: (accKind === "supplier" && isAdvance) ? [] : Object.entries(billAllocs).filter(([, v]) => v > 0).map(([id, amt]) => ({ id, amount: amt })) }
+          ? {
+              billAllocations: (accKind === "supplier" && isAdvance) ? [] : Object.entries(billAllocs).filter(([, v]) => v > 0).map(([id, amt]) => ({ id, amount: amt })),
+              cnAllocations: (accKind === "supplier" && isAdvance) ? [] : Object.entries(cnAllocs).filter(([, v]) => v > 0).map(([id, amt]) => ({ id, amount: amt })),
+            }
           : {}),
       };
 
@@ -1590,14 +1820,15 @@ function ExpenseEntryForm({
   const visibleBills = useMemo(() => {
     if (!bills) return [];
     const q = billSearch.trim().toLowerCase();
-    return bills.filter((b) => {
+    const list = bills.filter((b) => {
       if (!showAllBills && !(billDueOf(b).due > 0.01 || (billAllocs[b.id] ?? 0) > 0)) return false;
       if (!q) return true;
       const label = String(b.billNo || (b.orderNo ? `#${b.orderNo}` : "")).toLowerCase();
       return label.includes(q);
     });
+    return newestFirst ? [...list].reverse() : list;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bills, showAllBills, billSearch, billAllocs, effectiveDueMap]);
+  }, [bills, showAllBills, newestFirst, billSearch, billAllocs, effectiveDueMap]);
 
   if (savedReceipt) {
     const waText = buildPaymentWhatsAppText({
@@ -1739,7 +1970,7 @@ function ExpenseEntryForm({
             <SearchSelect
               options={opts}
               value={accountId}
-              onChange={(v) => { setAccountId(v); setBillAllocs({}); setIsAdvance(false); setBillSearch(""); }}
+              onChange={(v) => { setAccountId(v); setBillAllocs({}); setCnAllocs({}); setIsAdvance(false); setBillSearch(""); }}
               placeholder={accKind === "expense" ? "Select expense category…" : accKind === "party" ? "Search sale party…" : accKind === "supplier" ? "Search purchase party…" : "Search ledger…"}
             />
             {accKind === "ledger" && !accountId && <input value={accountNameInput} onChange={(e) => setAccountNameInput(e.target.value)} className="input mt-2" placeholder="…or type an account name" />}
@@ -1777,6 +2008,11 @@ function ExpenseEntryForm({
                       className="h-7 w-28 rounded-lg border border-line bg-white px-2 text-[11px] outline-none focus:border-brand-400"
                     />
                   )}
+                  {bills && bills.length > 1 && (
+                    <button type="button" onClick={() => setNewestFirst((n) => !n)} className="text-[11px] font-semibold text-muted underline">
+                      {newestFirst ? "Newest first" : "Oldest first"}
+                    </button>
+                  )}
                   {bills && bills.length > 0 && (
                     <button type="button" onClick={() => setShowAllBills((s) => !s)} className="text-[11px] font-semibold text-muted underline">
                       {showAllBills ? "Unpaid only" : `Show all (${bills.length})`}
@@ -1789,6 +2025,7 @@ function ExpenseEntryForm({
                   )}
                 </div>
               </div>
+              {billErr && <div className="mb-2 rounded-lg bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700">{billErr}</div>}
               {bills === null ? (
                 <div className="shimmer h-14 rounded-lg" />
               ) : visibleBills.length === 0 ? (
@@ -1837,7 +2074,7 @@ function ExpenseEntryForm({
                             <td className="px-2 py-1.5 font-bold text-brand-700">
                               <div className="flex items-center gap-1.5">
                                 <span>{accKind === "party" ? (b.billNo || `#${b.orderNo}`) : b.billNo}</span>
-                                {!b.source && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">New</span>}
+                                {!String(b.source ?? "").startsWith("NeoSoft") && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">New</span>}
                               </div>
                             </td>
                             <td className="px-2 py-1.5 text-muted">{fmtDate(b.billedAt ?? b.billDate ?? b.createdAt)}</td>
@@ -1861,21 +2098,73 @@ function ExpenseEntryForm({
                   </table>
                 </div>
               )}
-              {totalAllocated > 0 && (
+              {(totalAllocated > 0 || totalCnAllocated > 0) && (
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-emerald-700">
                   <span>
-                    Settled across {Object.keys(billAllocs).length} bill(s): {inr(totalAllocated)}
-                    {Number(amountStr) > totalAllocated + 0.01 && <span className="text-muted"> · On-account: {inr(Number(amountStr) - totalAllocated)}</span>}
+                    Settled: {inr(totalAllocated)}
+                    {totalCnAllocated > 0 && <span className="text-violet-700"> · CN Adjusted: {inr(totalCnAllocated)}</span>}
+                    {(Number(amountStr) || 0) + totalCnAllocated > totalAllocated + 0.01 && <span className="text-muted"> · On-account: {inr((Number(amountStr) || 0) + totalCnAllocated - totalAllocated)}</span>}
                   </span>
-                  {Number(amountStr) > 0 && totalAllocated > Number(amountStr) + 0.01 && (
+                  {totalAllocated > (Number(amountStr) || 0) + totalCnAllocated + 0.01 && (
                     <button
                       type="button"
-                      onClick={() => setVatavStr(String(Math.round((totalAllocated - Number(amountStr)) * 100) / 100))}
+                      onClick={() => setVatavStr(String(Math.round((totalAllocated - (Number(amountStr) || 0) - totalCnAllocated) * 100) / 100))}
                       className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-200"
                     >
-                      Set bill diff {inr(totalAllocated - Number(amountStr))} as Vatav
+                      Set bill diff {inr(totalAllocated - (Number(amountStr) || 0) - totalCnAllocated)} as Vatav
                     </button>
                   )}
+                </div>
+              )}
+
+              {/* Open Credit / Debit Notes (Manual CN Setup) */}
+              {cns && cns.some((c) => cnAvailOf(c, prevCnAllocMap).avail > 0.01 || (cnAllocs[c.id] ?? 0) > 0) && (
+                <div className="mt-2.5 border-t border-line pt-2.5">
+                  <div className="mb-1.5 flex items-center justify-between text-[11px] font-extrabold tracking-wide text-violet-700 uppercase">
+                    <span>{accKind === "party" ? "Credit Notes · Sale Return (CN Setup)" : "Debit Notes · Purchase Return (CN Setup)"}</span>
+                    {totalCnAllocated > 0 && <span className="font-bold">Adjusted: {inr(totalCnAllocated)}</span>}
+                  </div>
+                  <div className="max-h-40 overflow-auto rounded-lg border border-violet-200 bg-white">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-violet-100 bg-violet-50/70 text-left text-violet-900">
+                          <th className="px-2 py-1"></th>
+                          <th className="px-2 py-1">CN No</th>
+                          <th className="px-2 py-1">Date</th>
+                          <th className="px-2 py-1">Type</th>
+                          <th className="px-2 py-1 text-right">CN Bal</th>
+                          <th className="px-2 py-1 text-right">Adjust ₹</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-violet-50">
+                        {cns.filter((c) => cnAvailOf(c, prevCnAllocMap).avail > 0.01 || (cnAllocs[c.id] ?? 0) > 0).map((c) => {
+                          const { avail } = cnAvailOf(c, prevCnAllocMap);
+                          const picked = cnAllocs[c.id] ?? 0;
+                          return (
+                            <tr key={c.id} className={clsx(picked > 0 && "bg-violet-50/50")}>
+                              <td className="px-2 py-1"><input type="checkbox" checked={picked > 0} onChange={() => toggleCn(c)} className="size-3.5 accent-violet-600" /></td>
+                              <td className="px-2 py-1 font-bold text-violet-700">{c.billNo || `#${c.orderNo}`}</td>
+                              <td className="px-2 py-1 text-muted">{fmtDate(c.billedAt ?? c.billDate ?? c.createdAt)}</td>
+                              <td className="px-2 py-1 capitalize text-muted">{c.returnType || "return"}</td>
+                              <td className="px-2 py-1 text-right font-semibold text-emerald-700 tabular-nums">{inr(avail)}</td>
+                              <td className="px-2 py-1 text-right">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={avail}
+                                  step="0.01"
+                                  value={picked || ""}
+                                  placeholder="0"
+                                  onChange={(e) => setCnAmt(c.id, Number(e.target.value), avail)}
+                                  className="w-24 rounded border border-line px-2 py-1 text-right font-bold tabular-nums outline-none focus:border-violet-400"
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
             </div>
@@ -1884,8 +2173,8 @@ function ExpenseEntryForm({
       )}
 
       <label>
-        <span className="label">Amount ₹ *</span>
-        <input type="number" step="0.01" min={0.01} required value={amountStr} onChange={(e) => setAmountStr(e.target.value)} className="input text-lg font-bold" autoFocus={!initialEntry} />
+        <span className="label">{totalCnAllocated > 0 ? "Cash / Bank Amount ₹ (0 if full CN)" : "Amount ₹ *"}</span>
+        <input type="number" step="0.01" min={totalCnAllocated > 0 ? 0 : 0.01} required={totalCnAllocated <= 0} value={amountStr} onChange={(e) => setAmountStr(e.target.value)} className="input text-lg font-bold" autoFocus={!initialEntry} />
       </label>
       <label><span className="label">Date</span><DateInput value={dateStr} onChange={(v) => v && setDateStr(v)} required /></label>
       {kind !== "contra" && (

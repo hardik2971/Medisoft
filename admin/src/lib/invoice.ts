@@ -50,29 +50,33 @@ export async function printInvoice(o: Doc) {
   }
 
   const items = (o.items ?? []) as Doc[];
+  const isRet = !!o.isReturn;
   const isIgst = !!p.gstNo && c.stateCode && String(p.gstNo).slice(0, 2) !== String(c.stateCode);
   const rows = items.map((it, i) => {
-    const gross = it.gross ?? (Number(it.qty) || 0) * (Number(it.rate) || 0);
-    const taxable = it.taxable ?? gross - (Number(it.discount) || 0);
+    const qtyVal = isRet ? Math.abs(Number(it.qty) || 0) : (Number(it.qty) || 0);
+    const grossVal = Math.abs(it.gross ?? qtyVal * (Number(it.rate) || 0));
+    const taxableVal = Math.abs(it.taxable ?? grossVal - Math.abs(Number(it.discount) || 0));
+    const gstVal = Math.abs(Number(it.gst) || 0);
+    const amtVal = Math.abs(Number(it.amount) || 0);
     const alloc = Array.isArray(it.alloc) && it.alloc.length > 1 ? it.alloc : null;
     const expCell = alloc ? alloc.map((a: Doc) => esc(fmtExpiry(a.expiry))).filter(Boolean).join("<br/>") : esc(fmtExpiry(it.expiry));
     const batchCell = alloc ? alloc.map((a: Doc) => `${esc(a.batchNo)} (${a.qty})`).join("<br/>") : esc(it.batchNo);
     return `<tr>
       <td>${i + 1}</td><td class="l"><b>${esc(it.productName)}</b></td><td>${esc(it.hsn)}</td><td>${esc((it.mfg || "").split(" ")[0])}</td><td>${esc(it.packing)}</td>
-      <td>${expCell}</td><td>${batchCell}</td><td class="r">${m2(it.mrp)}</td><td class="r">${it.qty}</td><td class="r">${it.free || ""}</td>
-      <td class="r">${m2(it.rate)}</td><td class="r">${m2(gross)}</td><td class="r">${m2(it.discPct)}</td><td class="r">${m2(taxable)}</td>
-      <td class="r">${m2(it.gstPct)}</td><td class="r">${m2(it.gst)}</td><td class="r"><b>${m2(it.amount)}</b></td></tr>`;
+      <td>${expCell}</td><td>${batchCell}</td><td class="r">${m2(it.mrp)}</td><td class="r">${qtyVal}</td><td class="r">${it.free || ""}</td>
+      <td class="r">${m2(it.rate)}</td><td class="r">${m2(grossVal)}</td><td class="r">${m2(it.discPct)}</td><td class="r">${m2(taxableVal)}</td>
+      <td class="r">${m2(it.gstPct)}</td><td class="r">${m2(gstVal)}</td><td class="r"><b>${m2(amtVal)}</b></td></tr>`;
   }).join("");
-  const taxable = items.reduce((s, it) => s + (Number(it.taxable ?? (Number(it.gross) || 0) - (Number(it.discount) || 0)) || 0), 0);
-  const gst = Number(o.gst) || items.reduce((s, it) => s + (Number(it.gst) || 0), 0);
+  const taxable = Math.abs(items.reduce((s, it) => s + (Number(it.taxable ?? (Number(it.gross) || 0) - (Number(it.discount) || 0)) || 0), 0));
+  const gst = Math.abs(Number(o.gst) || items.reduce((s, it) => s + (Number(it.gst) || 0), 0));
   const slabs = new Map<number, { taxable: number; gst: number }>();
   items.forEach((it) => {
     const k = Number(it.gstPct) || 0, cur = slabs.get(k) ?? { taxable: 0, gst: 0 };
-    cur.taxable += Number(it.taxable ?? (Number(it.gross) || 0) - (Number(it.discount) || 0)) || 0;
-    cur.gst += Number(it.gst) || 0;
+    cur.taxable += Math.abs(Number(it.taxable ?? (Number(it.gross) || 0) - (Number(it.discount) || 0)) || 0);
+    cur.gst += Math.abs(Number(it.gst) || 0);
     slabs.set(k, cur);
   });
-  const total = Number(o.total) || taxable + gst;
+  const total = Math.abs(Number(o.total) || taxable + gst);
   const roundOff = Math.round(total) - total;
   const date = toDate(o.billedAt ?? o.createdAt);
   const terms = String(c.terms ?? "").split("\n").filter(Boolean);
@@ -102,7 +106,7 @@ td{padding:4px;border-bottom:1px solid #e2e8f0;text-align:center;font-size:10.5p
 <div class="pt"><div class="small">Bill to</div><h2>${esc(o.partyName)}</h2><div>${esc(p.address || "")}${p.areaName ? `, ${esc(p.areaName)}` : ""}</div>
 <div>${p.mobile ? `Ph: ${esc(p.mobile)}` : ""}</div><div><b>GSTIN:</b> ${esc(p.gstNo || "—")} &nbsp; <b>PAN:</b> ${esc(p.panNo || "—")}</div>
 <div><b>DL No.:</b> ${esc([p.dlNo1, p.dlNo2].filter(Boolean).join(", ") || "—")}</div></div></div>
-<div class="meta"><div>TAX INVOICE &nbsp;·&nbsp; Inv. No.: ${esc(o.billNo || "#" + o.orderNo)} / Credit &nbsp;·&nbsp; Deliver by: ${esc(o.mrName || "")}</div>
+<div class="meta"><div>${isRet ? "SALE RETURN / CREDIT NOTE" : "TAX INVOICE"} &nbsp;·&nbsp; Inv. No.: ${esc(o.billNo || "#" + o.orderNo)}${isRet ? ` · ${esc(String(o.returnType || "normal").toUpperCase())}` : " / Credit"} &nbsp;·&nbsp; Deliver by: ${esc(o.mrName || "")}</div>
 <div>Date: ${date ? fmtDate(date) : ""}</div><div>Outstanding: ₹${m2(p.outstanding)}</div></div>
 <table><thead><tr><th>Sr</th><th style="text-align:left">Product</th><th>HSN</th><th>Mfg</th><th>Pack</th><th>Exp</th><th>Batch</th><th class="r">MRP</th><th class="r">Qty</th><th class="r">Free</th><th class="r">Rate</th><th class="r">Amount</th><th class="r">Disc%</th><th class="r">Taxable</th><th class="r">GST%</th><th class="r">GST Amt</th><th class="r">Net Amt</th></tr></thead>
 <tbody>${rows}</tbody></table>
@@ -116,6 +120,78 @@ ${out.length ? `<div style="margin-top:8px"><b>Outstanding bills</b><table>${out
 ${o.remarks ? `<div class="small" style="margin-top:6px"><b>Remarks:</b> ${esc(o.remarks)}</div>` : ""}</div>
 <div><table class="tot"><tr><td>Taxable</td><td class="r">${m2(taxable)}</td></tr><tr><td>GST</td><td class="r">${m2(gst)}</td></tr>
 <tr><td>Round off</td><td class="r">${m2(roundOff)}</td></tr><tr><td class="grand">Net amount</td><td class="r grand">₹${m2(Math.round(total))}</td></tr></table>
+<div class="small" style="margin-top:4px">Rupees ${words(total)} only</div>
+<div class="sign">For, ${esc(c.companyName || "")}<br><br><span class="small">Authorised signatory</span></div></div>
+</div></div>
+<script>setTimeout(()=>window.print(),350)</script></body></html>`);
+  win.document.close();
+}
+
+/** Opens a print-ready Purchase Return / Debit Note with positive figures. */
+export async function printPurchaseReturn(p: Doc) {
+  const win = window.open("", "_blank");
+  if (!win) throw new Error("Allow pop-ups to print the purchase return bill.");
+  win.document.write("<p style='font-family:sans-serif;padding:24px'>Preparing purchase return…</p>");
+
+  const [setS, supS] = await Promise.all([
+    getDoc(doc(db, "settings", "invoice")),
+    p.supplierId ? getDoc(doc(db, "suppliers", p.supplierId)) : Promise.resolve(null),
+  ]);
+  const c = (setS.data() ?? {}) as Record<string, any>;
+  const s = (supS?.data() ?? {}) as Record<string, any>;
+  const items = (p.items ?? []) as Doc[];
+  const rows = items.map((it, i) => {
+    const qtyVal = Math.abs(Number(it.qty) || 1);
+    const grossVal = Math.abs(it.gross ?? qtyVal * (Number(it.rate) || 0));
+    const taxableVal = Math.abs(it.taxable ?? grossVal - Math.abs(Number(it.discount) || 0));
+    const gstVal = Math.abs(Number(it.gst) || 0);
+    const amtVal = Math.abs(Number(it.amount) || taxableVal + gstVal);
+    return `<tr>
+      <td>${i + 1}</td><td class="l"><b>${esc(it.productName)}</b>${it.isCharge ? " <span class='small'>(Charge)</span>" : ""}</td>
+      <td>${esc(it.packing)}</td><td>${esc(fmtExpiry(it.expiry))}</td><td>${esc(it.batchNo)}</td>
+      <td class="r">${it.mrp ? m2(it.mrp) : "—"}</td><td class="r">${qtyVal}</td>
+      <td class="r">${m2(it.rate)}</td><td class="r">${m2(it.discPct)}</td><td class="r">${m2(taxableVal)}</td>
+      <td class="r">${m2(it.gstPct)}</td><td class="r">${m2(gstVal)}</td><td class="r"><b>${m2(amtVal)}</b></td></tr>`;
+  }).join("");
+
+  const taxable = Math.abs(Number(p.taxable) || items.reduce((acc, it) => acc + Math.abs(Number(it.taxable) || 0), 0));
+  const gst = Math.abs(Number(p.gst) || items.reduce((acc, it) => acc + Math.abs(Number(it.gst) || 0), 0));
+  const total = Math.abs(Number(p.total) || taxable + gst);
+  const dt = toDate(p.billDate ?? p.createdAt);
+
+  win.document.open();
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Purchase Return ${esc(p.billNo)} · ${esc(p.supplierName)}</title>
+<style>
+@page{size:A4 landscape;margin:8mm}
+*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#0f172a;margin:0}
+.wrap{border:1.5px solid #4c1d95;border-radius:6px;overflow:hidden}
+.top{display:grid;grid-template-columns:1.25fr 1fr;border-bottom:1.5px solid #4c1d95}
+.co{padding:10px 12px;background:linear-gradient(135deg,#f5f3ff,#ecfdf5)}
+.co h1{margin:0;font-size:22px;color:#4c1d95}
+.pt{padding:10px 12px;border-left:1.5px solid #4c1d95}.pt h2{margin:0 0 2px;font-size:14px}
+.meta{display:grid;grid-template-columns:1fr auto auto;gap:12px;padding:6px 12px;background:#4c1d95;color:#fff;font-weight:bold}
+table{width:100%;border-collapse:collapse}th{background:#f1f5f9;font-size:10px;border-bottom:1px solid #94a3b8;padding:5px 4px}
+td{padding:4px;border-bottom:1px solid #e2e8f0;text-align:center;font-size:10.5px}td.l{text-align:left}td.r,th.r{text-align:right}
+.bottom{display:grid;grid-template-columns:1.4fr 1fr;border-top:1.5px solid #4c1d95}.bottom>div{padding:8px 12px}.bottom>div+div{border-left:1px solid #cbd5e1}
+.tot td{border:none;padding:2px 4px}.grand{font-size:18px;font-weight:bold;color:#4c1d95}
+.small{font-size:10px;color:#475569}.sign{text-align:right;margin-top:26px;font-weight:bold}
+@media screen{body{background:#e2e8f0;padding:20px}.wrap{background:#fff;max-width:1180px;margin:auto;box-shadow:0 10px 40px rgba(0,0,0,.15)}}
+</style></head><body><div class="wrap">
+<div class="top"><div class="co"><h1>${esc(c.companyName || "")}</h1>
+<div>${esc(c.address || "")}</div><div>${c.phone ? `Ph: ${esc(c.phone)}` : ""}</div>
+<div><b>GSTIN:</b> ${esc(c.gstNo || "")} &nbsp; <b>DL No.:</b> ${esc(c.dlNo || "")}</div></div>
+<div class="pt"><div class="small">Return to supplier</div><h2>${esc(p.supplierName)}</h2>
+<div>${esc([s.address, s.city, s.state].filter(Boolean).join(", "))}</div>
+<div>${s.mobile ? `Ph: ${esc(s.mobile)}` : ""}</div><div><b>GSTIN:</b> ${esc(s.gstNo || "—")}</div></div></div>
+<div class="meta"><div>PURCHASE RETURN / DEBIT NOTE &nbsp;·&nbsp; Bill No.: ${esc(p.billNo)}</div>
+<div>Type: ${esc(String(p.returnType || "damaged").toUpperCase())}</div><div>Date: ${dt ? fmtDate(dt) : ""}</div></div>
+<table><thead><tr><th>Sr</th><th style="text-align:left">Product / Charge</th><th>Pack</th><th>Exp</th><th>Batch</th><th class="r">MRP</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Disc%</th><th class="r">Taxable</th><th class="r">GST%</th><th class="r">GST Amt</th><th class="r">Net Amt</th></tr></thead>
+<tbody>${rows}</tbody></table>
+<div class="bottom">
+<div><b>Total lines: ${items.length}</b> &nbsp; Qty: ${items.reduce((acc, it) => acc + Math.abs(Number(it.qty) || 1), 0)}
+${p.remarks ? `<div class="small" style="margin-top:6px"><b>Remarks:</b> ${esc(p.remarks)}</div>` : ""}</div>
+<div><table class="tot"><tr><td>Taxable</td><td class="r">${m2(taxable)}</td></tr><tr><td>GST</td><td class="r">${m2(gst)}</td></tr>
+<tr><td class="grand">Net return bill</td><td class="r grand">₹${m2(total)}</td></tr></table>
 <div class="small" style="margin-top:4px">Rupees ${words(total)} only</div>
 <div class="sign">For, ${esc(c.companyName || "")}<br><br><span class="small">Authorised signatory</span></div></div>
 </div></div>

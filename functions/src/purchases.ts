@@ -276,7 +276,7 @@ export const deletePurchase = onCall(async (req) => {
 
     const supSnap = supplierId ? await tx.get(db.doc(`suppliers/${supplierId}`)) : null;
     const pids = !isImported ? [...new Set(items.map((i) => str(i.productId)).filter(Boolean))] : [];
-    const bIds = !isImported ? [...new Set(items.map((i) => batchDocId(str(i.productId), str(i.batchNo).toUpperCase())))] : [];
+    const bIds = !isImported ? [...new Set(items.filter((i) => str(i.productId) && str(i.batchNo)).map((i) => batchDocId(str(i.productId), str(i.batchNo).toUpperCase())))] : [];
     const prodSnaps = pids.length ? await tx.getAll(...pids.map((id) => db.doc(`products/${id}`))) : [];
     const bSnaps = bIds.length ? await tx.getAll(...bIds.map((id) => db.doc(`batches/${id}`))) : [];
 
@@ -287,10 +287,14 @@ export const deletePurchase = onCall(async (req) => {
       const bDelta = new Map<string, number>();
       const pDelta = new Map<string, number>();
       for (const it of items) {
+        const pid = str(it.productId);
+        if (!pid) continue;
         const q = num(it.qty) + num(it.free);
-        const bid = batchDocId(str(it.productId), str(it.batchNo).toUpperCase());
-        bDelta.set(bid, (bDelta.get(bid) ?? 0) - q);
-        pDelta.set(str(it.productId), (pDelta.get(str(it.productId)) ?? 0) - q);
+        if (str(it.batchNo)) {
+          const bid = batchDocId(pid, str(it.batchNo).toUpperCase());
+          bDelta.set(bid, (bDelta.get(bid) ?? 0) - q);
+        }
+        pDelta.set(pid, (pDelta.get(pid) ?? 0) - q);
       }
       for (const [bid, d] of bDelta.entries()) {
         if (d !== 0 && existingBatches.has(bid)) tx.update(db.doc(`batches/${bid}`), { stock: FieldValue.increment(d), updatedAt: FieldValue.serverTimestamp() });
@@ -299,7 +303,11 @@ export const deletePurchase = onCall(async (req) => {
         if (d !== 0 && existingProds.has(pid)) tx.update(db.doc(`products/${pid}`), { stock: FieldValue.increment(d) });
       }
     }
-    if (supSnap?.exists) {
+    if (pur.isReturn && pur.cnMode === "manual") {
+      if (num(pur.cnUsedAmount) > 0.01) {
+        throw new HttpsError("failed-precondition", "This purchase return CN is already adjusted in a payment — edit or delete that payment first.");
+      }
+    } else if (supSnap?.exists) {
       tx.update(supSnap.ref, { outstanding: FieldValue.increment(-num(pur.total)) });
     }
     writeAuditLog(tx, {
@@ -356,28 +364,47 @@ export const savePurchaseReturn = onCall(async (req) => {
   const d = (req.data ?? {}) as Record<string, unknown>;
   const supplierId = str(d.supplierId);
   const returnType = d.returnType === "expired" ? "expired" : "damaged";
-  const billNo = str(d.billNo).slice(0, 40) || `PR-${Date.now().toString().slice(-5)}`;
+  const billNoIn = str(d.billNo).slice(0, 40);
   const billDate = d.billDate ? new Date(num(d.billDate, Date.now())) : new Date();
   const remarks = str(d.remarks).slice(0, 300);
   const rawItems = (Array.isArray(d.items) ? d.items : []) as Array<Record<string, unknown>>;
   if (!supplierId) throw new HttpsError("invalid-argument", "Select purchase party.");
-  if (!rawItems.length) throw new HttpsError("invalid-argument", "Add at least one item.");
+  if (!rawItems.length) throw new HttpsError("invalid-argument", "Add at least one item or charge.");
 
   const result = await db.runTransaction(async (tx) => {
     const supRef = db.doc(`suppliers/${supplierId}`);
-    const supSnap = await tx.get(supRef);
+    const counterRef = db.doc("counters/purchaseReturns");
+    const [supSnap, counterSnap] = await Promise.all([
+      tx.get(supRef),
+      billNoIn ? Promise.resolve(null) : tx.get(counterRef),
+    ]);
     if (!supSnap.exists) throw new HttpsError("not-found", "Supplier not found.");
     const sup = supSnap.data()!;
+    const retNo = num(counterSnap?.data()?.next, 1);
+    const billNo = billNoIn || `PR-${retNo}`;
 
     const pids = [...new Set(rawItems.map((i) => str(i.productId)).filter(Boolean))];
-    const prodSnaps = await tx.getAll(...pids.map((id) => db.doc(`products/${id}`)));
+    const prodSnaps = pids.length ? await tx.getAll(...pids.map((id) => db.doc(`products/${id}`))) : [];
     const prods = new Map(prodSnaps.filter((s) => s.exists).map((s) => [s.id, s.data()!]));
-    const bIds = [...new Set(rawItems.map((i) => batchDocId(str(i.productId), str(i.batchNo).toUpperCase())).filter(Boolean))];
+    const bIds = [...new Set(rawItems.filter((i) => str(i.productId) && str(i.batchNo)).map((i) => batchDocId(str(i.productId), str(i.batchNo).toUpperCase())))];
     const bSnaps = bIds.length ? await tx.getAll(...bIds.map((id) => db.doc(`batches/${id}`))) : [];
     const existingBatches = new Set(bSnaps.filter((s) => s.exists).map((s) => s.id));
 
     const lines = rawItems.map((it) => {
       const pid = str(it.productId);
+      const isCharge = it.isCharge === true || !pid;
+      if (isCharge) {
+        const desc = str(it.productName || it.description || it.name).slice(0, 120) || "Other Charge";
+        const qty = Math.max(1, Math.floor(num(it.qty, 1)));
+        const rate = round2(Math.max(0, num(it.rate)));
+        const gstPct = Math.max(0, num(it.gstPct, 0));
+        const gross = qty * rate, taxable = gross, gst = (taxable * gstPct) / 100;
+        return {
+          productId: "", productName: desc, packing: "", batchNo: "", expiry: "",
+          isCharge: true, qty: -qty, free: 0, rate, mrp: 0, discPct: 0, gstPct,
+          gross: -round2(gross), discount: 0, taxable: -round2(taxable), gst: -round2(gst), amount: -round2(taxable + gst),
+        };
+      }
       const p = prods.get(pid);
       if (!p) throw new HttpsError("not-found", `Product ${pid} not found.`);
       const qty = Math.max(1, Math.floor(num(it.qty)));
@@ -389,15 +416,17 @@ export const savePurchaseReturn = onCall(async (req) => {
       return {
         productId: pid, productName: str(p.name), packing: str(p.packing),
         batchNo: bNo, expiry: expiryLabel(str(it.expiry)) || str(it.expiry),
-        qty: -qty, free: 0, rate, mrp: num(it.mrp, num(p.mrp)), discPct, gstPct,
+        isCharge: false, qty: -qty, free: 0, rate, mrp: num(it.mrp, num(p.mrp)), discPct, gstPct,
         gross: -round2(gross), discount: -round2(disc), taxable: -round2(taxable), gst: -round2(gst), amount: -round2(taxable + gst),
       };
     });
 
     const total = round2(lines.reduce((s, l) => s + l.amount, 0));
     const purRef = db.collection("purchases").doc();
+    if (counterSnap) tx.set(counterRef, { next: retNo + 1 }, { merge: true });
 
     for (const l of lines) {
+      if (l.isCharge || !l.productId) continue;
       const q = Math.abs(l.qty);
       tx.update(db.doc(`products/${l.productId}`), { stock: FieldValue.increment(-q) });
       const bid = batchDocId(l.productId, l.batchNo);
@@ -408,16 +437,18 @@ export const savePurchaseReturn = onCall(async (req) => {
     tx.set(purRef, {
       supplierId, supplierName: str(sup.name), billNo, billDate: Timestamp.fromDate(billDate),
       isReturn: true, returnType,
-      items: lines, productIds: [...new Set(lines.map((l) => l.productId))],
+      items: lines, productIds: [...new Set(lines.map((l) => l.productId).filter(Boolean))],
       gross: round2(lines.reduce((s, l) => s + l.gross, 0)),
       discount: round2(lines.reduce((s, l) => s + l.discount, 0)),
       taxable: round2(lines.reduce((s, l) => s + l.taxable, 0)),
       gst: round2(lines.reduce((s, l) => s + l.gst, 0)),
       rawTotal: total, roundOff: false, total,
+      cnMode: "manual",
+      cnAmount: Math.abs(total),
+      cnUsedAmount: 0,
       remarks, source: "Purchase return",
       createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp(),
     });
-    tx.update(supRef, { outstanding: FieldValue.increment(total) });
     writeAuditLog(tx, {
       vouchType: "PR",
       bookCode: "PURRET",

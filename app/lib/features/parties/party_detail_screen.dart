@@ -302,13 +302,13 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
   List<({SalesOrder order, double due})> _effectiveUnpaidBills(List<SalesOrder> orders, double partyOutstanding) {
     final sold = orders.where((o) => o.status.isSold && o.total > 0).toList()
       ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-    final raw = <({SalesOrder order, double due})>[];
+    final raw = <({SalesOrder order, double due, bool isImported})>[];
     var rawSum = 0.0;
     for (final o in sold) {
       final diff = o.total - o.paidAmount;
       final d = diff > 0 ? diff : 0.0;
       if (d > 0.01) {
-        raw.add((order: o, due: d));
+        raw.add((order: o, due: d, isImported: o.source.startsWith('NeoSoft')));
         rawSum += d;
       }
     }
@@ -316,8 +316,8 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
     var credit = rawSum > netOut ? rawSum - netOut : 0.0;
     final effective = <({SalesOrder order, double due})>[];
     for (final b in raw) {
-      if (credit <= 0.01) {
-        effective.add(b);
+      if (!b.isImported || credit <= 0.01) {
+        effective.add((order: b.order, due: b.due));
       } else if (credit >= b.due) {
         credit -= b.due;
       } else {
@@ -325,7 +325,7 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
         credit = 0;
       }
     }
-    return effective;
+    return effective.reversed.toList();
   }
 
   Future<void> _receivePayment(BuildContext context, Party p) async {
