@@ -1,7 +1,7 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
-import { caller, db, HttpsError, istDayKey, istMonthKey, num, requireAdmin, round2, str, Timestamp } from "./common";
+import { caller, db, HttpsError, istDayKey, istMonthKey, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
 import { bookAccount, entryBase } from "./books";
 
 interface InItem { productId: string; batchId?: string; qty: number; free: number; discPct: number; rate?: number; customRate?: boolean; ptrToNet?: boolean }
@@ -419,6 +419,22 @@ export const placeOrder = onCall(async (req) => {
       });
     });
 
+    writeAuditLog(tx, {
+      vouchType: existing?.isReturn ? "SR" : "SL",
+      bookCode: str(existing?.bookCode) || (party.gstNo ? "SLTICAS" : "SLRETA"),
+      invoiceNo: str(existing?.billNo) || `#${orderNo}`,
+      docId: orderRef.id,
+      entryType: existing ? "Edit" : "Add",
+      partyName: str(party.name),
+      amount: total,
+      ...(existing ? { prevAmount: num(existing.total) } : {}),
+      note: existing ? `Bill edited (${finalLines.length} items)` : `Order placed (${finalLines.length} items)`,
+      invDate: createdAt instanceof Timestamp ? createdAt : Timestamp.fromDate(created),
+      userId: me.uid,
+      userName: me.name,
+      machineName: me.isAdmin ? "Admin Web" : "Salesman App",
+    });
+
     return { orderId: orderRef.id, orderNo, total };
   });
 
@@ -575,6 +591,21 @@ export const setOrderStatus = onCall(async (req) => {
       ...update, status, statusBy: me.uid, statusAt: FieldValue.serverTimestamp(),
       timeline: FieldValue.arrayUnion({ status, at: Timestamp.now(), by: me.name, note: [note, transport && `Transport: ${transport}`, lrNo && `LR: ${lrNo}`].filter(Boolean).join(" · ") }),
     });
+    writeAuditLog(tx, {
+      vouchType: o.isReturn ? "SR" : "SL",
+      bookCode: str(o.bookCode) || "SLTICAS",
+      invoiceNo: str(update.billNo ?? o.billNo) || `#${num(o.orderNo)}`,
+      docId: orderId,
+      entryType: "Edit",
+      partyName: str(o.partyName),
+      amount: num(o.total),
+      prevAmount: num(o.total),
+      note: `Status -> ${status}${note ? ` (${note})` : ""}`,
+      invDate: (update.billedAt as Timestamp | undefined) ?? (o.createdAt as Timestamp | undefined),
+      userId: me.uid,
+      userName: me.name,
+      machineName: me.isAdmin ? "Admin Web" : "Salesman App",
+    });
   });
   return { ok: true };
 });
@@ -646,6 +677,19 @@ export const recordPayment = onCall(async (req) => {
       createdAt: FieldValue.serverTimestamp(),
       createdBy: me.name,
     });
+    writeAuditLog(tx, {
+      vouchType: book === "cash" ? "CB" : "BK",
+      bookCode: book === "cash" ? "CASH" : "BANK",
+      invoiceNo: payRef.id.slice(-6).toUpperCase(),
+      docId: payRef.id,
+      entryType: "Add",
+      partyName: str(p.data()!.name),
+      amount,
+      note: `Receipt (${mode})${requireApproval ? " [Pending]" : ""}`,
+      userId: me.uid,
+      userName: me.name,
+      machineName: me.isAdmin ? "Admin Web" : "Salesman App",
+    });
   });
   return { paymentId: payRef.id, approval: requireApproval ? "pending" : "approved", billAllocations: savedAllocs };
 });
@@ -700,6 +744,20 @@ export const deleteOrder = onCall(async (req) => {
     if ((wasSold || o.isReturn) && partySnap?.exists) {
       tx.update(partySnap.ref, { outstanding: FieldValue.increment(-num(o.total)) });
     }
+    writeAuditLog(tx, {
+      vouchType: o.isReturn ? "SR" : "SL",
+      bookCode: str(o.bookCode) || "SLTICAS",
+      invoiceNo: str(o.billNo) || `#${num(o.orderNo)}`,
+      docId: orderId,
+      entryType: "Delete",
+      partyName: str(o.partyName),
+      amount: 0,
+      prevAmount: num(o.total),
+      note: `Deleted ${o.isReturn ? "Sales Return" : "Sales Order"}`,
+      invDate: (o.billedAt as Timestamp | undefined) ?? (o.createdAt as Timestamp | undefined),
+      userId: me.uid,
+      userName: me.name,
+    });
     tx.delete(ref);
   });
   return { ok: true };
@@ -841,6 +899,19 @@ export const saveSaleReturn = onCall(async (req) => {
       itemCount: retLines.length,
       createdAt: FieldValue.serverTimestamp(),
       createdBy: me.name,
+    });
+    writeAuditLog(tx, {
+      vouchType: "SR",
+      bookCode: "SLTICR",
+      invoiceNo: billNo,
+      docId: retRef.id,
+      entryType: "Add",
+      partyName: str(party.name),
+      amount: Math.abs(total),
+      note: `Sales Return (${orderReturnType})`,
+      invDate: createdAt,
+      userId: me.uid,
+      userName: me.name,
     });
     return { orderId: retRef.id, billNo, total };
   });

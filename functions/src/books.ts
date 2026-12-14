@@ -2,7 +2,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { onDocumentCreated, onDocumentDeleted, onDocumentUpdated } from "firebase-functions/v2/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
-import { caller, db, HttpsError, istDayKey, num, requireAdmin, round2, str, Timestamp } from "./common";
+import { caller, db, HttpsError, istDayKey, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
 
 /**
  * Cash Book & Bank Book — two separate books, each with its own receipts / payments and balance.
@@ -198,6 +198,19 @@ export const postBookEntry = onCall(async (req) => {
     }
     if (!accountName) throw new HttpsError("invalid-argument", "Select or enter the account.");
     tx.set(ref, { ...entry, accountName });
+    writeAuditLog(tx, {
+      vouchType: book === "cash" ? "CB" : "BK",
+      bookCode: str(acc.name) || (book === "cash" ? "CASH" : "BANK"),
+      invoiceNo: common.voucherNo || ref.id.slice(-6).toUpperCase(),
+      docId: ref.id,
+      entryType: "Add",
+      partyName: accountName,
+      amount,
+      note: `${type} (${kind})`,
+      invDate: date,
+      userId: me.uid,
+      userName: me.name,
+    });
   });
   return { id: ref.id };
 });
@@ -394,6 +407,20 @@ export const updateBookEntry = onCall(async (req) => {
       expenseId: expenseId || FieldValue.delete(),
       updatedAt: FieldValue.serverTimestamp(), updatedBy: me.name,
     });
+    writeAuditLog(tx, {
+      vouchType: book === "cash" ? "CB" : "BK",
+      bookCode: str(acc.name) || (book === "cash" ? "CASH" : "BANK"),
+      invoiceNo: str(old.voucherNo) || id.slice(-6).toUpperCase(),
+      docId: id,
+      entryType: "Edit",
+      partyName: accountName,
+      amount,
+      prevAmount: oldAmt,
+      note: `Book entry edited (${type})`,
+      invDate: date,
+      userId: me.uid,
+      userName: me.name,
+    });
   });
   return { ok: true };
 });
@@ -405,6 +432,7 @@ export const updateReceipt = onCall(async (req) => {
   const d = (req.data ?? {}) as Record<string, unknown>;
   const id = str(d.id);
   const amount = round2(num(d.amount));
+  const vatavAmount = Math.max(0, round2(num(d.vatavAmount)));
   const mode = str(d.mode) || "Cash";
   const reference = str(d.reference).slice(0, 100);
   const date = new Date(num(d.date, Date.now()));
@@ -464,13 +492,29 @@ export const updateReceipt = onCall(async (req) => {
       tx.update(bookSnap.ref, {
         ...entryBase(book, str(bookSnap.data()!.accountBookId), "receipt", amount, date),
         mode, chequeNo: reference, billAllocations: billAllocs,
+        vatavAmount: vatavAmount || FieldValue.delete(),
         updatedAt: FieldValue.serverTimestamp(), updatedBy: me.name,
       });
     }
     tx.update(pRef, {
       amount, mode, reference, date: Timestamp.fromDate(date),
       billAllocations: billAllocs,
+      vatavAmount: vatavAmount || FieldValue.delete(),
       updatedAt: FieldValue.serverTimestamp(), updatedBy: me.name,
+    });
+    writeAuditLog(tx, {
+      vouchType: "RCP",
+      bookCode: str(old.book) === "bank" ? "BANK" : "CASH",
+      invoiceNo: id.slice(-6).toUpperCase(),
+      docId: id,
+      entryType: "Edit",
+      partyName: str(old.partyName),
+      amount,
+      prevAmount: num(old.amount),
+      note: `Receipt edited (${mode})`,
+      invDate: date,
+      userId: me.uid,
+      userName: me.name,
     });
   });
   return { ok: true };
@@ -506,6 +550,20 @@ export const deleteReceipt = onCall(async (req) => {
       });
     }
     if (bookSnap?.exists) tx.delete(bookSnap.ref);
+    writeAuditLog(tx, {
+      vouchType: "RCP",
+      bookCode: str(old.book) === "bank" ? "BANK" : "CASH",
+      invoiceNo: id.slice(-6).toUpperCase(),
+      docId: id,
+      entryType: "Delete",
+      partyName: str(old.partyName),
+      amount: 0,
+      prevAmount: num(old.amount),
+      note: "Receipt deleted",
+      invDate: old.date as Timestamp | undefined,
+      userId: me.uid,
+      userName: me.name,
+    });
     tx.delete(pRef);
   });
   return { ok: true };
@@ -640,6 +698,20 @@ export const deleteBookEntry = onCall(async (req) => {
     if (e.supplierPaymentId) tx.delete(db.doc(`supplierPayments/${e.supplierPaymentId}`));
     if (e.expenseId) tx.delete(db.doc(`expenses/${e.expenseId}`));
     if (e.contraId) tx.delete(db.doc(`bookEntries/${e.contraId}`));
+    writeAuditLog(tx, {
+      vouchType: e.book === "bank" ? "BK" : "CB",
+      bookCode: e.book === "bank" ? "BANK" : "CASH",
+      invoiceNo: str(e.voucherNo) || id.slice(-6).toUpperCase(),
+      docId: id,
+      entryType: "Delete",
+      partyName: str(e.accountName),
+      amount: 0,
+      prevAmount: amount,
+      note: `Deleted ${str(e.type)} entry`,
+      invDate: e.date as Timestamp | undefined,
+      userId: me.uid,
+      userName: me.name,
+    });
     tx.delete(ref);
   });
   return { ok: true };

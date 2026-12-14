@@ -137,7 +137,15 @@ export function downloadCsv(filename: string, rows: Record<string, unknown>[], c
 const xmlEsc = (v: unknown) =>
   String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-/** Exports an Excel-compatible SpreadsheetML workbook (.xls). */
+/** Downloads any object/array as pretty JSON (e.g. Govt GSTR-1 JSON). */
+export function downloadJson(filename: string, data: unknown) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: filename.endsWith(".json") ? filename : `${filename}.json` });
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/** Exports an Excel-compatible SpreadsheetML workbook (.xls), preserving group/subtotal/highlight rows when present. */
 export function downloadExcel(
   filename: string,
   sheetTitle: string,
@@ -147,18 +155,38 @@ export function downloadExcel(
   const cols = columns ?? Object.keys(rows[0] ?? {}).map((k) => ({ key: k, label: k }));
   const head = cols.map((c) => `<Cell ss:StyleID="hdr"><Data ss:Type="String">${xmlEsc(c.label)}</Data></Cell>`).join("");
   const body = rows.map((r) => {
+    const kind = String(r._kind ?? "row");
+    const hl = String(r._highlight ?? "");
+    if (kind === "group" || kind === "sub") {
+      const styleId = kind === "group" ? "grp" : "sub";
+      return `<Row><Cell ss:StyleID="${styleId}" ss:MergeAcross="${Math.max(0, cols.length - 1)}"><Data ss:Type="String">${xmlEsc(r._groupTitle ?? "")}</Data></Cell></Row>`;
+    }
+    const styleAttr =
+      kind === "grand" ? ` ss:StyleID="tot"`
+      : kind === "subtotal" ? ` ss:StyleID="subtot"`
+      : hl === "yellow" ? ` ss:StyleID="hlYellow"`
+      : hl === "red" ? ` ss:StyleID="hlRed"`
+      : "";
     const cells = cols.map((c) => {
       const raw = r[c.key];
       const isNum = typeof raw === "number" && Number.isFinite(raw);
       return isNum
-        ? `<Cell><Data ss:Type="Number">${raw}</Data></Cell>`
-        : `<Cell><Data ss:Type="String">${xmlEsc(raw == null ? "" : raw)}</Data></Cell>`;
+        ? `<Cell${styleAttr}><Data ss:Type="Number">${raw}</Data></Cell>`
+        : `<Cell${styleAttr}><Data ss:Type="String">${xmlEsc(raw == null ? "" : raw)}</Data></Cell>`;
     }).join("");
     return `<Row>${cells}</Row>`;
   }).join("");
   const xml = `<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?>
 <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
-<Styles><Style ss:ID="hdr"><Font ss:Bold="1"/><Interior ss:Color="#E2E8F0" ss:Pattern="Solid"/></Style></Styles>
+<Styles>
+<Style ss:ID="hdr"><Font ss:Bold="1"/><Interior ss:Color="#E2E8F0" ss:Pattern="Solid"/></Style>
+<Style ss:ID="grp"><Font ss:Bold="1" ss:Color="#0C4A6E"/><Interior ss:Color="#E0F2FE" ss:Pattern="Solid"/></Style>
+<Style ss:ID="sub"><Font ss:Bold="1"/><Interior ss:Color="#FEF3C7" ss:Pattern="Solid"/></Style>
+<Style ss:ID="subtot"><Font ss:Bold="1"/><Interior ss:Color="#F1F5F9" ss:Pattern="Solid"/></Style>
+<Style ss:ID="tot"><Font ss:Bold="1"/><Interior ss:Color="#CBD5E1" ss:Pattern="Solid"/></Style>
+<Style ss:ID="hlYellow"><Interior ss:Color="#FEF08A" ss:Pattern="Solid"/></Style>
+<Style ss:ID="hlRed"><Interior ss:Color="#FECACA" ss:Pattern="Solid"/></Style>
+</Styles>
 <Worksheet ss:Name="${xmlEsc(sheetTitle.slice(0, 31) || "Sheet1")}"><Table><Row>${head}</Row>${body}</Table></Worksheet></Workbook>`;
   const url = URL.createObjectURL(new Blob([xml], { type: "application/vnd.ms-excel;charset=utf-8" }));
   const a = Object.assign(document.createElement("a"), { href: url, download: filename.endsWith(".xls") ? filename : `${filename}.xls` });
@@ -166,34 +194,82 @@ export function downloadExcel(
   URL.revokeObjectURL(url);
 }
 
-/** Opens a print-ready A4 PDF view with summary cards and optional data table. */
+/** Opens a print-ready A4 PDF view with summary cards, grouped/highlighted rows, or two-sided T-accounts. */
 export function printPdfReport(opts: {
   title: string;
   subtitle?: string;
+  headerMeta?: Array<{ label: string; value: string }>;
   summary?: Array<{ label: string; value: string }>;
   columns?: Array<{ key: string; label: string; align?: "right" }>;
-  rows?: Array<Record<string, string>>;
+  rows?: Array<Record<string, unknown>>;
+  tAccount?: {
+    sections: Array<{
+      title: string;
+      leftTitle: string;
+      rightTitle: string;
+      leftRows: Array<{ label: string; amount: number; bold?: boolean }>;
+      rightRows: Array<{ label: string; amount: number; bold?: boolean }>;
+      leftTotal: number;
+      rightTotal: number;
+    }>;
+  };
 }) {
   const win = window.open("", "_blank");
   if (!win) throw new Error("Allow pop-ups to export PDF.");
+  const metaHtml = (opts.headerMeta ?? []).length
+    ? `<div class="meta">${opts.headerMeta!.map((m) => `<span><b>${xmlEsc(m.label)}:</b> ${xmlEsc(m.value)}</span>`).join("")}</div>`
+    : "";
   const sumHtml = (opts.summary ?? []).length
     ? `<div class="cards">${opts.summary!.map((s) => `<div class="card"><div class="lbl">${xmlEsc(s.label)}</div><div class="val">${xmlEsc(s.value)}</div></div>`).join("")}</div>`
     : "";
-  const tableHtml = opts.columns?.length && opts.rows
-    ? `<table><thead><tr>${opts.columns.map((c) => `<th class="${c.align === "right" ? "r" : ""}">${xmlEsc(c.label)}</th>`).join("")}</tr></thead><tbody>${opts.rows.map((r) => `<tr>${opts.columns!.map((c) => `<td class="${c.align === "right" ? "r" : ""}">${xmlEsc(r[c.key] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table>`
-    : "";
+  let bodyHtml = "";
+  if (opts.tAccount?.sections?.length) {
+    bodyHtml = opts.tAccount.sections.map((sec) => {
+      const n = Math.max(sec.leftRows.length, sec.rightRows.length);
+      const trs = Array.from({ length: n }, (_, i) => {
+        const l = sec.leftRows[i];
+        const r = sec.rightRows[i];
+        return `<tr>
+          <td class="${l?.bold ? "b" : ""}">${l ? xmlEsc(l.label) : ""}</td>
+          <td class="r ${l?.bold ? "b" : ""}">${l ? xmlEsc(l.amount.toFixed(2)) : ""}</td>
+          <td class="${r?.bold ? "b" : ""}">${r ? xmlEsc(r.label) : ""}</td>
+          <td class="r ${r?.bold ? "b" : ""}">${r ? xmlEsc(r.amount.toFixed(2)) : ""}</td>
+        </tr>`;
+      }).join("");
+      return `<h3 class="sec">${xmlEsc(sec.title)}</h3><table><thead><tr><th>${xmlEsc(sec.leftTitle)}</th><th class="r">Amount</th><th>${xmlEsc(sec.rightTitle)}</th><th class="r">Amount</th></tr></thead><tbody>${trs}<tr class="tot"><td class="b">Total</td><td class="r b">${sec.leftTotal.toFixed(2)}</td><td class="b">Total</td><td class="r b">${sec.rightTotal.toFixed(2)}</td></tr></tbody></table>`;
+    }).join("");
+  } else if (opts.columns?.length && opts.rows) {
+    const colSpan = opts.columns.length;
+    const bodyRows = opts.rows.map((r) => {
+      if (r._kind === "group") return `<tr class="grp"><td colspan="${colSpan}">${xmlEsc(r._groupTitle ?? "")}</td></tr>`;
+      if (r._kind === "sub") return `<tr class="sub"><td colspan="${colSpan}">${xmlEsc(r._groupTitle ?? r.description ?? r.accountName ?? "")}</td></tr>`;
+      const cls = [
+        r._kind === "subtotal" ? "subtot" : r._kind === "grand" ? "tot" : "",
+        r._highlight === "yellow" ? "hly" : r._highlight === "red" ? "hlr" : "",
+      ].filter(Boolean).join(" ");
+      return `<tr class="${cls}">${opts.columns!.map((c) => `<td class="${c.align === "right" ? "r" : ""}">${xmlEsc(r[c.key] ?? "")}</td>`).join("")}</tr>`;
+    }).join("");
+    bodyHtml = `<table><thead><tr>${opts.columns.map((c) => `<th class="${c.align === "right" ? "r" : ""}">${xmlEsc(c.label)}</th>`).join("")}</tr></thead><tbody>${bodyRows}</tbody></table>`;
+  }
   win.document.open();
   win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${xmlEsc(opts.title)}</title>
 <style>
 @page{size:A4 landscape;margin:10mm}
 *{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#0f172a;margin:0;padding:16px}
-h1{margin:0;font-size:18px;color:#0c4a6e}.sub{color:#475569;margin-bottom:12px;font-size:12px}
-.cards{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
-.card{border:1px solid #cbd5e1;border-radius:8px;padding:8px 14px;background:#f8fafc;min-width:140px}
-.lbl{font-size:10px;text-transform:uppercase;color:#64748b;font-weight:bold}.val{font-size:15px;font-weight:bold;margin-top:2px}
-table{width:100%;border-collapse:collapse}th{background:#f1f5f9;border-bottom:1.5px solid #94a3b8;padding:6px;text-align:left;font-size:10.5px}
-td{border-bottom:1px solid #e2e8f0;padding:5px 6px}th.r,td.r{text-align:right}
-</style></head><body><h1>MEDIPORT PHARMA PVT. LTD. · ${xmlEsc(opts.title)}</h1>${opts.subtitle ? `<div class="sub">${xmlEsc(opts.subtitle)}</div>` : ""}${sumHtml}${tableHtml}
+h1{margin:0;font-size:17px;color:#0c4a6e}.sub{color:#475569;margin-bottom:8px;font-size:11.5px}
+.meta{display:flex;flex-wrap:wrap;gap:14px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:7px 12px;margin-bottom:10px;font-size:11px}
+.cards{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px}
+.card{border:1px solid #cbd5e1;border-radius:8px;padding:7px 12px;background:#f8fafc;min-width:130px}
+.lbl{font-size:9.5px;text-transform:uppercase;color:#64748b;font-weight:bold}.val{font-size:14px;font-weight:bold;margin-top:2px}
+h3.sec{margin:14px 0 6px;font-size:13px;color:#0c4a6e;text-transform:uppercase}
+table{width:100%;border-collapse:collapse;margin-bottom:10px}th{background:#f1f5f9;border:1px solid #94a3b8;padding:5px 6px;text-align:left;font-size:10px}
+td{border:1px solid #cbd5e1;padding:4px 6px}th.r,td.r{text-align:right}.b{font-weight:bold}
+tr.grp td{background:#dbeafe;color:#1e3a8a;font-weight:bold;font-size:11px}
+tr.sub td{background:#ffedd5;color:#7c2d12;font-weight:bold}
+tr.subtot td{background:#f1f5f9;font-weight:bold}
+tr.tot td{background:#cbd5e1;font-weight:bold}
+tr.hly td{background:#fef08a}tr.hlr td{background:#fee2e2}
+</style></head><body><h1>MEDIPORT PHARMA PVT. LTD. · ${xmlEsc(opts.title)}</h1>${opts.subtitle ? `<div class="sub">${xmlEsc(opts.subtitle)}</div>` : ""}${metaHtml}${sumHtml}${bodyHtml}
 <script>setTimeout(()=>window.print(),200);</script></body></html>`);
   win.document.close();
 }

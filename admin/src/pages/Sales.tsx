@@ -1,11 +1,11 @@
 import clsx from "clsx";
 import { collection, getDocs, query, where } from "firebase/firestore";
 import { motion } from "framer-motion";
-import { CheckCircle2, ChevronDown, ChevronRight, FileText, HandCoins, MessageCircle, Pencil, Plus, Receipt, RotateCcw, ShoppingCart, Trash2, Wallet, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, FileText, HandCoins, MessageCircle, Pencil, Plus, Receipt, ReceiptText, RotateCcw, ShoppingCart, Trash2, Wallet, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
-import { BillPaymentModal, PendingPaymentApprovals } from "./Accounts";
+import { BillPaymentModal, computeEffectiveBillDues, PendingPaymentApprovals } from "./Accounts";
 
 import { DataTable, DateRange, type Column } from "../components/DataTable";
 import { DateInput } from "../components/DateInput";
@@ -745,20 +745,37 @@ export function Receipts() {
         }
         footer={(r) => <span className="font-semibold text-ink">Total {inr(r.filter((p) => approvalOf(p) !== "rejected").reduce((s, p) => s + (Number(p.amount) || 0), 0))}</span>} />
       <BillPaymentModal open={payOpen} mode="party" onClose={() => setPayOpen(false)} onDone={(m) => { setPayOpen(false); setToast(m); refresh(); }} />
-      <ReceiptEditModal receipt={editPay} onClose={() => setEditPay(null)} onDone={(m) => { setEditPay(null); setToast(m); refresh(); }} />
+      <ReceiptEditModal receipt={editPay} party={editPay ? partyBy.get(editPay.partyId) : undefined} onClose={() => setEditPay(null)} onDone={(m) => { setEditPay(null); setToast(m); refresh(); }} />
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
   );
 }
 
-function ReceiptEditModal({ receipt, onClose, onDone }: { receipt: Doc | null; onClose: () => void; onDone: (m: string) => void }) {
+const SOLD_ORDER_STATUSES = new Set(["billed", "ready", "dispatched", "delivered"]);
+
+function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | null; party?: Doc; onClose: () => void; onDone: (m: string) => void }) {
   const [amount, setAmount] = useState("");
   const [vatav, setVatav] = useState("");
   const [mode, setMode] = useState("Cash");
   const [reference, setReference] = useState("");
   const [dateStr, setDateStr] = useState(iso(new Date()));
+  const [bills, setBills] = useState<Doc[] | null>(null);
+  const [showAllBills, setShowAllBills] = useState(false);
+  const [billSearch, setBillSearch] = useState("");
+  const [billAllocs, setBillAllocs] = useState<Record<string, number>>({});
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  const prevAllocMap = useMemo(() => {
+    const m = new Map<string, number>();
+    if (Array.isArray(receipt?.billAllocations)) {
+      for (const a of receipt.billAllocations as Array<Record<string, unknown>>) {
+        const bid = String(a.billId ?? "");
+        if (bid) m.set(bid, Number(a.amount) || 0);
+      }
+    }
+    return m;
+  }, [receipt]);
 
   useEffect(() => {
     if (!receipt) return;
@@ -768,24 +785,128 @@ function ReceiptEditModal({ receipt, onClose, onDone }: { receipt: Doc | null; o
     setReference(String(receipt.reference ?? ""));
     const dt = toDate(receipt.date);
     setDateStr(dt ? iso(dt) : iso(new Date()));
+    setShowAllBills(false);
+    setBillSearch("");
+    const initAllocs: Record<string, number> = {};
+    if (Array.isArray(receipt.billAllocations)) {
+      for (const a of receipt.billAllocations as Array<Record<string, unknown>>) {
+        const bid = String(a.billId ?? "");
+        const amt = Number(a.amount) || 0;
+        if (bid && amt > 0) initAllocs[bid] = amt;
+      }
+    }
+    setBillAllocs(initAllocs);
     setErr(null);
-  }, [receipt]);
+
+    const targetPartyId = String(receipt.partyId || party?.id || "");
+    if (!targetPartyId) {
+      setBills([]);
+      return;
+    }
+    let alive = true;
+    setBills(null);
+    getDocs(query(collection(db, "orders"), where("partyId", "==", targetPartyId)))
+      .then((snap) => {
+        if (!alive) return;
+        const rows = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as Doc)
+          .filter((b) => !b.isReturn && SOLD_ORDER_STATUSES.has(String(b.status)))
+          .sort((a, b) => (toDate(a.billedAt ?? a.billDate ?? a.createdAt)?.getTime() ?? 0) - (toDate(b.billedAt ?? b.billDate ?? b.createdAt)?.getTime() ?? 0));
+        setBills(rows);
+      })
+      .catch(() => alive && setBills([]));
+    return () => { alive = false; };
+  }, [receipt, party?.id]);
+
+  const effectiveDueMap = useMemo(() => {
+    if (!bills || !receipt) return new Map<string, { total: number; paidOther: number; due: number }>();
+    const ledgerOs = party ? (Number(party.outstanding) || 0) + (Number(receipt.amount) || 0) : undefined;
+    return computeEffectiveBillDues(bills, prevAllocMap, ledgerOs);
+  }, [bills, party, prevAllocMap, receipt]);
+
+  const billDueOf = (b: Doc) => effectiveDueMap.get(b.id) ?? { total: Number(b.total) || 0, paidOther: 0, due: Number(b.total) || 0 };
+
+  const visibleBills = useMemo(() => {
+    if (!bills) return [];
+    const q = billSearch.trim().toLowerCase();
+    return bills.filter((b) => {
+      if (!showAllBills && !((billAllocs[b.id] ?? 0) > 0 || (prevAllocMap.get(b.id) ?? 0) > 0 || billDueOf(b).due > 0.01)) return false;
+      if (!q) return true;
+      const label = String(b.billNo || (b.orderNo ? `#${b.orderNo}` : "")).toLowerCase();
+      return label.includes(q);
+    });
+  }, [bills, showAllBills, billSearch, billAllocs, prevAllocMap, effectiveDueMap]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const totalAllocated = Math.round(Object.values(billAllocs).reduce((s, v) => s + (Number(v) || 0), 0) * 100) / 100;
+  const amtNum = Number(amount) || 0;
+  const vatavNum = Math.max(0, Number(vatav) || 0);
+
+  const syncAmountFromAllocs = (next: Record<string, number>) => {
+    const sum = Object.values(next).reduce((s, v) => s + (Number(v) || 0), 0);
+    if (sum > 0) setAmount(String(Math.round(sum * 100) / 100));
+  };
+
+  const toggleBill = (b: Doc) => {
+    const { due } = billDueOf(b);
+    setBillAllocs((prev) => {
+      const cur = prev[b.id] ?? 0;
+      const next = { ...prev };
+      if (cur > 0) delete next[b.id];
+      else next[b.id] = due > 0 ? due : (Number(b.total) || 0);
+      syncAmountFromAllocs(next);
+      return next;
+    });
+  };
+
+  const setBillAmt = (bid: string, val: number) => {
+    const clean = Math.max(0, Math.round((Number(val) || 0) * 100) / 100);
+    setBillAllocs((prev) => {
+      const next = { ...prev };
+      if (clean <= 0) delete next[bid];
+      else next[bid] = clean;
+      syncAmountFromAllocs(next);
+      return next;
+    });
+  };
+
+  const autoAllocateOldest = () => {
+    let rem = Math.max(0, amtNum);
+    if (!(rem > 0) || !bills?.length) return;
+    const next: Record<string, number> = {};
+    for (const b of bills) {
+      if (rem <= 0) break;
+      const { due } = billDueOf(b);
+      if (due <= 0) continue;
+      const q = Math.min(due, Math.round(rem * 100) / 100);
+      if (q > 0) {
+        next[b.id] = q;
+        rem = Math.round((rem - q) * 100) / 100;
+      }
+    }
+    setBillAllocs(next);
+  };
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!receipt) return;
-    const amt = Number(amount);
-    if (!(amt > 0)) return setErr("Enter a positive amount.");
+    if (!(amtNum > 0)) return setErr("Enter a positive amount.");
+    if (totalAllocated > amtNum + vatavNum + 0.01) {
+      return setErr(`Bill allocations (${inr(totalAllocated)}) exceed Receipt (${inr(amtNum)}) + Vatav (${inr(vatavNum)}).`);
+    }
     setBusy(true);
     setErr(null);
     try {
+      const allocList = Object.entries(billAllocs)
+        .filter(([, a]) => a > 0)
+        .map(([id, a]) => ({ id, amount: Math.round(a * 100) / 100 }));
       await api("updateReceipt", {
         id: receipt.id,
-        amount: amt,
-        vatavAmount: Math.max(0, Number(vatav) || 0),
+        amount: amtNum,
+        vatavAmount: vatavNum,
         mode,
         reference: reference.trim(),
         date: new Date(dateStr + "T12:00:00+05:30").getTime(),
+        billAllocations: allocList,
       });
       notifyChanged("payments", "bookEntries", "parties", "orders");
       onDone("Receipt updated");
@@ -811,10 +932,16 @@ function ReceiptEditModal({ receipt, onClose, onDone }: { receipt: Doc | null; o
   };
 
   return (
-    <Modal open={!!receipt} onClose={onClose} title={receipt ? `Edit receipt · ${receipt.partyName}` : "Edit receipt"}>
+    <Modal
+      open={!!receipt}
+      onClose={onClose}
+      width={820}
+      title={receipt ? `Edit receipt · ${receipt.partyName}` : "Edit receipt"}
+      subtitle={party ? `Current party outstanding: ${inr(party.outstanding)}` : "Complete bill-wise receipt & settlement details"}
+    >
       {receipt && (
         <form onSubmit={save} className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <label><span className="label">Amount ₹ *</span><input type="number" step="0.01" min={0.01} required className="input font-bold" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
             <label><span className="label">Vatav (bill diff ₹)</span><input type="number" step="0.01" min={0} className="input" value={vatav} onChange={(e) => setVatav(e.target.value)} placeholder="0" /></label>
             <label><span className="label">Date</span><DateInput value={dateStr} onChange={(v) => v && setDateStr(v)} required /></label>
@@ -823,8 +950,136 @@ function ReceiptEditModal({ receipt, onClose, onDone }: { receipt: Doc | null; o
                 {["Cash", "UPI", "NEFT", "RTGS", "IMPS", "Cheque", "Bank"].map((m) => <option key={m}>{m}</option>)}
               </select>
             </label>
-            <label><span className="label">Reference / cheque no.</span><input className="input" value={reference} onChange={(e) => setReference(e.target.value)} /></label>
+            <label className="sm:col-span-2"><span className="label">Reference / cheque no.</span><input className="input" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="UTR / Cheque / note…" /></label>
           </div>
+
+          {/* Complete Bill-Wise Settlement Panel */}
+          <div className="rounded-xl border border-line bg-slate-50/70 p-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-brand-700 uppercase">
+                <ReceiptText className="size-3.5" /> Complete Bill-Wise Settlement ({visibleBills.length} bills)
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {bills && bills.length > 4 && (
+                  <input
+                    value={billSearch}
+                    onChange={(e) => setBillSearch(e.target.value)}
+                    placeholder="Filter bill no…"
+                    className="h-7 w-28 rounded-lg border border-line bg-white px-2 text-[11px] outline-none focus:border-brand-400"
+                  />
+                )}
+                {bills && bills.length > 0 && (
+                  <button type="button" onClick={() => setShowAllBills((s) => !s)} className="text-[11px] font-semibold text-muted underline">
+                    {showAllBills ? "Settled & unpaid only" : `Show all party bills (${bills.length})`}
+                  </button>
+                )}
+                {amtNum > 0 && bills && bills.length > 0 && (
+                  <button type="button" onClick={autoAllocateOldest} className="rounded-lg border border-brand-200 bg-white px-2.5 py-1 text-[11px] font-bold text-brand-700 hover:bg-brand-50">
+                    Auto-allocate oldest
+                  </button>
+                )}
+                {Object.keys(billAllocs).length > 0 && (
+                  <button type="button" onClick={() => setBillAllocs({})} className="rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-muted hover:text-ink">
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {bills === null ? (
+              <div className="shimmer h-20 rounded-lg" />
+            ) : visibleBills.length === 0 ? (
+              <div className="py-2 text-xs text-muted">No open or settled sale bills found for this party — receipt is on-account.</div>
+            ) : (
+              <div className="max-h-72 overflow-auto rounded-lg border border-line bg-white">
+                <table className="w-full text-xs">
+                  <thead className="sticky top-0 z-10 bg-slate-50">
+                    <tr className="border-b border-line text-left text-muted">
+                      <th className="px-2 py-1.5" title="Settle all visible bills">
+                        <input
+                          type="checkbox"
+                          checked={visibleBills.length > 0 && visibleBills.every((b) => (billAllocs[b.id] ?? 0) > 0)}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              const allNext: Record<string, number> = {};
+                              visibleBills.forEach((b) => {
+                                const d = billDueOf(b).due;
+                                if (d > 0) allNext[b.id] = d;
+                              });
+                              setBillAllocs(allNext);
+                              syncAmountFromAllocs(allNext);
+                            } else {
+                              setBillAllocs({});
+                            }
+                          }}
+                          className="size-3.5 accent-emerald-600"
+                        />
+                      </th>
+                      <th className="px-2 py-1.5">Bill No</th>
+                      <th className="px-2 py-1.5">Date</th>
+                      <th className="px-2 py-1.5 text-right">Bill Amt</th>
+                      <th className="px-2 py-1.5 text-right">Other Paid</th>
+                      <th className="px-2 py-1.5 text-right">Due</th>
+                      <th className="px-2 py-1.5 text-right">Settled ₹</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {visibleBills.map((b) => {
+                      const { total, paidOther, due } = billDueOf(b);
+                      const picked = billAllocs[b.id] ?? 0;
+                      const wasOriginal = (prevAllocMap.get(b.id) ?? 0) > 0;
+                      return (
+                        <tr key={b.id} className={clsx(picked > 0 ? "bg-emerald-50/50" : "hover:bg-slate-50")}>
+                          <td className="px-2 py-1.5">
+                            <input type="checkbox" checked={picked > 0} onChange={() => toggleBill(b)} className="size-3.5 accent-emerald-600" />
+                          </td>
+                          <td className="px-2 py-1.5 font-bold text-brand-700">
+                            <div className="flex items-center gap-1.5">
+                              <span>{b.billNo || `#${b.orderNo}`}</span>
+                              {!b.source && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">New</span>}
+                              {wasOriginal && <Badge color="amber">In receipt</Badge>}
+                            </div>
+                          </td>
+                          <td className="px-2 py-1.5 text-muted">{fmtDate(b.billedAt ?? b.billDate ?? b.createdAt)}</td>
+                          <td className="px-2 py-1.5 text-right tabular-nums">{inr(total)}</td>
+                          <td className="px-2 py-1.5 text-right text-muted tabular-nums">{paidOther > 0 ? inr(paidOther) : "—"}</td>
+                          <td className="px-2 py-1.5 text-right font-semibold text-rose-600 tabular-nums">{inr(due)}</td>
+                          <td className="px-2 py-1.5 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={picked || ""}
+                              placeholder="0"
+                              onChange={(e) => setBillAmt(b.id, Number(e.target.value))}
+                              className="w-24 rounded border border-line px-2 py-1 text-right font-bold tabular-nums outline-none focus:border-brand-400"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold">
+              <span className="text-emerald-700">
+                Settled across {Object.keys(billAllocs).length} bill(s): <b>{inr(totalAllocated)}</b>
+                {amtNum > totalAllocated + 0.01 && <span className="text-muted"> · On-account: {inr(amtNum - totalAllocated)}</span>}
+              </span>
+              {amtNum > 0 && totalAllocated > amtNum + 0.01 && (
+                <button
+                  type="button"
+                  onClick={() => setVatav(String(Math.round((totalAllocated - amtNum) * 100) / 100))}
+                  className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-200"
+                >
+                  Set bill diff {inr(totalAllocated - amtNum)} as Vatav
+                </button>
+              )}
+            </div>
+          </div>
+
           {err && <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700">{err}</div>}
           <div className="flex gap-2 border-t border-line pt-3">
             <button type="button" disabled={busy} onClick={del} className="btn-danger"><Trash2 className="size-4" /> Delete</button>

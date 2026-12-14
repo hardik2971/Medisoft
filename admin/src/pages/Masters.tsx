@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { collection, doc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where } from "firebase/firestore";
-import { ShieldBan, ShieldCheck, Building2, MapPinned, MapPinPlus, MessageCircle, Package, Pencil, Percent, ShoppingCart, Stethoscope, Store, UserCog, UserPlus } from "lucide-react";
+import { ShieldBan, ShieldCheck, Building2, Eye, EyeOff, KeyRound, MapPinned, MapPinPlus, MessageCircle, Package, Pencil, Percent, ShoppingCart, Stethoscope, Store, UserCog, UserPlus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
@@ -673,11 +673,24 @@ export function Team() {
   const products = useCollection("products");
   const settingsQ = useCollection("settings");
   const [create, setCreate] = useState(false);
+  const [showCreatePw, setShowCreatePw] = useState(false);
+  const [createErr, setCreateErr] = useState<string | null>(null);
+  const [credUser, setCredUser] = useState<Doc | null>(null);
+  const [credName, setCredName] = useState("");
+  const [credUsername, setCredUsername] = useState("");
+  const [credPassword, setCredPassword] = useState("");
+  const [credEmail, setCredEmail] = useState("");
+  const [credMobile, setCredMobile] = useState("");
+  const [credRole, setCredRole] = useState("mr");
+  const [credActive, setCredActive] = useState(true);
+  const [showCredPw, setShowCredPw] = useState(false);
+  const [credErr, setCredErr] = useState<string | null>(null);
   const [configUser, setConfigUser] = useState<Doc | null>(null);
   const [cfgOnlySelectedCos, setCfgOnlySelectedCos] = useState(false);
   const [cfgCompanies, setCfgCompanies] = useState<string[]>([]);
   const [cfgCanBill, setCfgCanBill] = useState(false);
   const [cfgCanAdvance, setCfgCanAdvance] = useState(false);
+  const [cfgCommPct, setCfgCommPct] = useState("5");
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const aMap = byId(areas.data);
@@ -698,6 +711,61 @@ export function Team() {
     setCfgCompanies(Array.isArray(r.allowedCompanies) ? r.allowedCompanies.map(String) : []);
     setCfgCanBill(r.canGenerateBill === true);
     setCfgCanAdvance(r.canAdvanceStage === true);
+    setCfgCommPct(String(u.commissionPct ?? 5));
+  };
+
+  const openCredentials = (u: Doc) => {
+    setCredUser(u);
+    setCredName(String(u.name ?? ""));
+    setCredUsername(String(u.username ?? ""));
+    setCredPassword("");
+    setCredEmail(String(u.email ?? ""));
+    setCredMobile(String(u.mobile ?? ""));
+    setCredRole(String(u.role ?? "mr"));
+    setCredActive(u.active !== false);
+    setShowCredPw(false);
+    setCredErr(null);
+  };
+
+  const saveCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!credUser) return;
+    setCredErr(null);
+    const uname = credUsername.trim().toLowerCase();
+    if (!uname || /\s/.test(uname) || uname.includes("@")) {
+      setCredErr("Username is required and cannot contain spaces or @.");
+      return;
+    }
+    if (credUser.hasLogin === false && credPassword.length < 6) {
+      setCredErr("Set a password (min 6 characters) to activate this salesman's login.");
+      return;
+    }
+    if (credPassword && credPassword.length < 6) {
+      setCredErr("New password must be at least 6 characters.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api("updateUser", {
+        uid: credUser.id,
+        name: credName.trim(),
+        username: uname,
+        mobile: credMobile.trim(),
+        role: credRole,
+        active: credActive,
+        ...(credEmail.trim() ? { email: credEmail.trim().toLowerCase() } : {}),
+        ...(credPassword ? { password: credPassword } : {}),
+      });
+      invalidate("users");
+      refresh();
+      const label = credUser.hasLogin === false && credPassword ? `Login created for ${credName.trim()} (@${uname})` : `Updated login for ${credName.trim()} (@${uname})`;
+      setCredUser(null);
+      setToast(label);
+    } catch (err: unknown) {
+      setCredErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const saveAccessConfig = async () => {
@@ -713,8 +781,13 @@ export function Team() {
         canGenerateBill: cfgCanBill,
         canAdvanceStage: cfgCanAdvance,
       };
-      await setDoc(doc(db, "settings", "saleControls"), { mrRules: existingRules, updatedAt: serverTimestamp() }, { merge: true });
+      await Promise.all([
+        setDoc(doc(db, "settings", "saleControls"), { mrRules: existingRules, updatedAt: serverTimestamp() }, { merge: true }),
+        api("updateUser", { uid: configUser.id, commissionPct: Number(cfgCommPct) || 0 }),
+      ]);
       notifyChanged("settings");
+      invalidate("users");
+      refresh();
       setConfigUser(null);
       setToast(`Updated access configuration for ${configUser.name}`);
     } catch (e: unknown) {
@@ -725,8 +798,25 @@ export function Team() {
   };
 
   const cols: Column<Doc>[] = [
-    { key: "name", label: "Name", render: (u) => <div className="flex items-center gap-3"><Avatar name={u.name} size={32} /><div><div className="font-semibold">{u.name}</div><div className="text-xs text-muted">@{u.username}</div></div></div> },
+    {
+      key: "name",
+      label: "Name",
+      render: (u) => (
+        <div className="flex items-center gap-3">
+          <Avatar name={u.name} size={32} />
+          <div>
+            <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+              <span>{u.name}</span>
+              {u.hasLogin === false && <Badge color="amber">No login</Badge>}
+              {u.active === false && <Badge color="red">Disabled</Badge>}
+            </div>
+            <div className="text-xs text-muted">@{u.username || "—"}</div>
+          </div>
+        </div>
+      ),
+    },
     { key: "role", label: "Role", render: (u) => <Badge color={u.role === "admin" || u.role === "superadmin" ? "amber" : u.role === "manager" ? "blue" : "green"}>{u.role}</Badge> },
+    { key: "commissionPct", label: "Comm %", align: "right", value: (u) => Number(u.commissionPct ?? 5), render: (u) => u.role === "admin" || u.role === "superadmin" ? "—" : <Badge color="violet">{Number(u.commissionPct ?? 5).toFixed(1)}%</Badge> },
     { key: "mobile", label: "Mobile" },
     {
       key: "companies",
@@ -771,42 +861,124 @@ export function Team() {
     {
       key: "actions",
       label: "",
-      render: (u) => u.role !== "admin" && u.role !== "superadmin" && (
-        <button type="button" className="rounded-lg bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-700 hover:bg-brand-100" onClick={(e) => { e.stopPropagation(); openAccessConfig(u); }}>
-          Configure
-        </button>
+      render: (u) => (
+        <div className="flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            title="Create or change username & password"
+            className={clsx(
+              "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold",
+              u.hasLogin === false ? "bg-amber-100 text-amber-800 hover:bg-amber-200" : "bg-slate-100 text-ink hover:bg-slate-200",
+            )}
+            onClick={(e) => { e.stopPropagation(); openCredentials(u); }}
+          >
+            <KeyRound className="size-3.5" />
+            {u.hasLogin === false ? "Set login" : "Login"}
+          </button>
+          {u.role !== "admin" && u.role !== "superadmin" && (
+            <button type="button" className="rounded-lg bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-700 hover:bg-brand-100" onClick={(e) => { e.stopPropagation(); openAccessConfig(u); }}>
+              Configure
+            </button>
+          )}
+        </div>
       ),
     },
   ];
   const submit = async (f: FormData) => {
+    setCreateErr(null);
     setBusy(true);
     try {
-      await api("createUser", Object.fromEntries(["name", "username", "email", "mobile", "password", "role"].map((k) => [k, String(f.get(k) ?? "")])));
+      await api("createUser", { ...Object.fromEntries(["name", "username", "email", "mobile", "password", "role"].map((k) => [k, String(f.get(k) ?? "")])), commissionPct: Number(f.get("commissionPct")) || 5 });
       setCreate(false);
-      setToast("User created");
+      setShowCreatePw(false);
+      setToast("User login created");
       invalidate("users");
       refresh();
-    } catch (e: any) {
-      setToast(e.message);
+    } catch (e: unknown) {
+      setCreateErr(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   };
   return (
     <>
-      <PageHeader title="Salesmen & Access Config" icon={UserCog} tone="amber" subtitle="Configure per-salesman manufacturer visibility, bill generation & order stage permissions" actions={<button className="btn-primary" onClick={() => setCreate(true)}><UserPlus className="size-4" /> New user</button>} />
+      <PageHeader title="Salesmen & Access Config" icon={UserCog} tone="amber" subtitle="Create salesman logins, change username/password, manufacturer visibility & permissions" actions={<button className="btn-primary" onClick={() => { setCreateErr(null); setShowCreatePw(false); setCreate(true); }}><UserPlus className="size-4" /> New salesman / user</button>} />
       {error && <ErrorBox error={error} />}
-      <DataTable rows={data} columns={cols} onRowClick={(u) => u.role !== "admin" && u.role !== "superadmin" && openAccessConfig(u)} exportName="users" initialSort={{ key: "name", dir: "asc" }} searchPlaceholder="Search name, username, code…" />
-      <Modal open={create} onClose={() => setCreate(false)} title="Create app login">
-        <form action={submit} className="grid grid-cols-2 gap-4">
-          <label className="col-span-2"><span className="label">Full name</span><input name="name" className="input" required /></label>
-          <label><span className="label">Username</span><input name="username" className="input" required /></label>
-          <label><span className="label">Mobile</span><input name="mobile" className="input" /></label>
-          <label className="col-span-2"><span className="label">Email</span><input name="email" type="email" className="input" required /></label>
-          <label><span className="label">Temporary password</span><input name="password" minLength={6} className="input" required /></label>
-          <label><span className="label">Role</span><select name="role" className="input"><option value="mr">Medical rep</option><option value="manager">Manager</option><option value="admin">Admin</option></select></label>
-          <button className="btn-primary col-span-2 mt-2" disabled={busy}>{busy ? "Creating…" : "Create user"}</button>
+      <DataTable rows={data} columns={cols} onRowClick={(u) => (u.role !== "admin" && u.role !== "superadmin" ? openAccessConfig(u) : openCredentials(u))} exportName="users" initialSort={{ key: "name", dir: "asc" }} searchPlaceholder="Search name, username, code…" />
+      <Modal open={create} onClose={() => setCreate(false)} title="Create salesman / app login" subtitle="Username & password work for both Salesman App and Admin Panel">
+        <form action={submit} className="grid grid-cols-2 gap-3.5">
+          {createErr && <div className="col-span-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{createErr}</div>}
+          <label className="col-span-2"><span className="label">Full name *</span><input name="name" className="input" placeholder="e.g. Pradip Kanani" required /></label>
+          <label><span className="label">Username *</span><input name="username" className="input lowercase" placeholder="e.g. pradip" required /></label>
+          <label><span className="label">Mobile</span><input name="mobile" className="input" placeholder="Optional" /></label>
+          <label>
+            <span className="label">Password * (min 6 chars)</span>
+            <div className="relative">
+              <input name="password" type={showCreatePw ? "text" : "password"} minLength={6} className="input pr-9" required />
+              <button type="button" onClick={() => setShowCreatePw((v) => !v)} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink">
+                {showCreatePw ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+              </button>
+            </div>
+          </label>
+          <label><span className="label">Role</span><select name="role" defaultValue="mr" className="input"><option value="mr">Salesman (MR)</option><option value="manager">Manager</option><option value="admin">Admin</option></select></label>
+          <label className="col-span-2"><span className="label">Email (optional — auto-generated from username if blank)</span><input name="email" type="email" className="input" placeholder="username@mediport.neosoft.app" /></label>
+          <label className="col-span-2"><span className="label">Salesman Commission % (pre-GST)</span><input name="commissionPct" type="number" step="0.1" min={0} max={100} defaultValue={5} className="input" /></label>
+          <button className="btn-primary col-span-2 mt-1" disabled={busy}>{busy ? "Creating…" : "Create login"}</button>
         </form>
+      </Modal>
+      <Modal
+        open={!!credUser}
+        onClose={() => setCredUser(null)}
+        width={520}
+        title={credUser?.hasLogin === false ? `Create Login · ${credUser?.name ?? ""}` : `Username & Password · ${credUser?.name ?? ""}`}
+        subtitle={credUser?.hasLogin === false ? "Activate Firebase login so this salesman can sign into the app" : "Change username, reset password, or enable/disable this account"}
+      >
+        {credUser && (
+          <form onSubmit={saveCredentials} className="grid grid-cols-2 gap-3.5">
+            {credErr && <div className="col-span-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{credErr}</div>}
+            <label className="col-span-2"><span className="label">Full name *</span><input className="input" value={credName} onChange={(e) => setCredName(e.target.value)} required /></label>
+            <label><span className="label">Username *</span><input className="input lowercase" value={credUsername} onChange={(e) => setCredUsername(e.target.value)} placeholder="pradip" required /></label>
+            <label><span className="label">Mobile</span><input className="input" value={credMobile} onChange={(e) => setCredMobile(e.target.value)} /></label>
+            <label className="col-span-2">
+              <span className="label">{credUser.hasLogin === false ? "Password * (min 6 chars)" : "New password (leave blank to keep current)"}</span>
+              <div className="relative">
+                <input
+                  type={showCredPw ? "text" : "password"}
+                  className="input pr-9"
+                  value={credPassword}
+                  onChange={(e) => setCredPassword(e.target.value)}
+                  minLength={6}
+                  required={credUser.hasLogin === false}
+                  placeholder={credUser.hasLogin === false ? "Enter password (min 6 characters)" : "Enter new password only if changing…"}
+                />
+                <button type="button" onClick={() => setShowCredPw((v) => !v)} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink">
+                  {showCredPw ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </button>
+              </div>
+            </label>
+            <label>
+              <span className="label">Role</span>
+              <select className="input" value={credRole} onChange={(e) => setCredRole(e.target.value)}>
+                <option value="mr">Salesman (MR)</option>
+                <option value="manager">Manager</option>
+                <option value="admin">Admin</option>
+                {credRole === "superadmin" && <option value="superadmin">Superadmin</option>}
+              </select>
+            </label>
+            <label>
+              <span className="label">Login email</span>
+              <input type="email" className="input" value={credEmail} onChange={(e) => setCredEmail(e.target.value)} placeholder={`${(credUsername || "user").trim().toLowerCase()}@mediport.neosoft.app`} />
+            </label>
+            <label className="col-span-2 flex cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-slate-50/70 px-3 py-2 text-sm font-semibold">
+              <input type="checkbox" checked={credActive} onChange={(e) => setCredActive(e.target.checked)} className="size-4 accent-emerald-600" />
+              Account enabled (can sign in)
+            </label>
+            <div className="col-span-2 flex justify-end gap-2 border-t border-line pt-3">
+              <button type="button" className="btn-ghost" onClick={() => setCredUser(null)}>Cancel</button>
+              <button type="submit" className="btn-primary" disabled={busy}>{busy ? "Saving…" : credUser.hasLogin === false ? "Create login" : "Save login changes"}</button>
+            </div>
+          </form>
+        )}
       </Modal>
       <Modal open={!!configUser} onClose={() => setConfigUser(null)} width={640} title={`Salesman Access · ${configUser?.name ?? ""}`} subtitle="Control which manufacturers this salesman sees and whether they can bill / advance orders">
         {configUser && (
@@ -820,6 +992,10 @@ export function Team() {
               <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold">
                 <input type="checkbox" checked={cfgCanAdvance} onChange={(e) => setCfgCanAdvance(e.target.checked)} className="size-4 accent-brand-600" />
                 Salesman can move order to Next Stage (Product ready / Dispatch / Delivered)
+              </label>
+              <label className="block pt-1">
+                <span className="mb-1 block text-xs font-bold text-muted">Salesman Commission % (on pre-GST sales)</span>
+                <input type="number" step="0.1" min={0} max={100} value={cfgCommPct} onChange={(e) => setCfgCommPct(e.target.value)} className="input h-9 max-w-44 text-sm" />
               </label>
             </div>
 
@@ -853,9 +1029,23 @@ export function Team() {
               )}
             </div>
 
-            <div className="flex justify-end gap-2 border-t border-line pt-3">
-              <button type="button" className="btn-ghost" onClick={() => setConfigUser(null)}>Cancel</button>
-              <button type="button" className="btn-primary" disabled={busy} onClick={saveAccessConfig}>Save salesman access</button>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-slate-50 px-3 py-2 text-xs font-bold text-ink hover:bg-slate-100"
+                onClick={() => {
+                  const target = configUser;
+                  setConfigUser(null);
+                  openCredentials(target);
+                }}
+              >
+                <KeyRound className="size-3.5" />
+                {configUser.hasLogin === false ? "Set username & password" : `Change @${configUser.username} login / password`}
+              </button>
+              <div className="flex gap-2">
+                <button type="button" className="btn-ghost" onClick={() => setConfigUser(null)}>Cancel</button>
+                <button type="button" className="btn-primary" disabled={busy} onClick={saveAccessConfig}>Save salesman access</button>
+              </div>
             </div>
           </div>
         )}

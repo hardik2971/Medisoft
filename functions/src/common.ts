@@ -1,7 +1,7 @@
 import { setGlobalOptions } from "firebase-functions/v2";
 import { initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import { getFirestore, Timestamp } from "firebase-admin/firestore";
+import { FieldValue, getFirestore, Timestamp, Transaction } from "firebase-admin/firestore";
 import { CallableRequest, HttpsError } from "firebase-functions/v2/https";
 
 setGlobalOptions({ region: "asia-south1", maxInstances: 10, invoker: "public" });
@@ -55,4 +55,49 @@ export function istStartOfDay(d: Date): Date {
 }
 
 export const ts = (d: Date) => Timestamp.fromDate(d);
+
+export type AuditVoucherType = "SL" | "SR" | "PU" | "PR" | "CB" | "BK" | "RCP";
+export type AuditEntryType = "Add" | "Edit" | "Delete";
+
+export interface AuditLogInput {
+  vouchType: AuditVoucherType;
+  bookCode?: string;
+  invoiceNo?: string;
+  docId: string;
+  entryType: AuditEntryType;
+  partyName: string;
+  amount: number;
+  prevAmount?: number;
+  note?: string;
+  invDate?: Date | Timestamp;
+  userId: string;
+  userName: string;
+  machineName?: string;
+}
+
+/** Appends an immutable audit trail entry for Entry Details & Bill Change Log reports. */
+export function writeAuditLog(tx: Transaction, entry: AuditLogInput) {
+  const ref = db.collection("auditLogs").doc();
+  const invTs = entry.invDate instanceof Timestamp ? entry.invDate : Timestamp.fromDate(entry.invDate ?? new Date());
+  const now = new Date();
+  tx.set(ref, {
+    vouchType: entry.vouchType,
+    bookCode: entry.bookCode || entry.vouchType,
+    invoiceNo: entry.invoiceNo || entry.docId.slice(-6),
+    docId: entry.docId,
+    entryType: entry.entryType,
+    partyName: entry.partyName,
+    amount: round2(entry.amount),
+    ...(entry.prevAmount !== undefined ? { prevAmount: round2(entry.prevAmount) } : {}),
+    ...(entry.note ? { note: entry.note.slice(0, 240) } : {}),
+    invDate: invTs,
+    invDateKey: istDayKey(invTs.toDate()),
+    entryDate: FieldValue.serverTimestamp(),
+    entryDateKey: istDayKey(now),
+    userId: entry.userId,
+    userName: entry.userName || "Admin",
+    machineName: entry.machineName || "Admin Web",
+  });
+}
+
 export { HttpsError, Timestamp };

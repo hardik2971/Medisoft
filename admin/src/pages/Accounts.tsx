@@ -893,8 +893,8 @@ export function Expenses() {
 
 const SOLD_STATUSES = new Set(["billed", "ready", "dispatched", "delivered"]);
 
-/** Reconciles open bill dues against party/supplier ledger outstanding FIFO so historically settled old bills drop off cleanly. */
-function computeEffectiveBillDues(
+/** Reconciles open bill dues against party/supplier ledger outstanding FIFO so historically settled imported bills drop off cleanly without hiding newly generated bills. */
+export function computeEffectiveBillDues(
   bills: Doc[],
   prevAllocMap: Map<string, number>,
   ledgerOutstanding: number | undefined,
@@ -902,7 +902,13 @@ function computeEffectiveBillDues(
   const raw = bills.map((b) => {
     const total = Number(b.total) || 0;
     const paidOther = Math.max(0, (Number(b.paidAmount) || 0) - (prevAllocMap.get(b.id) ?? 0));
-    return { id: b.id, total, paidOther, rawDue: Math.max(0, Math.round((total - paidOther) * 100) / 100) };
+    return {
+      id: b.id,
+      total,
+      paidOther,
+      rawDue: Math.max(0, Math.round((total - paidOther) * 100) / 100),
+      isImported: Boolean(b.source),
+    };
   });
   const map = new Map<string, { total: number; paidOther: number; due: number }>();
   if (ledgerOutstanding === undefined) {
@@ -912,7 +918,8 @@ function computeEffectiveBillDues(
   const rawSum = raw.reduce((s, r) => s + r.rawDue, 0);
   let priorCredit = Math.max(0, Math.round((rawSum - Math.max(0, ledgerOutstanding)) * 100) / 100);
   for (const r of raw) {
-    const absorbed = Math.min(r.rawDue, priorCredit);
+    // Only absorb prior credit against imported bills; app-generated bills (!b.source) track paidAmount directly.
+    const absorbed = r.isImported ? Math.min(r.rawDue, priorCredit) : 0;
     priorCredit = Math.max(0, Math.round((priorCredit - absorbed) * 100) / 100);
     map.set(r.id, { total: r.total, paidOther: r.paidOther + absorbed, due: Math.max(0, Math.round((r.rawDue - absorbed) * 100) / 100) });
   }
@@ -1320,6 +1327,7 @@ function ExpenseEntryForm({
 
   const [bills, setBills] = useState<Doc[] | null>(null);
   const [showAllBills, setShowAllBills] = useState(false);
+  const [billSearch, setBillSearch] = useState("");
   const [billAllocs, setBillAllocs] = useState<Record<string, number>>(() => {
     const m: Record<string, number> = {};
     if (Array.isArray(initialEntry?.billAllocations)) {
@@ -1581,10 +1589,15 @@ function ExpenseEntryForm({
 
   const visibleBills = useMemo(() => {
     if (!bills) return [];
-    if (showAllBills) return bills;
-    return bills.filter((b) => billDueOf(b).due > 0.01 || (billAllocs[b.id] ?? 0) > 0);
+    const q = billSearch.trim().toLowerCase();
+    return bills.filter((b) => {
+      if (!showAllBills && !(billDueOf(b).due > 0.01 || (billAllocs[b.id] ?? 0) > 0)) return false;
+      if (!q) return true;
+      const label = String(b.billNo || (b.orderNo ? `#${b.orderNo}` : "")).toLowerCase();
+      return label.includes(q);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bills, showAllBills, billAllocs, prevBillAllocMap]);
+  }, [bills, showAllBills, billSearch, billAllocs, effectiveDueMap]);
 
   if (savedReceipt) {
     const waText = buildPaymentWhatsAppText({
@@ -1726,7 +1739,7 @@ function ExpenseEntryForm({
             <SearchSelect
               options={opts}
               value={accountId}
-              onChange={(v) => { setAccountId(v); setBillAllocs({}); setIsAdvance(false); }}
+              onChange={(v) => { setAccountId(v); setBillAllocs({}); setIsAdvance(false); setBillSearch(""); }}
               placeholder={accKind === "expense" ? "Select expense category…" : accKind === "party" ? "Search sale party…" : accKind === "supplier" ? "Search purchase party…" : "Search ledger…"}
             />
             {accKind === "ledger" && !accountId && <input value={accountNameInput} onChange={(e) => setAccountNameInput(e.target.value)} className="input mt-2" placeholder="…or type an account name" />}
@@ -1755,7 +1768,15 @@ function ExpenseEntryForm({
                 <div className="flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-brand-700 uppercase">
                   <ReceiptText className="size-3.5" /> Bill-wise {accKind === "party" ? "sale bills" : "purchase bills"}
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {bills && bills.length > 4 && (
+                    <input
+                      value={billSearch}
+                      onChange={(e) => setBillSearch(e.target.value)}
+                      placeholder="Filter bill no…"
+                      className="h-7 w-28 rounded-lg border border-line bg-white px-2 text-[11px] outline-none focus:border-brand-400"
+                    />
+                  )}
                   {bills && bills.length > 0 && (
                     <button type="button" onClick={() => setShowAllBills((s) => !s)} className="text-[11px] font-semibold text-muted underline">
                       {showAllBills ? "Unpaid only" : `Show all (${bills.length})`}
@@ -1813,7 +1834,12 @@ function ExpenseEntryForm({
                             <td className="px-2 py-1.5">
                               <input type="checkbox" checked={picked > 0} onChange={() => toggleBill(b)} className="size-3.5 accent-emerald-600" />
                             </td>
-                            <td className="px-2 py-1.5 font-bold text-brand-700">{accKind === "party" ? (b.billNo || `#${b.orderNo}`) : b.billNo}</td>
+                            <td className="px-2 py-1.5 font-bold text-brand-700">
+                              <div className="flex items-center gap-1.5">
+                                <span>{accKind === "party" ? (b.billNo || `#${b.orderNo}`) : b.billNo}</span>
+                                {!b.source && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">New</span>}
+                              </div>
+                            </td>
                             <td className="px-2 py-1.5 text-muted">{fmtDate(b.billedAt ?? b.billDate ?? b.createdAt)}</td>
                             <td className="px-2 py-1.5 text-right tabular-nums">{inr(total)}</td>
                             <td className="px-2 py-1.5 text-right font-semibold text-rose-600 tabular-nums">{inr(due)}</td>

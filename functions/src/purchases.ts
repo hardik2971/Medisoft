@@ -1,7 +1,7 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
-import { caller, db, HttpsError, num, requireAdmin, round2, str, Timestamp } from "./common";
+import { caller, db, HttpsError, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
 
 /** Default margins from the rate notes: PTR = MRP − 23.81 %, PTS = PTR − 10 %. */
 export const DEFAULT_RETAIL_MARGIN = 23.81;
@@ -239,6 +239,20 @@ export const savePurchase = onCall(async (req) => {
         lastPurchaseAt: Timestamp.fromDate(billDate),
       });
     }
+    writeAuditLog(tx, {
+      vouchType: old?.isReturn ? "PR" : "PU",
+      bookCode: old?.isReturn ? "PURRET" : "PUTICAS",
+      invoiceNo: billNo,
+      docId: purRef.id,
+      entryType: old ? "Edit" : "Add",
+      partyName: str(sup.name),
+      amount: total,
+      ...(old ? { prevAmount: num(old.total) } : {}),
+      note: `${old ? "Edited" : "Added"} purchase bill (${lines.length} items)`,
+      invDate: billDate,
+      userId: me.uid,
+      userName: me.name,
+    });
     return { purchaseId: purRef.id, total, priceAlerts: alerts.length };
   });
   return result;
@@ -288,6 +302,20 @@ export const deletePurchase = onCall(async (req) => {
     if (supSnap?.exists) {
       tx.update(supSnap.ref, { outstanding: FieldValue.increment(-num(pur.total)) });
     }
+    writeAuditLog(tx, {
+      vouchType: pur.isReturn ? "PR" : "PU",
+      bookCode: pur.isReturn ? "PURRET" : "PUTICAS",
+      invoiceNo: str(pur.billNo),
+      docId: purchaseId,
+      entryType: "Delete",
+      partyName: str(pur.supplierName),
+      amount: 0,
+      prevAmount: num(pur.total),
+      note: "Deleted purchase bill",
+      invDate: pur.billDate as Timestamp | undefined,
+      userId: me.uid,
+      userName: me.name,
+    });
     tx.delete(purRef);
   });
   return { ok: true };
@@ -390,6 +418,19 @@ export const savePurchaseReturn = onCall(async (req) => {
       createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp(),
     });
     tx.update(supRef, { outstanding: FieldValue.increment(total) });
+    writeAuditLog(tx, {
+      vouchType: "PR",
+      bookCode: "PURRET",
+      invoiceNo: billNo,
+      docId: purRef.id,
+      entryType: "Add",
+      partyName: str(sup.name),
+      amount: Math.abs(total),
+      note: `Purchase Return (${returnType})`,
+      invDate: billDate,
+      userId: me.uid,
+      userName: me.name,
+    });
     return { purchaseId: purRef.id, billNo, total };
   });
   return result;
