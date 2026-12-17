@@ -53,13 +53,13 @@ export function DateInput({ name, value, defaultValue = "", onChange, min, max, 
       if (!required) commitIso("");
       return;
     }
-    // Live-convert only unambiguous full inputs: 8-digit DDMMYYYY (12022026), DD/MM/YYYY, or YYYY-MM-DD.
-    const isFullTyped = /^\d{8}$/.test(trimmed) || /^\d{1,2}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{4}$/.test(trimmed) || /^\d{4}-\d{2}-\d{2}$/.test(trimmed);
+    // Live-convert unambiguous full inputs (DDMMYYYY, DD/MM/YYYY, YYYY-MM-DD) or DD/MM/YY when editing the day segment.
+    const isFullTyped = /^\d{8}$/.test(trimmed) || /^\d{1,2}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{4}$/.test(trimmed) || /^\d{4}-\d{2}-\d{2}$/.test(trimmed) || /^\d{2}\/\d{2}\/\d{2}$/.test(trimmed);
     if (!isFullTyped) {
       setInvalid(false);
       return;
     }
-    const parsed = parseSmartDate(trimmed, false);
+    const parsed = parseSmartDate(trimmed, /^\d{2}\/\d{2}\/\d{2}$/.test(trimmed));
     if (parsed && inBounds(parsed.iso)) {
       setText(parsed.display);
       setInvalid(false);
@@ -109,6 +109,12 @@ export function DateInput({ name, value, defaultValue = "", onChange, min, max, 
         value={text}
         placeholder={placeholder}
         maxLength={10}
+        onFocus={(e) => {
+          const el = e.currentTarget;
+          if (/^\d{2}\/\d{2}\/\d{2}$/.test(el.value)) {
+            window.requestAnimationFrame(() => el.setSelectionRange(0, 2));
+          }
+        }}
         onChange={(e) => handleChange(e.target.value)}
         onBlur={handleCommit}
         onKeyDown={(e) => {

@@ -29,7 +29,9 @@ export function ratesFrom(mrp: number, p: Record<string, any>) {
   const ptr = round2(mrp * (1 - rm / 100));
   return { ptr, pts: round2(ptr * (1 - wm / 100)) };
 }
-export const landing = (rate: number, discPct: number, gstPct: number) => round2(rate * (1 - discPct / 100) * (1 + gstPct / 100));
+/** Landing cost = discounted purchase cost + transport % (default 1.5%, without GST). */
+export const landing = (rate: number, discPct: number, transportPct = 1.5) =>
+  round2(rate * (1 - discPct / 100) * (1 + transportPct / 100));
 
 interface InLine { productId: string; batchNo: string; expiry: string; qty: number; free: number; rate: number; mrp: number; discPct: number; gstPct: number }
 
@@ -47,6 +49,7 @@ export const savePurchase = onCall(async (req) => {
   const supplierId = str(d.supplierId);
   const billNo = str(d.billNo).slice(0, 40);
   const billDate = new Date(num(d.billDate, Date.now()));
+  const transportPct = d.transportPct != null ? Math.max(0, num(d.transportPct)) : 1.5;
   const poId = !purchaseId ? str(d.poId) : "";
   const advAllocsIn: Array<{ advanceId: string; amount: number }> = !purchaseId && Array.isArray(d.advanceAllocations)
     ? (d.advanceAllocations as Array<Record<string, unknown>>)
@@ -104,7 +107,7 @@ export const savePurchase = onCall(async (req) => {
       const qty = Math.floor(num(it.qty)), free = Math.max(0, Math.floor(num(it.free)));
       const rate = round2(num(it.rate)), mrp = round2(num(it.mrp) || num(p.mrp));
       const discPct = Math.min(100, Math.max(0, num(it.discPct)));
-      const gstPct = num(it.gstPct, num(p.purchaseGstPct, num(p.gstPct)));
+      const gstPct = num(it.gstPct, num(p.purchaseGstPct, num(p.gstPct, 5)));
       const gross = qty * rate, disc = (gross * discPct) / 100, taxable = gross - disc, gst = (taxable * gstPct) / 100;
       return {
         productId: str(it.productId), productName: str(p.name), packing: str(p.packing), batchNo: str(it.batchNo).toUpperCase(),
@@ -149,10 +152,10 @@ export const savePurchase = onCall(async (req) => {
         productId: l.productId, productName: l.productName, batchNo: l.batchNo,
         expiry: Timestamp.fromDate(expiryToDate(l.expiry)!), expiryLabel: l.expiry,
         mrp: l.mrp, ptr: r.ptr, pts: r.pts, purchaseRate: l.rate, discountPct: l.discPct, purchaseGstPct: l.gstPct,
-        landingCost: landing(l.rate, l.discPct, l.gstPct),
+        landingCost: landing(l.rate, l.discPct, transportPct),
         ...(existingBatch.get(bid) ? {} : { netRate: num(p.netRate) }),
         ...(bDelta !== 0 || !existingBatch.get(bid) ? { stock: FieldValue.increment(bDelta) } : {}),
-        supplierId, supplierName: str(sup.name), lastPurchaseId: purRef.id,
+        supplierId, supplierName: str(sup.name), lastPurchaseId: purRef.id, lastPurchaseDate: Timestamp.fromDate(billDate),
         updatedAt: FieldValue.serverTimestamp(), ...(existingBatch.get(bid) ? {} : { createdAt: FieldValue.serverTimestamp() }),
       }, { merge: true });
 
@@ -178,7 +181,7 @@ export const savePurchase = onCall(async (req) => {
         });
       } else if (!old) {
         if (oldMrp <= 0) Object.assign(pu, { mrp: l.mrp, ptr: r.ptr, pts: r.pts });
-        if (oldRate <= 0) Object.assign(pu, { purchaseRate: l.rate, purchaseGstPct: l.gstPct, landingCost: landing(l.rate, l.discPct, l.gstPct) });
+        if (oldRate <= 0) Object.assign(pu, { purchaseRate: l.rate, purchaseGstPct: l.gstPct, landingCost: landing(l.rate, l.discPct, transportPct) });
       }
       tx.update(db.doc(`products/${l.productId}`), pu);
     }
@@ -387,8 +390,8 @@ export const decidePriceAlert = onCall(async (req) => {
       const n = al.new ?? {};
       const r = ratesFrom(num(n.mrp), p);
       tx.update(pRef, {
-        mrp: num(n.mrp), ptr: r.ptr, pts: r.pts, purchaseRate: num(n.purchaseRate), purchaseGstPct: num(n.gstPct, num(p.purchaseGstPct)),
-        landingCost: landing(num(n.purchaseRate), num(n.discPct), num(n.gstPct, num(p.purchaseGstPct))),
+        mrp: num(n.mrp), ptr: r.ptr, pts: r.pts, purchaseRate: num(n.purchaseRate), purchaseGstPct: num(n.gstPct, num(p.purchaseGstPct, 5)),
+        landingCost: landing(num(n.purchaseRate), num(n.discPct), 1.5),
         batchNo: str(al.batchNo), expiry: str(al.expiry), updatedAt: FieldValue.serverTimestamp(),
       });
     }
@@ -450,7 +453,7 @@ export const savePurchaseReturn = onCall(async (req) => {
       const qty = Math.max(1, Math.floor(num(it.qty)));
       const rate = round2(Math.max(0, num(it.rate, num(p.purchaseRate))));
       const discPct = Math.min(100, Math.max(0, num(it.discPct)));
-      const gstPct = num(it.gstPct, num(p.purchaseGstPct, num(p.gstPct)));
+      const gstPct = num(it.gstPct, num(p.purchaseGstPct, num(p.gstPct, 5)));
       const gross = qty * rate, disc = (gross * discPct) / 100, taxable = gross - disc, gst = (taxable * gstPct) / 100;
       const bNo = str(it.batchNo).toUpperCase();
       return {
@@ -542,11 +545,12 @@ export const saveBatch = onCall(async (req) => {
     const netRate = round2(num(d.netRate, num(p.netRate)));
     const purchaseRate = round2(num(d.purchaseRate, num(p.purchaseRate)));
     const discountPct = Math.min(100, Math.max(0, num(d.discountPct, num(p.discountPct))));
-    const purchaseGstPct = num(d.purchaseGstPct, num(p.purchaseGstPct, num(p.gstPct, 12)));
-    const landingCost = d.landingCost != null && num(d.landingCost) >= 0 ? round2(num(d.landingCost)) : landing(purchaseRate, discountPct, purchaseGstPct);
+    const purchaseGstPct = num(d.purchaseGstPct, num(p.purchaseGstPct, num(p.gstPct, 5)));
+    const landingCost = d.landingCost != null && num(d.landingCost) >= 0 ? round2(num(d.landingCost)) : landing(purchaseRate, discountPct, 1.5);
     const stock = Math.max(0, Math.floor(num(d.stock)));
     const supplierId = str(d.supplierId);
     const supplierName = str(d.supplierName);
+    const purchaseDateMs = d.purchaseDate != null ? num(d.purchaseDate, 0) : 0;
 
     let totalStock = stock;
     let batchCount = 1;
@@ -575,6 +579,7 @@ export const saveBatch = onCall(async (req) => {
       stock,
       ...(supplierId ? { supplierId } : {}),
       ...(supplierName ? { supplierName } : {}),
+      ...(purchaseDateMs > 0 ? { lastPurchaseDate: Timestamp.fromDate(new Date(purchaseDateMs)) } : {}),
       updatedAt: FieldValue.serverTimestamp(),
       ...(existingSnap.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
     }, { merge: true });

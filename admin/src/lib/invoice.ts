@@ -199,6 +199,126 @@ ${p.remarks ? `<div class="small" style="margin-top:6px"><b>Remarks:</b> ${esc(p
   win.document.close();
 }
 
+function pdfEsc(s: string): string {
+  return s.replace(/[^\x20-\x7E]/g, " ").replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+}
+
+/** Builds a clean single-page or multi-page downloadable A4 PDF for a Purchase Return bill without pop-ups. */
+export async function downloadPurchaseReturnPdf(p: Doc) {
+  const [setS, supS] = await Promise.all([
+    getDoc(doc(db, "settings", "invoice")),
+    p.supplierId ? getDoc(doc(db, "suppliers", p.supplierId)) : Promise.resolve(null),
+  ]);
+  const c = (setS.data() ?? {}) as Record<string, unknown>;
+  const s = (supS?.data() ?? {}) as Record<string, unknown>;
+  const items = (p.items ?? []) as Doc[];
+  const taxable = Math.abs(Number(p.taxable) || items.reduce((acc, it) => acc + Math.abs(Number(it.taxable) || 0), 0));
+  const gst = Math.abs(Number(p.gst) || items.reduce((acc, it) => acc + Math.abs(Number(it.gst) || 0), 0));
+  const total = Math.abs(Number(p.total) || taxable + gst);
+  const dt = toDate(p.billDate ?? p.createdAt);
+
+  const lines: Array<{ y: number; text: string; bold?: boolean; size?: number }> = [];
+  let y = 800;
+  const push = (text: string, size = 10, bold = false, gap = 14) => {
+    lines.push({ y, text, size, bold });
+    y -= gap;
+  };
+  push(String(c.companyName || "MEDIPORT PHARMA PVT. LTD."), 15, true, 18);
+  if (c.address) push(String(c.address), 9, false, 12);
+  if (c.gstNo || c.dlNo) push(`GSTIN: ${c.gstNo || "-"}   DL No.: ${c.dlNo || "-"}`, 9, false, 16);
+  push(`PURCHASE RETURN / DEBIT NOTE   |   Bill No: ${p.billNo || "-"}   |   Type: ${String(p.returnType || "damaged").toUpperCase()}   |   Date: ${dt ? fmtDate(dt) : ""}`, 10, true, 16);
+  push(`Return To: ${p.supplierName || "-"}   ${s.gstNo ? `(GSTIN: ${s.gstNo})` : ""}`, 10, true, 14);
+  if (s.address || s.city) push(`Address: ${[s.address, s.city, s.state].filter(Boolean).join(", ")}`, 9, false, 16);
+
+  push("--------------------------------------------------------------------------------------------------------", 9, false, 12);
+  push("Sr  Product / Charge                  Batch       Exp     Qty     Rate    Taxable   GST%    GST     Net", 9, true, 13);
+  push("--------------------------------------------------------------------------------------------------------", 9, false, 12);
+
+  items.forEach((it, i) => {
+    const qtyVal = Math.abs(Number(it.qty) || 1);
+    const grossVal = Math.abs(it.gross ?? qtyVal * (Number(it.rate) || 0));
+    const taxableVal = Math.abs(it.taxable ?? grossVal - Math.abs(Number(it.discount) || 0));
+    const gstVal = Math.abs(Number(it.gst) || 0);
+    const amtVal = Math.abs(Number(it.amount) || taxableVal + gstVal);
+    const name = `${String(it.productName || "").slice(0, 26)}${it.isCharge ? " (Chg)" : ""}`.padEnd(32);
+    const row = [
+      String(i + 1).padEnd(3),
+      name,
+      String(it.batchNo || "-").slice(0, 10).padEnd(11),
+      String(it.expiry ? fmtExpiry(it.expiry) : "-").padEnd(7),
+      String(qtyVal).padStart(4),
+      m2(it.rate).padStart(8),
+      m2(taxableVal).padStart(10),
+      `${Number(it.gstPct) || 0}%`.padStart(5),
+      m2(gstVal).padStart(7),
+      m2(amtVal).padStart(9),
+    ].join(" ");
+    push(row, 8.5, false, 13);
+  });
+
+  push("--------------------------------------------------------------------------------------------------------", 9, false, 14);
+  push(`Taxable: Rs. ${m2(taxable)}     GST: Rs. ${m2(gst)}     Net Return Bill: Rs. ${m2(total)}`, 11, true, 16);
+  push(`Rupees ${words(total)} only`, 9.5, false, 16);
+  if (p.remarks) push(`Remarks: ${String(p.remarks)}`, 9, false, 14);
+
+  const pageStreams: string[] = [];
+  const perPage = 48;
+  for (let start = 0; start < lines.length; start += perPage) {
+    const chunk = lines.slice(start, start + perPage);
+    const pageOffset = Math.floor(start / perPage) * perPage;
+    const ops = chunk.map((ln, idx) => {
+      const py = 805 - idx * 15;
+      const font = ln.bold ? "/F2" : "/F1";
+      return `BT ${font} ${ln.size ?? 10} Tf 36 ${py} Td (${pdfEsc(ln.text)}) Tj ET`;
+    });
+    if (pageOffset === 0) {
+      // keep exact line order
+    }
+    pageStreams.push(ops.join("\n"));
+  }
+
+  // Build minimal valid PDF 1.4
+  const objs: string[] = [];
+  const addObj = (body: string) => {
+    objs.push(body);
+    return objs.length;
+  };
+  const f1 = addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>");
+  const f2 = addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>");
+  const pagesId = objs.length + 1 + pageStreams.length * 2;
+  const pageIds: number[] = [];
+  for (const stream of pageStreams) {
+    const contentId = addObj(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+    const pageId = addObj(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >> >> /Contents ${contentId} 0 R >>`);
+    pageIds.push(pageId);
+  }
+  const actualPagesId = addObj(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`);
+  const catalogId = addObj(`<< /Type /Catalog /Pages ${actualPagesId} 0 R >>`);
+
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  objs.forEach((body, idx) => {
+    offsets.push(pdf.length);
+    pdf += `${idx + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xrefOffset = pdf.length;
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objs.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objs.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+
+  const blob = new Blob([pdf], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${String(p.billNo || "purchase_return").replace(/[^A-Za-z0-9_-]/g, "_")}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /** Opens a print-ready 2-column Purchase Order PDF (Product Name | Quantity) under the selected Purchase Company header. */
 export async function printPurchaseOrder(po: Doc, company?: Doc | null) {
   const win = window.open("", "_blank");

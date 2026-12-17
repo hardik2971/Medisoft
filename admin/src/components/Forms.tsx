@@ -675,8 +675,9 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
   const [v, setV] = useState({
     mrp: n0(p.mrp), rm: n0(p.retailMarginPct, 23.81), ptr: n0(p.ptr), wm: n0(p.wholesaleMarginPct, 10), pts: n0(p.pts),
     netRate: n0(p.netRate), purchaseRate: n0(p.purchaseRate), discountPct: n0(p.discountPct),
-    purchaseGstPct: n0(p.purchaseGstPct, n0(p.gstPct, 12)), gstPct: n0(p.gstPct, 12), landingCost: n0(p.landingCost),
+    purchaseGstPct: n0(p.purchaseGstPct, n0(p.gstPct, 5)), gstPct: n0(p.gstPct, 5), landingCost: n0(p.landingCost),
   });
+  const [transportPct, setTransportPct] = useState(1.5);
   const [blockedMrIds, setBlockedMrIds] = useState<string[]>(() => (Array.isArray(p.blockedMrIds) ? p.blockedMrIds.map(String) : []));
   const [landingManual, setLandingManual] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -688,7 +689,9 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
     if (k === "wm") x.pts = r2(x.ptr * (1 - x.wm / 100));
     if (k === "ptr") { x.rm = x.mrp > 0 ? r2((1 - x.ptr / x.mrp) * 100) : x.rm; x.pts = r2(x.ptr * (1 - x.wm / 100)); }
     if (k === "pts") x.wm = x.ptr > 0 ? r2((1 - x.pts / x.ptr) * 100) : x.wm;
-    if (!landingManual && ["purchaseRate", "discountPct", "purchaseGstPct"].includes(k)) x.landingCost = r2(x.purchaseRate * (1 - x.discountPct / 100) * (1 + x.purchaseGstPct / 100));
+    if (!landingManual && ["purchaseRate", "discountPct"].includes(k)) {
+      x.landingCost = r2(x.purchaseRate * (1 - x.discountPct / 100) * (1 + transportPct / 100));
+    }
     return x;
   });
   const num = (k: keyof typeof v, label: string, hint?: ReactNode, step = "0.01") => (
@@ -754,7 +757,21 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
         {num("purchaseRate", "Purchase rate")}
         {num("discountPct", "Purchase discount %")}
         {gst("purchaseGstPct", "Purchase GST")}
-        {num("landingCost", "Landing cost", landingManual ? <button type="button" className="text-brand-700 underline" onClick={() => { setLandingManual(false); upd("purchaseRate", v.purchaseRate); }}>Auto-calculate</button> : "Purchase rate − discount + GST")}
+        <Field label="Transport % (for landing)">
+          <input
+            type="number"
+            step="0.1"
+            min={0}
+            value={transportPct}
+            onChange={(e) => {
+              const tp = Math.max(0, Number(e.target.value) || 0);
+              setTransportPct(tp);
+              if (!landingManual) setV((x) => ({ ...x, landingCost: r2(x.purchaseRate * (1 - x.discountPct / 100) * (1 + tp / 100)) }));
+            }}
+            className="input tabular-nums"
+          />
+        </Field>
+        {num("landingCost", "Landing cost", landingManual ? <button type="button" className="text-brand-700 underline" onClick={() => { setLandingManual(false); setV((x) => ({ ...x, landingCost: r2(x.purchaseRate * (1 - x.discountPct / 100) * (1 + transportPct / 100)) })); }}>Auto-calculate</button> : `Purchase cost + ${transportPct}% transport (no GST)`)}
         <div className="grid grid-cols-3 gap-3 sm:col-span-2">
           <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Stock</div><div className="font-extrabold">{p.stock ?? 0}</div></div>
           <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Margin on PTS</div><div className={clsx("font-extrabold", marginPts < 0 && "text-rose-600")}>{inr(marginPts)}</div></div>

@@ -1,18 +1,18 @@
 import clsx from "clsx";
 import { addDoc, collection, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, BellRing, CalendarClock, Check, Download, FileUp, HandCoins, History, Layers, PackagePlus, Pencil, Plus, Printer, RotateCcw, ShoppingBag, Trash2, Truck } from "lucide-react";
+import { AlertTriangle, BellRing, CalendarClock, Check, Download, FileText, FileUp, HandCoins, History, Layers, Lock, PackagePlus, Pencil, Plus, Printer, RotateCcw, ShoppingBag, Trash2, Truck, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { DataTable, DateRange, type Column } from "../components/DataTable";
 import { DateInput } from "../components/DateInput";
 import { GST_SLABS, normGstin, panFromGst, ProductForm, SearchSelect } from "../components/Forms";
-import { Badge, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, StatCard, Toast } from "../components/ui";
+import { Badge, Card, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, StatCard, Toast } from "../components/ui";
 import { api, db } from "../firebase";
 import { notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
-import { downloadCsv, fmtDate, fmtExpiry, inr, num, toDate } from "../lib/format";
-import { printPurchaseReturn } from "../lib/invoice";
+import { downloadCsv, fmtDate, fmtDateTime, fmtExpiry, inr, num, toDate } from "../lib/format";
+import { downloadPurchaseReturnPdf, printPurchaseReturn } from "../lib/invoice";
 import { BillPaymentModal, PendingPaymentApprovals } from "./Accounts";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -67,8 +67,13 @@ export function BatchModal({
   const [netRate, setNetRate] = useState(n0(batch?.netRate, n0(initP?.netRate)));
   const [purchaseRate, setPurchaseRate] = useState(n0(batch?.purchaseRate, n0(initP?.purchaseRate)));
   const [discountPct, setDiscountPct] = useState(n0(batch?.discountPct, n0(initP?.discountPct)));
-  const [purchaseGstPct, setPurchaseGstPct] = useState(n0(batch?.purchaseGstPct, n0(initP?.purchaseGstPct, n0(initP?.gstPct, 12))));
+  const [purchaseGstPct, setPurchaseGstPct] = useState(n0(batch?.purchaseGstPct, n0(initP?.purchaseGstPct, n0(initP?.gstPct, 5))));
+  const [transportPct, setTransportPct] = useState(1.5);
   const [landingCost, setLandingCost] = useState(n0(batch?.landingCost, n0(initP?.landingCost)));
+  const [purchaseDate, setPurchaseDate] = useState(() => {
+    const dt = toDate(batch?.lastPurchaseDate ?? batch?.createdAt);
+    return dt ? iso(dt) : iso(new Date());
+  });
   const [supplierId, setSupplierId] = useState(String(batch?.supplierId ?? ""));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -80,10 +85,10 @@ export function BatchModal({
     const m = n0(p.mrp), rmp = n0(p.retailMarginPct, 23.81), wmp = n0(p.wholesaleMarginPct, 10);
     const ptrV = n0(p.ptr) || r2(m * (1 - rmp / 100));
     const ptsV = n0(p.pts) || r2(ptrV * (1 - wmp / 100));
-    const pr = n0(p.purchaseRate), dp = n0(p.discountPct), pg = n0(p.purchaseGstPct, n0(p.gstPct, 12));
+    const pr = n0(p.purchaseRate), dp = n0(p.discountPct), pg = n0(p.purchaseGstPct, n0(p.gstPct, 5));
     setMrp(m); setRm(rmp); setPtr(ptrV); setWm(wmp); setPts(ptsV); setNetRate(n0(p.netRate));
     setPurchaseRate(pr); setDiscountPct(dp); setPurchaseGstPct(pg);
-    setLandingCost(n0(p.landingCost) || r2(pr * (1 - dp / 100) * (1 + pg / 100)));
+    setLandingCost(n0(p.landingCost) || r2(pr * (1 - dp / 100) * (1 + transportPct / 100)));
   };
 
   useEffect(() => {
@@ -91,7 +96,7 @@ export function BatchModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prods.length]);
 
-  const recalcLanding = (pr: number, dp: number, pg: number) => setLandingCost(r2(pr * (1 - dp / 100) * (1 + pg / 100)));
+  const recalcLanding = (pr: number, dp: number, tp: number) => setLandingCost(r2(pr * (1 - dp / 100) * (1 + tp / 100)));
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -118,6 +123,7 @@ export function BatchModal({
         discountPct,
         purchaseGstPct,
         landingCost,
+        purchaseDate: new Date(purchaseDate + "T12:00:00+05:30").getTime(),
         supplierId: supplierId || undefined,
         supplierName: sup?.name ?? batch?.supplierName ?? undefined,
       });
@@ -148,12 +154,14 @@ export function BatchModal({
         <label><span className="label">PTS ₹</span><input type="number" step="0.01" className="input tabular-nums" value={pts || ""} onChange={(e) => { const v = Number(e.target.value) || 0; setPts(v); if (ptr > 0) setWm(r2((1 - v / ptr) * 100)); }} /></label>
         <label><span className="label">Net rate ₹</span><input type="number" step="0.01" className="input tabular-nums" value={netRate || ""} onChange={(e) => setNetRate(Number(e.target.value) || 0)} /></label>
 
-        <label><span className="label">Purchase rate ₹</span><input type="number" step="0.01" className="input tabular-nums" value={purchaseRate || ""} onChange={(e) => { const v = Number(e.target.value) || 0; setPurchaseRate(v); recalcLanding(v, discountPct, purchaseGstPct); }} /></label>
-        <label><span className="label">Pur. disc %</span><input type="number" step="0.01" className="input tabular-nums" value={discountPct || ""} onChange={(e) => { const v = Number(e.target.value) || 0; setDiscountPct(v); recalcLanding(purchaseRate, v, purchaseGstPct); }} /></label>
-        <label><span className="label">Pur. GST %</span><select className="input" value={purchaseGstPct} onChange={(e) => { const v = Number(e.target.value) || 0; setPurchaseGstPct(v); recalcLanding(purchaseRate, discountPct, v); }}>{GST_SLABS.map((g) => <option key={g} value={g}>{g}%</option>)}</select></label>
+        <label><span className="label">Purchase rate ₹</span><input type="number" step="0.01" className="input tabular-nums" value={purchaseRate || ""} onChange={(e) => { const v = Number(e.target.value) || 0; setPurchaseRate(v); recalcLanding(v, discountPct, transportPct); }} /></label>
+        <label><span className="label">Pur. disc %</span><input type="number" step="0.01" className="input tabular-nums" value={discountPct || ""} onChange={(e) => { const v = Number(e.target.value) || 0; setDiscountPct(v); recalcLanding(purchaseRate, v, transportPct); }} /></label>
+        <label><span className="label">Pur. GST %</span><select className="input" value={purchaseGstPct} onChange={(e) => setPurchaseGstPct(Number(e.target.value) || 0)}>{GST_SLABS.map((g) => <option key={g} value={g}>{g}%</option>)}</select></label>
 
+        <label><span className="label">Transport %</span><input type="number" step="0.1" min={0} className="input tabular-nums" value={transportPct} onChange={(e) => { const tp = Math.max(0, Number(e.target.value) || 0); setTransportPct(tp); recalcLanding(purchaseRate, discountPct, tp); }} /></label>
         <label><span className="label">Landing cost ₹</span><input type="number" step="0.01" className="input font-bold tabular-nums" value={landingCost || ""} onChange={(e) => setLandingCost(Number(e.target.value) || 0)} /></label>
-        <label className="sm:col-span-2"><span className="label">Supplier</span>
+        <label><span className="label">Purchase date</span><DateInput value={purchaseDate} onChange={(v) => v && setPurchaseDate(v)} /></label>
+        <label className="col-span-2 sm:col-span-3"><span className="label">Supplier</span>
           <select className="input" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
             <option value="">Opening / Manual</option>
             {(suppliersQ.data ?? []).filter((s) => s.active !== false).sort((a, b) => a.name.localeCompare(b.name)).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
@@ -185,11 +193,12 @@ export function BatchList({ productId }: { productId: string }) {
         <button type="button" className="btn-ghost py-1 text-xs" onClick={() => setEdit(null)}><Plus className="size-3.5" /> Add batch</button>
       </div>
       <table className="w-full text-sm">
-        <thead><tr>{["Batch", "Expiry", "MRP", "PTR", "PTS", "Net", "Pur.", "Landing", "Stock", "Supplier", ""].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
+        <thead><tr>{["Batch", "Expiry", "Pur. Date", "MRP", "PTR", "PTS", "Net", "Pur.", "Landing", "Stock", "Supplier", ""].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
         <tbody>
           {rows.map((b) => (
             <tr key={b.id} className={Number(b.stock) <= 0 ? "bg-rose-50/50" : "bg-emerald-50/20"}>
               <td className="td font-semibold">{b.batchNo}</td><td className="td"><ExpiryBadge b={b} /></td>
+              <td className="td text-xs text-muted">{fmtDate(b.lastPurchaseDate ?? b.createdAt)}</td>
               <td className="td tabular-nums">{inr(b.mrp)}</td><td className="td tabular-nums">{inr(b.ptr)}</td><td className="td tabular-nums">{inr(b.pts)}</td>
               <td className="td tabular-nums">{inr(b.netRate)}</td><td className="td tabular-nums">{inr(b.purchaseRate)}</td><td className="td tabular-nums">{inr(b.landingCost)}</td>
               <td className="td tabular-nums"><Badge color={Number(b.stock) > 0 ? "green" : "red"}>{num(b.stock)}</Badge></td><td className="td text-xs">{b.supplierName || "Opening stock"}</td>
@@ -214,6 +223,7 @@ export function Batches() {
     { key: "productName", label: "Product", render: (b) => <span className="font-semibold">{b.productName}</span> },
     { key: "batchNo", label: "Batch no.", render: (b) => <span className="font-bold text-brand-700">{b.batchNo}</span> },
     { key: "expiry", label: "Expiry", value: (b) => expMs(b), render: (b) => <ExpiryBadge b={b} /> },
+    { key: "lastPurchaseDate", label: "Purchase date", value: (b) => toDate(b.lastPurchaseDate ?? b.createdAt)?.getTime() ?? 0, render: (b) => <span className="text-xs text-muted">{fmtDate(b.lastPurchaseDate ?? b.createdAt)}</span> },
     { key: "mrp", label: "MRP", align: "right", value: (b) => Number(b.mrp) || 0, render: (b) => inr(b.mrp) },
     { key: "ptr", label: "PTR", align: "right", value: (b) => Number(b.ptr) || 0, render: (b) => inr(b.ptr) },
     { key: "pts", label: "PTS", align: "right", value: (b) => Number(b.pts) || 0, render: (b) => inr(b.pts) },
@@ -242,13 +252,51 @@ export function Batches() {
   );
 }
 
-// =========================================================== Purchase bills
+// =========================================================== Purchase Drafts (localStorage)
+const PUR_DRAFTS_KEY = "medisoft.purchaseDrafts.v1";
+interface PurchaseDraft {
+  id: string;
+  supplierId: string;
+  supplierName: string;
+  billNo: string;
+  billDate: string;
+  remarks: string;
+  transportPct: number;
+  roundOff: boolean;
+  lines: PLine[];
+  estimatedTotal: number;
+  updatedAt: number;
+}
+function loadPurchaseDrafts(): PurchaseDraft[] {
+  try {
+    const raw = localStorage.getItem(PUR_DRAFTS_KEY);
+    const list = raw ? (JSON.parse(raw) as PurchaseDraft[]) : [];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+function upsertPurchaseDraft(d: PurchaseDraft): PurchaseDraft[] {
+  const list = [d, ...loadPurchaseDrafts().filter((x) => x.id !== d.id)].slice(0, 10);
+  try { localStorage.setItem(PUR_DRAFTS_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+  return list;
+}
+function deletePurchaseDraft(id: string): PurchaseDraft[] {
+  const list = loadPurchaseDrafts().filter((x) => x.id !== id);
+  try { localStorage.setItem(PUR_DRAFTS_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+  return list;
+}
+
+// =========================================================== Purchase bills & Purchase returns (separated)
 export function Purchases() {
   const [params, setParams] = useSearchParams();
   const [from, setFrom] = useState(monthStart());
   const [to, setTo] = useState(iso(new Date()));
+  const [listTab, setListTab] = useState<"purchases" | "returns">("purchases");
   const [open, setOpen] = useState<Doc | null>(null);
   const [form, setForm] = useState(params.get("new") === "1");
+  const [resumeDraft, setResumeDraft] = useState<PurchaseDraft | null>(null);
+  const [drafts, setDrafts] = useState<PurchaseDraft[]>(() => loadPurchaseDrafts());
   const [convertPo, setConvertPo] = useState<Doc | null>(null);
   const [retModal, setRetModal] = useState(false);
   const [retSourceBill, setRetSourceBill] = useState<Doc | null>(null);
@@ -269,25 +317,29 @@ export function Purchases() {
   const [toast, setToast] = useState<string | null>(null);
   const { data, error, refresh } = useRange("purchases", "billDate", from, to);
   const delPurchase = async (p: Doc) => {
-    if (!confirm(`Delete purchase bill ${p.billNo} from ${p.supplierName}? Stock and supplier payable will be reversed.`)) return;
+    if (!confirm(`Delete ${p.isReturn ? "purchase return" : "purchase bill"} ${p.billNo} from ${p.supplierName}? Stock and supplier payable will be reversed.`)) return;
     setDelBusy(true);
     try {
       await api("deletePurchase", { purchaseId: p.id });
       notifyChanged("purchases", "products", "suppliers", "batches");
       setOpen(null);
       refresh();
-      setToast(`Purchase ${p.billNo} deleted`);
+      setToast(`${p.billNo} deleted`);
     } catch (e: unknown) {
       setToast(e instanceof Error ? e.message : String(e));
     } finally {
       setDelBusy(false);
     }
   };
-  const rows = data ?? [];
+  const allRows = data ?? [];
+  const purchaseRows = useMemo(() => allRows.filter((p) => !p.isReturn), [allRows]);
+  const returnRows = useMemo(() => allRows.filter((p) => !!p.isReturn), [allRows]);
+  const activeRows = listTab === "returns" ? returnRows : purchaseRows;
+
   const cols: Column<Doc>[] = [
     {
       key: "billNo",
-      label: "Bill no.",
+      label: listTab === "returns" ? "Debit note / Bill" : "Bill no.",
       render: (p) => {
         const rem = p.isReturn && p.cnMode === "manual" ? Math.max(0, Math.round(((Number(p.cnAmount) || Math.abs(Number(p.total) || 0)) - (Number(p.cnUsedAmount) || 0)) * 100) / 100) : 0;
         return (
@@ -302,36 +354,91 @@ export function Purchases() {
     { key: "billDate", label: "Date", value: (p) => toDate(p.billDate)?.getTime() ?? 0, render: (p) => fmtDate(p.billDate) },
     { key: "supplierName", label: "Purchase party", render: (p) => <span className="font-semibold">{p.supplierName}</span> },
     { key: "items", label: "Items", align: "center", value: (p) => p.items?.length ?? 0 },
-    { key: "gst", label: "GST", align: "right", value: (p) => Number(p.gst) || 0, render: (p) => inr(p.gst) },
-    { key: "total", label: "Amount", align: "right", value: (p) => Number(p.total) || 0, render: (p) => <b className={p.isReturn ? "text-violet-700" : ""}>{inr(p.isReturn ? Math.abs(Number(p.total) || 0) : p.total)}</b> },
-    { key: "priceAlerts", label: "Price alerts", align: "center", render: (p) => (p.priceAlerts ? <Badge color="amber">{p.priceAlerts}</Badge> : "—") },
+    {
+      key: "taxable",
+      label: "Without GST",
+      align: "right",
+      value: (p) => Math.abs(Number(p.taxable) || 0),
+      render: (p) => <span className="tabular-nums">{inr(Math.abs(Number(p.taxable) || 0))}</span>,
+    },
+    {
+      key: "gst",
+      label: "GST",
+      align: "right",
+      value: (p) => Math.abs(Number(p.gst) || 0),
+      render: (p) => <span className="tabular-nums">{inr(Math.abs(Number(p.gst) || 0))}</span>,
+    },
+    {
+      key: "total",
+      label: "With GST (Net)",
+      align: "right",
+      value: (p) => Math.abs(Number(p.total) || 0),
+      render: (p) => <b className={p.isReturn ? "text-violet-700" : ""}>{inr(Math.abs(Number(p.total) || 0))}</b>,
+    },
+    ...(listTab === "purchases" ? [{ key: "priceAlerts", label: "Price alerts", align: "center" as const, render: (p: Doc) => (p.priceAlerts ? <Badge color="amber">{p.priceAlerts}</Badge> : "—") }] : []),
     { key: "source", label: "Source", render: (p) => <Badge color={String(p.source).startsWith("NeoSoft") ? "blue" : "green"}>{String(p.source).startsWith("NeoSoft") ? "Imported" : p.source}</Badge> },
   ];
   return (
     <>
-      <PageHeader title="Purchase Bills" icon={ShoppingBag} tone="sky" subtitle="Supplier bills — every line adds a batch and stock; rate changes raise an alert"
+      <PageHeader title={listTab === "returns" ? "Purchase Returns" : "Purchase Bills"} icon={listTab === "returns" ? RotateCcw : ShoppingBag} tone={listTab === "returns" ? "rose" : "sky"} subtitle={listTab === "returns" ? "Damaged / Expired supplier return bills (PR-x) & debit notes" : "Supplier bills — every line adds a batch and stock; rate changes raise an alert"}
         actions={<div className="flex gap-2">
           <button className="btn-ghost" onClick={() => { setRetSourceBill(null); setRetModal(true); }}><RotateCcw className="size-4" /> Purchase return</button>
-          <button className="btn-primary" onClick={() => setForm(true)}><Plus className="size-4" /> New purchase</button>
+          <button className="btn-primary" onClick={() => { setResumeDraft(null); setForm(true); }}><Plus className="size-4" /> New purchase</button>
         </div>} />
+
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <div className="inline-flex rounded-xl border border-line bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => setListTab("purchases")}
+            className={clsx("rounded-lg px-3.5 py-1.5 text-xs font-bold transition", listTab === "purchases" ? "bg-white text-brand-700 shadow-sm" : "text-muted hover:text-ink")}
+          >
+            Purchase Bills ({purchaseRows.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setListTab("returns")}
+            className={clsx("rounded-lg px-3.5 py-1.5 text-xs font-bold transition", listTab === "returns" ? "bg-white text-rose-700 shadow-sm" : "text-muted hover:text-ink")}
+          >
+            Purchase Returns ({returnRows.length})
+          </button>
+        </div>
+      </div>
+
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        <StatCard label="Purchases in period" value={rows.reduce((s, p) => s + (Number(p.total) || 0), 0)} money icon={ShoppingBag} tone="sky" />
-        <StatCard label="Bills" value={rows.length} icon={FileUp} tone="emerald" delay={0.05} />
-        <StatCard label="GST input" value={rows.reduce((s, p) => s + (Number(p.gst) || 0), 0)} money icon={PackagePlus} tone="violet" delay={0.1} />
-        <StatCard label="Suppliers" value={new Set(rows.map((p) => p.supplierId)).size} icon={Truck} tone="amber" delay={0.15} />
+        <StatCard label={listTab === "returns" ? "Returns (With GST)" : "Purchases (With GST)"} value={activeRows.reduce((s, p) => s + Math.abs(Number(p.total) || 0), 0)} money icon={listTab === "returns" ? RotateCcw : ShoppingBag} tone={listTab === "returns" ? "rose" : "sky"} />
+        <StatCard label="Without GST (Taxable)" value={activeRows.reduce((s, p) => s + Math.abs(Number(p.taxable) || 0), 0)} money icon={FileText} tone="emerald" delay={0.05} />
+        <StatCard label={listTab === "returns" ? "Return GST" : "GST input"} value={activeRows.reduce((s, p) => s + Math.abs(Number(p.gst) || 0), 0)} money icon={PackagePlus} tone="violet" delay={0.1} />
+        <StatCard label={listTab === "returns" ? "Return bills" : "Purchase bills"} value={activeRows.length} icon={Truck} tone="amber" delay={0.15} />
       </div>
       {error && <ErrorBox error={error} />}
-      <DataTable rows={data} columns={cols} onRowClick={setOpen} exportName={`purchases_${from}_${to}`} initialSort={{ key: "billDate", dir: "desc" }} searchPlaceholder="Search bill no, supplier…"
+      <DataTable
+        rows={data ? activeRows : null}
+        columns={cols}
+        onRowClick={setOpen}
+        exportName={`${listTab}_${from}_${to}`}
+        initialSort={{ key: "billDate", dir: "desc" }}
+        searchPlaceholder={listTab === "returns" ? "Search PR no, supplier…" : "Search bill no, supplier…"}
         toolbar={<DateRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />}
-        footer={(r) => <span className="font-semibold text-ink">Total {inr(r.reduce((s, o) => s + (Number(o.total) || 0), 0))}</span>} />
+        footer={(r) => (
+          <span className="font-semibold text-ink">
+            Without GST {inr(r.reduce((s, o) => s + Math.abs(Number(o.taxable) || 0), 0))} · With GST {inr(r.reduce((s, o) => s + Math.abs(Number(o.total) || 0), 0))}
+          </span>
+        )}
+      />
       <Drawer open={!!open} onClose={() => setOpen(null)} width={860} title={open ? `${open.isReturn ? "Purchase Return" : "Purchase"} ${open.billNo}` : ""} subtitle={open && `${open.supplierName} · ${fmtDate(open.billDate)}`}>
         {open && (
           <div className="space-y-4">
             <div className="flex flex-wrap gap-2">
               {open.isReturn ? (
-                <button type="button" className="btn-primary flex-1" onClick={() => printPurchaseReturn(open).catch((e) => setToast(String(e?.message ?? e)))}>
-                  <Printer className="size-4" /> Print purchase return bill
-                </button>
+                <>
+                  <button type="button" className="btn-primary flex-1" onClick={() => printPurchaseReturn(open).catch((e) => setToast(String(e?.message ?? e)))}>
+                    <Printer className="size-4" /> Print purchase return bill
+                  </button>
+                  <button type="button" className="btn-ghost border border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100" onClick={() => downloadPurchaseReturnPdf(open).catch((e) => setToast(String(e?.message ?? e)))}>
+                    <Download className="size-4" /> Download PDF
+                  </button>
+                </>
               ) : (
                 <>
                   <button type="button" className="btn-primary flex-1" onClick={() => { const p = open; setOpen(null); setEditPur(p); }}>
@@ -347,7 +454,7 @@ export function Purchases() {
               </button>
             </div>
             <div className={clsx("grid gap-3", Number(open.roundOff) ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3")}>
-              <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Taxable</div><div className="font-extrabold">{inr(open.isReturn ? Math.abs(Number(open.taxable) || 0) : open.taxable)}</div></div>
+              <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Taxable (Without GST)</div><div className="font-extrabold">{inr(open.isReturn ? Math.abs(Number(open.taxable) || 0) : open.taxable)}</div></div>
               <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">GST</div><div className="font-extrabold">{inr(open.isReturn ? Math.abs(Number(open.gst) || 0) : open.gst)}</div></div>
               {!!Number(open.roundOff) && (
                 <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Round off</div><div className="font-extrabold">{Number(open.roundOff) > 0 ? `+${Number(open.roundOff).toFixed(2)}` : Number(open.roundOff).toFixed(2)}</div></div>
@@ -361,22 +468,46 @@ export function Purchases() {
             <KV label="Remarks" value={open.remarks} />
             <div className="overflow-x-auto rounded-xl border border-line">
               <table className="w-full text-sm">
-                <thead><tr>{["Product / Charge", "Batch", "Exp", "Qty", "Free", "Rate", "MRP", "Disc%", "GST%", "Amount"].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
+                <thead><tr>{["Product / Charge", "Batch", "Exp", "Qty", "Free", "Rate", "MRP", "Disc%", "GST%", "Without GST", "Net Amt"].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
                 <tbody>{(open.items ?? []).map((it: Doc, i: number) => (
                   <tr key={i}><td className="td font-semibold">{it.productName}{it.isCharge ? <Badge color="amber" > Charge</Badge> : null}</td><td className="td">{it.batchNo || "—"}</td><td className="td">{it.expiry ? fmtExpiry(it.expiry) : "—"}</td>
                     <td className="td tabular-nums">{open.isReturn ? Math.abs(Number(it.qty) || 1) : it.qty}</td><td className="td tabular-nums">{it.free || ""}</td><td className="td tabular-nums">{inr(it.rate)}</td>
-                    <td className="td tabular-nums">{it.mrp ? inr(it.mrp) : "—"}</td><td className="td">{it.discPct || 0}</td><td className="td">{it.gstPct}</td><td className="td text-right font-bold tabular-nums">{inr(open.isReturn ? Math.abs(Number(it.amount) || 0) : it.amount)}</td></tr>
+                    <td className="td tabular-nums">{it.mrp ? inr(it.mrp) : "—"}</td><td className="td">{it.discPct || 0}</td><td className="td">{it.gstPct}</td>
+                    <td className="td text-right tabular-nums">{inr(Math.abs(Number(it.taxable) || 0))}</td>
+                    <td className="td text-right font-bold tabular-nums">{inr(open.isReturn ? Math.abs(Number(it.amount) || 0) : it.amount)}</td></tr>
                 ))}</tbody>
               </table>
             </div>
           </div>
         )}
       </Drawer>
-      <Modal open={form || !!editPur} fullScreen onClose={() => { setForm(false); setEditPur(null); setConvertPo(null); setParams({}); }} title={editPur ? `Edit purchase · ${editPur.billNo}` : convertPo ? `New purchase bill · from ${convertPo.poNo}` : "New purchase bill"} subtitle="Enter lines or upload the supplier bill as CSV">
-        {(form || !!editPur) && <PurchaseForm key={editPur?.id ?? convertPo?.id ?? "new"} initial={editPur} initialPo={convertPo} onDone={(m) => { setForm(false); setEditPur(null); setConvertPo(null); setParams({}); refresh(); setToast(m); }} />}
+      <Modal open={form || !!editPur} fullScreen onClose={() => { setForm(false); setEditPur(null); setConvertPo(null); setResumeDraft(null); setDrafts(loadPurchaseDrafts()); setParams({}); }} title={editPur ? `Edit purchase · ${editPur.billNo}` : convertPo ? `New purchase bill · from ${convertPo.poNo}` : "New purchase bill"} subtitle="Search product, enter Batch/Expiry/Qty and click Add — auto-saved to Drafts">
+        {(form || !!editPur) && <PurchaseForm key={editPur?.id ?? convertPo?.id ?? resumeDraft?.id ?? "new"} initial={editPur} initialPo={convertPo} initialDraft={resumeDraft} onDraftsChanged={() => setDrafts(loadPurchaseDrafts())} onDone={(m) => { setForm(false); setEditPur(null); setConvertPo(null); setResumeDraft(null); setDrafts(loadPurchaseDrafts()); setParams({}); refresh(); setToast(m); }} />}
       </Modal>
-      <PurchaseReturnModal key={retSourceBill?.id ?? (retModal ? "ret-open" : "ret-closed")} open={retModal} initialPurchase={retSourceBill} onClose={() => { setRetModal(false); setRetSourceBill(null); }} onDone={(m) => { setRetModal(false); setRetSourceBill(null); setToast(m); refresh(); }} />
+      <PurchaseReturnModal key={retSourceBill?.id ?? (retModal ? "ret-open" : "ret-closed")} open={retModal} initialPurchase={retSourceBill} onClose={() => { setRetModal(false); setRetSourceBill(null); }} onDone={(m) => { setRetModal(false); setRetSourceBill(null); setListTab("returns"); setToast(m); refresh(); }} />
       <Toast message={toast} onDone={() => setToast(null)} />
+      {drafts.length > 0 && (
+        <Card className="mt-5 border-amber-200 bg-amber-50/50 p-4">
+          <div className="mb-3 flex items-center justify-between">
+            <div className="flex items-center gap-2 font-extrabold text-amber-900">
+              <FileText className="size-4 text-amber-600" /> Purchase Drafts ({drafts.length})
+              <span className="text-xs font-medium text-muted">— resume incomplete purchase bills</span>
+            </div>
+          </div>
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {drafts.map((d) => (
+              <div key={d.id} className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white p-3 text-sm">
+                <button type="button" className="min-w-0 flex-1 text-left" onClick={() => { setResumeDraft(d); setForm(true); }}>
+                  <div className="truncate font-bold text-ink hover:text-brand-700">{d.supplierName || "Draft purchase"}{d.billNo ? ` · ${d.billNo}` : ""}</div>
+                  <div className="text-xs text-muted">{d.lines.length} items · {inr(d.estimatedTotal)} · {fmtDateTime(new Date(d.updatedAt))}</div>
+                </button>
+                <button type="button" className="btn-ghost px-2.5 py-1 text-xs" onClick={() => { setResumeDraft(d); setForm(true); }}>Resume</button>
+                <button type="button" title="Delete draft" onClick={() => setDrafts(deletePurchaseDraft(d.id))} className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="size-3.5" /></button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
     </>
   );
 }
@@ -398,6 +529,7 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
   const [charges, setCharges] = useState<ChargeLine[]>([]);
   const [pickerProdId, setPickerProdId] = useState("");
   const [extraBatchIds, setExtraBatchIds] = useState<string[]>([]);
+  const [removedBatchIds, setRemovedBatchIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -439,7 +571,7 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
   }, [open, initialPurchase, batchesQ.data]);
 
   const candidateBatches = useMemo(() => {
-    const all = (batchesQ.data ?? []).filter((b) => Number(b.stock) > 0);
+    const all = (batchesQ.data ?? []).filter((b) => Number(b.stock) > 0 && !removedBatchIds.includes(b.id));
     const bySup = supplierId ? all.filter((b) => b.supplierId === supplierId) : [];
     const seen = new Set(bySup.map((b) => b.id));
     for (const id of extraBatchIds) {
@@ -453,7 +585,13 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
       return [...bySup.filter((b) => pref.has(b.id)), ...bySup.filter((b) => !pref.has(b.id)).sort((a, b) => expMs(a) - expMs(b))];
     }
     return bySup.sort((a, b) => expMs(a) - expMs(b));
-  }, [batchesQ.data, supplierId, extraBatchIds, initialPurchase]);
+  }, [batchesQ.data, supplierId, extraBatchIds, removedBatchIds, initialPurchase]);
+
+  const removeCandidateBatch = (bid: string) => {
+    setExtraBatchIds((cur) => cur.filter((id) => id !== bid));
+    setRemovedBatchIds((cur) => (cur.includes(bid) ? cur : [...cur, bid]));
+    setRetQtys((p) => { const n = { ...p }; delete n[bid]; return n; });
+  };
 
   const batchRateOf = (b: Doc) => {
     if (retRates[b.id] !== undefined) return Math.max(0, Number(retRates[b.id]) || 0);
@@ -463,7 +601,7 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
   const batchGstOf = (b: Doc) => {
     if (retGsts[b.id] !== undefined) return Math.max(0, Number(retGsts[b.id]) || 0);
     const p = prodMap.get(b.productId);
-    return Number(b.purchaseGstPct) || Number(p?.purchaseGstPct) || 12;
+    return Number(b.purchaseGstPct) || Number(p?.purchaseGstPct) || Number(p?.gstPct) || 5;
   };
 
   const previewTotals = useMemo(() => {
@@ -491,7 +629,7 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
   }, [candidateBatches, retQtys, retRates, retGsts, charges, prodMap]);
 
   const addCharge = (presetName = "") => {
-    setCharges((cur) => [...cur, { key: lineKey++, name: presetName, rate: "", gstPct: "0" }]);
+    setCharges((cur) => [...cur, { key: lineKey++, name: presetName, rate: "", gstPct: presetName === "Transport" ? "18" : "5" }]);
   };
 
   const submit = async () => {
@@ -565,7 +703,7 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
 
         <div>
           <span className="label">Add any stocked batch manually (optional)</span>
-          <SearchSelect options={batchOpts} value={pickerProdId} onChange={(id) => { if (id) setExtraBatchIds((cur) => (cur.includes(id) ? cur : [...cur, id])); setPickerProdId(""); }} placeholder="Search product / batch to return…" clearable={false} />
+          <SearchSelect options={batchOpts} value={pickerProdId} onChange={(id) => { if (id) { setRemovedBatchIds((cur) => cur.filter((x) => x !== id)); setExtraBatchIds((cur) => (cur.includes(id) ? cur : [...cur, id])); } setPickerProdId(""); }} placeholder="Search product / batch to return…" clearable={false} />
         </div>
 
         <div className="max-h-64 overflow-y-auto rounded-2xl border border-line bg-white">
@@ -581,6 +719,7 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
                   <th className="px-3 py-2 text-right">Rate ₹</th>
                   <th className="px-3 py-2 text-right">GST %</th>
                   <th className="px-3 py-2 text-right">Return Qty</th>
+                  <th className="px-2 py-2"></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -597,6 +736,9 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
                     </td>
                     <td className="px-3 py-2 text-right">
                       <input type="number" min={0} max={Number(b.stock) || 0} placeholder="0" value={retQtys[b.id] ?? ""} onChange={(e) => setRetQtys((p) => ({ ...p, [b.id]: e.target.value }))} className="w-20 rounded border border-line px-2 py-1 text-right font-bold tabular-nums" />
+                    </td>
+                    <td className="px-2 py-2 text-right">
+                      <button type="button" onClick={() => removeCandidateBatch(b.id)} title="Remove product" className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="size-3.5" /></button>
                     </td>
                   </tr>
                 ))}
@@ -623,7 +765,9 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
                 <div key={c.key} className="grid grid-cols-12 items-center gap-2">
                   <input className="input col-span-6 h-8 text-xs" placeholder="Charge description (e.g. Transport, Courier)" value={c.name} onChange={(e) => setCharges((cur) => cur.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))} />
                   <input type="number" min={0} step="0.01" className="input col-span-3 h-8 text-right text-xs font-bold tabular-nums" placeholder="Rate ₹" value={c.rate} onChange={(e) => setCharges((cur) => cur.map((x, i) => (i === idx ? { ...x, rate: e.target.value } : x)))} />
-                  <input type="number" min={0} step="0.5" className="input col-span-2 h-8 text-right text-xs tabular-nums" placeholder="GST %" value={c.gstPct} onChange={(e) => setCharges((cur) => cur.map((x, i) => (i === idx ? { ...x, gstPct: e.target.value } : x)))} />
+                  <select className="input col-span-2 h-8 text-xs font-semibold" value={c.gstPct} onChange={(e) => setCharges((cur) => cur.map((x, i) => (i === idx ? { ...x, gstPct: e.target.value } : x)))}>
+                    {GST_SLABS.map((g) => <option key={g} value={String(g)}>{g}% GST</option>)}
+                  </select>
                   <button type="button" onClick={() => setCharges((cur) => cur.filter((_, i) => i !== idx))} className="col-span-1 grid h-8 place-items-center rounded-lg text-rose-500 hover:bg-rose-50"><Trash2 className="size-3.5" /></button>
                 </div>
               ))}
@@ -667,44 +811,63 @@ function parseCsv(text: string): string[][] {
   return out;
 }
 
-function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; initialPo?: Doc | null; onDone: (msg: string) => void }) {
+function PurchaseForm({
+  initial,
+  initialPo,
+  initialDraft,
+  onDraftsChanged,
+  onDone,
+}: {
+  initial?: Doc | null;
+  initialPo?: Doc | null;
+  initialDraft?: PurchaseDraft | null;
+  onDraftsChanged?: () => void;
+  onDone: (msg: string) => void;
+}) {
   const suppliers = useCollection("suppliers");
   const supPaymentsQ = useCollection("supplierPayments");
   const products = useCollection("products");
   const batchesQ = useCollection("batches");
   const recentPurQ = useCollection("purchases", [orderBy("billDate", "desc"), limit(150)], "purchases|recent150");
-  const [supplierId, setSupplierId] = useState(String(initial?.supplierId ?? initialPo?.supplierId ?? ""));
+  const draftIdRef = useRef(initialDraft?.id || `pdraft_${Date.now()}`);
+  const [supplierId, setSupplierId] = useState(String(initial?.supplierId ?? initialPo?.supplierId ?? initialDraft?.supplierId ?? ""));
   const [advAllocs, setAdvAllocs] = useState<Record<string, number>>({});
   const [expandedHist, setExpandedHist] = useState<Record<number, boolean>>({});
   const [poSeeded, setPoSeeded] = useState(false);
-  const [billNo, setBillNo] = useState(String(initial?.billNo ?? ""));
+  const [billNo, setBillNo] = useState(String(initial?.billNo ?? initialDraft?.billNo ?? ""));
   const [billDate, setBillDate] = useState(() => {
     const dt = toDate(initial?.billDate);
-    return dt ? iso(dt) : iso(new Date());
+    return dt ? iso(dt) : (initialDraft?.billDate || iso(new Date()));
   });
-  const [remarks, setRemarks] = useState(String(initial?.remarks ?? (initialPo ? `From ${initialPo.poNo} (${initialPo.companyName})` : "")));
+  const [remarks, setRemarks] = useState(String(initial?.remarks ?? (initialPo ? `From ${initialPo.poNo} (${initialPo.companyName})` : (initialDraft?.remarks ?? ""))));
+  const [transportPct, setTransportPct] = useState<number>(initialDraft?.transportPct ?? 1.5);
   const [lines, setLines] = useState<PLine[]>(() =>
-    ((initial?.items ?? []) as Doc[]).map((it) => ({
-      key: lineKey++,
-      productId: String(it.productId ?? ""),
-      batchNo: String(it.batchNo ?? "").toUpperCase(),
-      expiry: fmtExpiry(it.expiry),
-      qty: Number(it.qty) || 1,
-      free: Number(it.free) || 0,
-      rate: Number(it.rate) || 0,
-      mrp: Number(it.mrp) || 0,
-      discPct: Number(it.discPct) || 0,
-      gstPct: Number(it.gstPct) || 12,
-    })),
+    initialDraft?.lines?.length
+      ? initialDraft.lines.map((it) => ({ ...it, key: lineKey++ }))
+      : ((initial?.items ?? []) as Doc[]).map((it) => ({
+          key: lineKey++,
+          productId: String(it.productId ?? ""),
+          batchNo: String(it.batchNo ?? "").toUpperCase(),
+          expiry: fmtExpiry(it.expiry),
+          qty: Number(it.qty) || 1,
+          free: Number(it.free) || 0,
+          rate: Number(it.rate) || 0,
+          mrp: Number(it.mrp) || 0,
+          discPct: Number(it.discPct) || 0,
+          gstPct: it.gstPct != null ? Number(it.gstPct) : 5,
+        })),
   );
+  const [staged, setStaged] = useState<PLine>({ key: 0, productId: "", batchNo: "", expiry: "", qty: 1, free: 0, rate: 0, mrp: 0, discPct: 0, gstPct: 5 });
+  const [stagedHistOpen, setStagedHistOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [newSup, setNewSup] = useState(false);
-  const [newProdFor, setNewProdFor] = useState<number | null | undefined>(undefined);
+  const [newProdFor, setNewProdFor] = useState<number | "staged" | null | undefined>(undefined);
   const [extraProds, setExtraProds] = useState<Doc[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
   const [source, setSource] = useState(String(initial?.source ?? (initialPo ? `PO · ${initialPo.poNo}` : "Manual")));
-  const [roundOff, setRoundOff] = useState(() => (initial ? Number(initial.roundOff) !== 0 || Number(initial.rawTotal) !== Number(initial.total) : true));
+  const [roundOff, setRoundOff] = useState(() => (initial ? Number(initial.roundOff) !== 0 || Number(initial.rawTotal) !== Number(initial.total) : (initialDraft?.roundOff ?? true)));
+  const [savedDrafts, setSavedDrafts] = useState<PurchaseDraft[]>(() => loadPurchaseDrafts());
 
   const prods = useMemo(() => {
     const base = (products.data ?? []).filter((p) => p.active !== false);
@@ -740,7 +903,7 @@ function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; in
           rate: Number(it.rate) || 0,
           mrp: Number(it.mrp) || 0,
           discPct: Number(it.discPct) || 0,
-          gstPct: Number(it.gstPct) || 12,
+          gstPct: it.gstPct != null ? Number(it.gstPct) : 5,
           stock: stockByKey.get(sk) ?? 0,
         });
         map.set(pid, arr);
@@ -765,7 +928,7 @@ function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; in
         rate: Number(b.purchaseRate) || 0,
         mrp: Number(b.mrp) || 0,
         discPct: Number(b.discountPct) || 0,
-        gstPct: Number(b.purchaseGstPct) || 12,
+        gstPct: b.purchaseGstPct != null ? Number(b.purchaseGstPct) : 5,
         stock: Number(b.stock) || 0,
       });
       map.set(pid, arr);
@@ -802,13 +965,58 @@ function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; in
           rate: last?.rate ?? (Number(p?.purchaseRate) || 0),
           mrp: last?.mrp ?? (Number(p?.mrp) || 0),
           discPct: last?.discPct ?? (Number(p?.discountPct) || 0),
-          gstPct: last?.gstPct ?? (Number(p?.purchaseGstPct ?? p?.gstPct) || 12),
+          gstPct: p?.purchaseGstPct != null ? Number(p.purchaseGstPct) : (p?.gstPct != null ? Number(p.gstPct) : (last?.gstPct ?? 5)),
         };
       }),
     );
     setPoSeeded(true);
   }, [initialPo, poSeeded, products.data, batchesQ.data, recentPurQ.data, pMap, histByProd]);
   const prodOpts = useMemo(() => prods.map((p) => ({ id: p.id, label: p.name, sub: [p.packing, p.company, `MRP ${inr(p.mrp)} · Pur ${inr(p.purchaseRate)}`].join(" · ") })), [prods]);
+
+  const masterGstOf = (p?: Doc) =>
+    p && (p.purchaseGstPct != null || p.gstPct != null) ? Number(p.purchaseGstPct ?? p.gstPct) : null;
+
+  const selectStagedProduct = (pid: string, overrideProd?: Doc | null) => {
+    const p = overrideProd ?? pMap.get(pid);
+    setStagedHistOpen(false);
+    if (!pid || !p) {
+      setStaged({ key: 0, productId: "", batchNo: "", expiry: "", qty: 1, free: 0, rate: 0, mrp: 0, discPct: 0, gstPct: 5 });
+      return;
+    }
+    const mg = masterGstOf(p);
+    setStaged({
+      key: 0,
+      productId: pid,
+      batchNo: "",
+      expiry: "",
+      qty: 1,
+      free: 0,
+      rate: Number(p.purchaseRate) || 0,
+      mrp: Number(p.mrp) || 0,
+      discPct: Number(p.discountPct) || 0,
+      gstPct: mg ?? 5,
+    });
+  };
+
+  const addStagedLine = () => {
+    if (!staged.productId) return setErr("Select a product to add.");
+    const normExp = fmtExpiry(staged.expiry);
+    const expVal = /^(0[1-9]|1[0-2])\/\d{2}$/.test(normExp) ? normExp : staged.expiry;
+    setErr(null);
+    setLines((ls) => [
+      ...ls,
+      {
+        ...staged,
+        key: lineKey++,
+        batchNo: staged.batchNo.trim().toUpperCase(),
+        expiry: expVal,
+        qty: Math.max(1, Number(staged.qty) || 1),
+        free: Math.max(0, Number(staged.free) || 0),
+      },
+    ]);
+    setStaged({ key: 0, productId: "", batchNo: "", expiry: "", qty: 1, free: 0, rate: 0, mrp: 0, discPct: 0, gstPct: 5 });
+    setStagedHistOpen(false);
+  };
 
   const handleNewProductSaved = async (pid: string) => {
     const snap = await getDoc(doc(db, "products", pid));
@@ -819,19 +1027,19 @@ function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; in
       rate: Number(p?.purchaseRate) || 0,
       mrp: Number(p?.mrp) || 0,
       discPct: Number(p?.discountPct) || 0,
-      gstPct: Number(p?.purchaseGstPct ?? p?.gstPct) || 12,
+      gstPct: masterGstOf(p ?? undefined) ?? 5,
     };
     if (typeof newProdFor === "number") {
       set(newProdFor, patch);
     } else {
-      setLines((ls) => [...ls, { key: lineKey++, batchNo: "", expiry: "", qty: 1, free: 0, ...patch }]);
+      selectStagedProduct(pid, p);
     }
     setNewProdFor(undefined);
   };
 
   const blank = (productId = ""): PLine => {
     const p = pMap.get(productId);
-    return { key: lineKey++, productId, batchNo: "", expiry: "", qty: 1, free: 0, rate: Number(p?.purchaseRate) || 0, mrp: Number(p?.mrp) || 0, discPct: Number(p?.discountPct) || 0, gstPct: Number(p?.purchaseGstPct ?? p?.gstPct) || 12 };
+    return { key: lineKey++, productId, batchNo: "", expiry: "", qty: 1, free: 0, rate: Number(p?.purchaseRate) || 0, mrp: Number(p?.mrp) || 0, discPct: Number(p?.discountPct) || 0, gstPct: masterGstOf(p) ?? 5 };
   };
   const set = (k: number, patch: Partial<PLine>) => setLines((ls) => ls.map((l) => {
     if (l.key !== k) return l;
@@ -845,6 +1053,37 @@ function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; in
   const finalTotal = roundOff ? Math.round(rawTotal) : Math.round(rawTotal * 100) / 100;
   const roundDiff = Math.round((finalTotal - rawTotal) * 100) / 100;
   const changed = (l: PLine) => { const p = pMap.get(l.productId); return !!p && ((Number(p.mrp) > 0 && Math.abs(Number(p.mrp) - l.mrp) > 0.009) || (Number(p.purchaseRate) > 0 && Math.abs(Number(p.purchaseRate) - l.rate) > 0.009)); };
+
+  useEffect(() => {
+    if (initial || (!supplierId && !billNo.trim() && lines.length === 0)) return;
+    const supName = suppliers.data?.find((s) => s.id === supplierId)?.name ?? "Draft purchase";
+    const list = upsertPurchaseDraft({
+      id: draftIdRef.current,
+      supplierId,
+      supplierName: String(supName),
+      billNo,
+      billDate,
+      remarks,
+      transportPct,
+      roundOff,
+      lines,
+      estimatedTotal: finalTotal,
+      updatedAt: Date.now(),
+    });
+    setSavedDrafts(list);
+    onDraftsChanged?.();
+  }, [initial, supplierId, billNo, billDate, remarks, transportPct, roundOff, lines, finalTotal, suppliers.data, onDraftsChanged]);
+
+  const resumeLocalDraft = (d: PurchaseDraft) => {
+    draftIdRef.current = d.id;
+    setSupplierId(d.supplierId);
+    setBillNo(d.billNo);
+    setBillDate(d.billDate);
+    setRemarks(d.remarks);
+    setTransportPct(d.transportPct ?? 1.5);
+    setRoundOff(d.roundOff);
+    setLines(d.lines.map((l) => ({ ...l, key: lineKey++ })));
+  };
 
   const importCsv = async (f: File) => {
     const rows = parseCsv(await f.text());
@@ -870,7 +1109,7 @@ function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; in
       if (normExp && normExp !== "—" && /^(0[1-9]|1[0-2])\/\d{2}$/.test(normExp)) exp = normExp;
       return {
         key: lineKey++, productId: pid, raw, batchNo: g(r, ix.batch).toUpperCase(), expiry: exp, qty: nn(g(r, ix.qty)), free: nn(g(r, ix.free)),
-        rate: nn(g(r, ix.rate)) || Number(p?.purchaseRate) || 0, mrp: nn(g(r, ix.mrp)) || Number(p?.mrp) || 0, discPct: nn(g(r, ix.disc)), gstPct: g(r, ix.gst) ? nn(g(r, ix.gst)) : Number(p?.purchaseGstPct ?? p?.gstPct) || 12
+        rate: nn(g(r, ix.rate)) || Number(p?.purchaseRate) || 0, mrp: nn(g(r, ix.mrp)) || Number(p?.mrp) || 0, discPct: nn(g(r, ix.disc)), gstPct: g(r, ix.gst) ? nn(g(r, ix.gst)) : (masterGstOf(p) ?? 5)
       };
     }).filter((l) => l.raw || l.batchNo);
     setLines(parsed);
@@ -897,10 +1136,14 @@ function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; in
       const r = await api<{ total: number; priceAlerts: number }>("savePurchase", {
         purchaseId: initial?.id ?? null,
         ...(initialPo?.id ? { poId: initialPo.id } : {}),
-        supplierId, billNo: billNo.trim(), billDate: new Date(billDate + "T12:00:00+05:30").getTime(), remarks, source, roundOff,
+        supplierId, billNo: billNo.trim(), billDate: new Date(billDate + "T12:00:00+05:30").getTime(), remarks, source, roundOff, transportPct,
         ...(advAllocsPayload.length ? { advanceAllocations: advAllocsPayload } : {}),
         items: lines.map(({ productId, batchNo, expiry, qty, free, rate, mrp, discPct, gstPct }) => ({ productId, batchNo, expiry, qty, free, rate, mrp, discPct, gstPct })),
       });
+      if (!initial) {
+        deletePurchaseDraft(draftIdRef.current);
+        onDraftsChanged?.();
+      }
       notifyChanged("purchases", "products", "suppliers", "supplierPayments", "priceAlerts", "batches");
       onDone(`${initial ? "Purchase updated" : "Purchase saved"} · ${inr(r.total)}${adjAmt > 0 ? ` · Adv. adjusted ${inr(adjAmt)}` : ""}${r.priceAlerts ? ` · ${r.priceAlerts} price change alert(s)` : ""}`);
     } catch (e: any) { setErr(e.message); setBusy(false); }
@@ -927,21 +1170,121 @@ function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; in
         <label><span className="label">Bill date</span><DateInput value={billDate} onChange={(v) => v && setBillDate(v)} required /></label>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-dashed border-sky-300 bg-sky-50/60 p-3">
-        <FileUp className="size-5 text-sky-600" />
-        <div className="mr-auto text-sm"><b>Upload existing bill (CSV)</b><div className="text-xs text-muted">Columns: product / code, batch, expiry (MM/YY), qty, free, rate, mrp, disc, gst — products matched by code or name</div></div>
-        <input ref={fileRef} type="file" accept=".csv,.txt" hidden onChange={(e) => e.target.files?.[0] && importCsv(e.target.files[0])} />
-        <button type="button" className="btn-ghost py-2" onClick={() => downloadCsv("purchase_bill_template", [{ product: "BONEPORT CP TABS", code: "", batch: "WS1074", expiry: "10/27", qty: 100, free: 10, rate: 120.5, mrp: 349, disc: 0, gst: 12 }], CSV_HEADERS.map((k) => ({ key: k, label: k })))}><Download className="size-4" /> Template</button>
-        <button type="button" className="btn-primary py-2" onClick={() => fileRef.current?.click()}><FileUp className="size-4" /> Choose CSV</button>
+      {/* Single top Product Search + Staged Entry Bar */}
+      <div className="space-y-2 rounded-2xl border border-brand-200 bg-brand-50/30 p-3">
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="min-w-64 flex-1">
+            <span className="label">Search Product *</span>
+            <SearchSelect options={prodOpts} value={staged.productId} onChange={(v) => selectStagedProduct(v)} placeholder="Search product to add…" />
+          </div>
+          <button type="button" className="btn-ghost h-10 shrink-0 text-brand-700" onClick={() => setNewProdFor("staged")}>
+            <PackagePlus className="size-4" /> New product
+          </button>
+        </div>
+
+        {staged.productId && (() => {
+          const sp = pMap.get(staged.productId);
+          const lockedGst = masterGstOf(sp);
+          const sHist = histByProd.get(staged.productId) ?? [];
+          return (
+            <div className="space-y-2 border-t border-brand-200/70 pt-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-9">
+                <label className="col-span-2 sm:col-span-2">
+                  <span className="label">Batch no.</span>
+                  <input className="input h-9 py-1 text-sm uppercase" value={staged.batchNo} onChange={(e) => setStaged((s) => ({ ...s, batchNo: e.target.value.toUpperCase() }))} placeholder="Batch" />
+                </label>
+                <label>
+                  <span className="label">Expiry</span>
+                  <input
+                    className="input h-9 py-1 text-sm tabular-nums"
+                    placeholder="MM/YY"
+                    maxLength={7}
+                    value={staged.expiry}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      const norm = /^\d{6}$/.test(raw.trim()) || /^\d{1,2}\s*[/-]\s*\d{4}$/.test(raw.trim()) ? fmtExpiry(raw) : raw;
+                      setStaged((s) => ({ ...s, expiry: norm }));
+                    }}
+                    onBlur={() => {
+                      const norm = fmtExpiry(staged.expiry);
+                      if (/^(0[1-9]|1[0-2])\/\d{2}$/.test(norm)) setStaged((s) => ({ ...s, expiry: norm }));
+                    }}
+                  />
+                </label>
+                <label>
+                  <span className="label">Qty</span>
+                  <input type="number" min={1} className="input h-9 py-1 text-sm tabular-nums" value={staged.qty || ""} onChange={(e) => setStaged((s) => ({ ...s, qty: Number(e.target.value) || 0 }))} />
+                </label>
+                <label>
+                  <span className="label">Free</span>
+                  <input type="number" min={0} className="input h-9 py-1 text-sm tabular-nums" value={staged.free || ""} placeholder="0" onChange={(e) => setStaged((s) => ({ ...s, free: Number(e.target.value) || 0 }))} />
+                </label>
+                <label>
+                  <span className="label">Rate ₹</span>
+                  <input type="number" step="0.01" className="input h-9 py-1 text-sm tabular-nums" value={staged.rate || ""} onChange={(e) => setStaged((s) => ({ ...s, rate: Number(e.target.value) || 0 }))} />
+                </label>
+                <label>
+                  <span className="label">MRP ₹</span>
+                  <input type="number" step="0.01" className="input h-9 py-1 text-sm tabular-nums" value={staged.mrp || ""} onChange={(e) => setStaged((s) => ({ ...s, mrp: Number(e.target.value) || 0 }))} />
+                </label>
+                <label>
+                  <span className="label">Disc %</span>
+                  <input type="number" step="0.01" className="input h-9 py-1 text-sm tabular-nums" value={staged.discPct || ""} placeholder="0" onChange={(e) => setStaged((s) => ({ ...s, discPct: Number(e.target.value) || 0 }))} />
+                </label>
+                <div className="flex items-end gap-1.5">
+                  <label className="min-w-0 flex-1">
+                    <span className="label flex items-center gap-1">GST % {lockedGst !== null && <Lock className="size-2.5 text-muted" />}</span>
+                    <select
+                      disabled={lockedGst !== null}
+                      value={staged.gstPct}
+                      onChange={(e) => setStaged((s) => ({ ...s, gstPct: Number(e.target.value) }))}
+                      className={clsx("input h-9 py-1 text-sm", lockedGst !== null && "bg-slate-100 text-muted")}
+                      title={lockedGst !== null ? "GST % is locked from Product Master" : undefined}
+                    >
+                      {GST_SLABS.map((g) => <option key={g} value={g}>{g}%</option>)}
+                    </select>
+                  </label>
+                  <button type="button" onClick={addStagedLine} className="btn-primary h-9 shrink-0 px-3">
+                    <Plus className="size-4" /> Add
+                  </button>
+                </div>
+              </div>
+              {sHist.length > 0 && (
+                <div>
+                  <button type="button" tabIndex={-1} onClick={() => setStagedHistOpen((v) => !v)} className="inline-flex items-center gap-1 text-[10.5px] font-bold text-muted hover:text-brand-700">
+                    <History className="size-3 text-brand-700" /> Batch History ({sHist.length}) {stagedHistOpen ? "▾" : "▸"}
+                  </button>
+                  {stagedHistOpen && (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {sHist.map((h) => (
+                        <button
+                          key={h.batchNo}
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => setStaged((s) => ({ ...s, batchNo: h.batchNo, expiry: h.expiry, rate: h.rate, mrp: h.mrp, discPct: h.discPct, gstPct: lockedGst ?? h.gstPct }))}
+                          className="inline-flex items-center gap-1 rounded border border-line bg-white px-1.5 py-0.5 text-[10px] hover:border-brand-400 hover:bg-brand-50"
+                        >
+                          <b>{h.batchNo}</b> ({h.expiry}) · {h.stock > 0 ? `Stk ${h.stock}` : "Out"} · {inr(h.rate)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       <div className="overflow-x-auto rounded-2xl border border-line">
-        <table className="w-full min-w-[980px] text-sm">
-          <thead><tr>{["Product", "Batch", "Expiry", "Qty", "Free", "Rate", "MRP", "Disc %", "GST %", "Amount", ""].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
+        <table className="w-full min-w-[1060px] text-sm">
+          <thead><tr>{["Product", "Batch", "Expiry", "Qty", "Free", "Rate", "MRP", "Disc %", "GST %", "Amt (w/o GST)", "Net Amt", ""].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
           <tbody>
             <AnimatePresence initial={false}>
               {lines.map((l) => {
                 const c = calc(l), p = pMap.get(l.productId), alert = changed(l);
+                const lockedGst = masterGstOf(p) !== null;
+                const prodHist = l.productId ? (histByProd.get(l.productId) ?? []) : [];
                 const inp = (k: keyof PLine, w = "w-20", type = "number") => (
                   <input type={type} value={type === "number" && l[k] === 0 ? "" : ((l[k] as any) ?? "")}
                     placeholder={type === "number" ? "0" : undefined}
@@ -950,49 +1293,48 @@ function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; in
                 );
                 return (
                   <motion.tr key={l.key} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className={clsx(!l.productId && "bg-rose-50")}>
-                    <td className="td min-w-80 whitespace-normal">
-                      <div className="flex gap-1.5">
-                        <div className="min-w-0 flex-1">
-                          <SearchSelect options={prodOpts} value={l.productId} onChange={(v) => set(l.key, { productId: v })} placeholder={l.raw ? `Match: ${l.raw}` : "Product…"} />
+                    <td className="td min-w-72 whitespace-normal">
+                      {!l.productId ? (
+                        <div className="flex gap-1.5">
+                          <div className="min-w-0 flex-1">
+                            <SearchSelect options={prodOpts} value={l.productId} onChange={(v) => set(l.key, { productId: v })} placeholder={l.raw ? `Match: ${l.raw}` : "Product…"} />
+                          </div>
+                          <button type="button" className="btn-ghost shrink-0 px-2.5" title="New product" onClick={() => setNewProdFor(l.key)}><Plus className="size-4" /></button>
                         </div>
-                        <button type="button" className="btn-ghost shrink-0 px-2.5" title="New product" onClick={() => setNewProdFor(l.key)}><Plus className="size-4" /></button>
-                      </div>
+                      ) : (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => prodHist.length && setExpandedHist((prev) => ({ ...prev, [l.key]: !prev[l.key] }))}
+                          className="text-left"
+                          title={prodHist.length ? "Click to toggle compact batch history" : undefined}
+                        >
+                          <div className="flex items-center gap-1.5 font-semibold text-ink hover:text-brand-700">
+                            <span>{p?.name || l.raw || "Product"}</span>
+                            {prodHist.length > 0 && <span className="text-[10px] font-bold text-muted">{expandedHist[l.key] ? "▾" : "▸"}</span>}
+                          </div>
+                          {p?.packing && <div className="text-[10.5px] text-muted">{p.packing}{p.company ? ` · ${p.company}` : ""}</div>}
+                        </button>
+                      )}
                       {alert && <div className="mt-1 flex items-center gap-1 text-[11px] font-bold text-amber-700"><AlertTriangle className="size-3" /> Price change: MRP {inr(p?.mrp)} → {inr(l.mrp)} · Rate {inr(p?.purchaseRate)} → {inr(l.rate)}</div>}
-                      {l.productId && !!(histByProd.get(l.productId)?.length) && (
-                        <div className="mt-1.5">
-                          <button
-                            type="button"
-                            tabIndex={-1}
-                            onClick={() => setExpandedHist((prev) => ({ ...prev, [l.key]: !prev[l.key] }))}
-                            className="inline-flex items-center gap-1 rounded-md border border-line bg-slate-50 px-2 py-0.5 text-[10.5px] font-bold text-muted hover:border-brand-300 hover:text-brand-700"
-                          >
-                            <History className="size-3 text-brand-700" />
-                            Batch details ({histByProd.get(l.productId)!.length}) {expandedHist[l.key] ? "▾" : "▸"}
-                          </button>
-                          {expandedHist[l.key] && (
-                            <div className="mt-1 flex flex-wrap gap-1 rounded-lg border border-dashed border-line bg-slate-50/70 p-1.5">
-                              {histByProd.get(l.productId)!.map((h) => (
-                                <button
-                                  key={h.batchNo}
-                                  type="button"
-                                  tabIndex={-1}
-                                  title="Click to copy Batch, Expiry, Pur rate, MRP, Disc% & GST%"
-                                  onClick={() => set(l.key, { batchNo: h.batchNo, expiry: h.expiry, rate: h.rate, mrp: h.mrp, discPct: h.discPct, gstPct: h.gstPct })}
-                                  className="inline-flex items-center gap-1 rounded-md border border-line bg-white px-2 py-0.5 text-[11px] transition hover:border-brand-300 hover:bg-brand-50"
-                                >
-                                  <span className="font-bold text-ink">{h.batchNo}</span>
-                                  <span className="text-muted">({h.expiry})</span>
-                                  <span className={clsx("rounded px-1 text-[10px] font-bold", h.stock > 0 ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700")}>
-                                    {h.stock > 0 ? `Stk ${h.stock}` : "Out"}
-                                  </span>
-                                  <span className="font-semibold text-brand-700">@ {inr(h.rate)}</span>
-                                  <span className="text-muted">· MRP {inr(h.mrp)}</span>
-                                  {h.supplierName && <span className="text-muted">· {h.supplierName}</span>}
-                                  {h.billDate ? <span className="text-muted">· {fmtDate(h.billDate)}</span> : null}
-                                </button>
-                              ))}
-                            </div>
-                          )}
+                      {l.productId && expandedHist[l.key] && prodHist.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1 rounded border border-dashed border-line bg-slate-50/80 p-1">
+                          {prodHist.map((h) => (
+                            <button
+                              key={h.batchNo}
+                              type="button"
+                              tabIndex={-1}
+                              title="Click to copy Batch, Expiry, Pur rate, MRP & Disc%"
+                              onClick={() => set(l.key, { batchNo: h.batchNo, expiry: h.expiry, rate: h.rate, mrp: h.mrp, discPct: h.discPct, ...(lockedGst ? {} : { gstPct: h.gstPct }) })}
+                              className="inline-flex items-center gap-1 rounded border border-line bg-white px-1.5 py-0.5 text-[10px] leading-tight hover:border-brand-300 hover:bg-brand-50"
+                            >
+                              <b className="text-ink">{h.batchNo}</b>
+                              <span className="text-muted">({h.expiry})</span>
+                              <span className={h.stock > 0 ? "font-bold text-emerald-700" : "font-bold text-rose-700"}>{h.stock > 0 ? `S:${h.stock}` : "Out"}</span>
+                              <span className="font-semibold text-brand-700">@{inr(h.rate)}</span>
+                              <span className="text-muted">M:{inr(h.mrp)}</span>
+                            </button>
+                          ))}
                         </div>
                       )}
                     </td>
@@ -1015,7 +1357,18 @@ function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; in
                       />
                     </td>
                     <td className="td">{inp("qty", "w-16")}</td><td className="td">{inp("free", "w-14")}</td><td className="td">{inp("rate")}</td><td className="td">{inp("mrp")}</td><td className="td">{inp("discPct", "w-14")}</td>
-                    <td className="td"><select value={l.gstPct} onChange={(e) => set(l.key, { gstPct: Number(e.target.value) })} className="rounded-lg border border-line px-1.5 py-1.5 text-sm">{GST_SLABS.map((g) => <option key={g} value={g}>{g}</option>)}</select></td>
+                    <td className="td">
+                      <select
+                        disabled={lockedGst}
+                        value={l.gstPct}
+                        onChange={(e) => set(l.key, { gstPct: Number(e.target.value) })}
+                        title={lockedGst ? "GST % locked from Product Master" : undefined}
+                        className={clsx("rounded-lg border border-line px-1.5 py-1.5 text-sm", lockedGst && "bg-slate-100 text-muted")}
+                      >
+                        {GST_SLABS.map((g) => <option key={g} value={g}>{g}%</option>)}
+                      </select>
+                    </td>
+                    <td className="td text-right tabular-nums">{inr(c.taxable)}</td>
                     <td className="td text-right font-bold tabular-nums">{inr(c.taxable + c.gst)}</td>
                     <td className="td"><button type="button" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))} className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="size-4" /></button></td>
                   </motion.tr>
@@ -1024,11 +1377,11 @@ function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; in
             </AnimatePresence>
           </tbody>
         </table>
-        <div className="flex flex-wrap items-center gap-3 border-t border-line p-3">
-          <button type="button" className="btn-ghost py-2" onClick={() => setLines((ls) => [...ls, blank()])}><Plus className="size-4" /> Add line</button>
-          <button type="button" className="btn-ghost py-2 text-brand-700" onClick={() => setNewProdFor(null)}><PackagePlus className="size-4" /> New product</button>
-          <span className="text-xs text-muted">Each line creates or tops up a batch. Lines with a different MRP / purchase rate raise a price-change alert for approval.</span>
-        </div>
+        {!lines.length && (
+          <div className="py-6 text-center text-xs text-muted">
+            Search and select a product above, enter Batch, Expiry &amp; Qty, then click <b>Add</b> (or upload via <b>Add CSV</b> below).
+          </div>
+        )}
       </div>
 
       {!initial && unallocatedAdvances.length > 0 && (
@@ -1076,9 +1429,13 @@ function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; in
       )}
 
       <label className="block"><span className="label">Remarks</span><input className="input" value={remarks} onChange={(e) => setRemarks(e.target.value)} /></label>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Taxable</div><div className="font-extrabold">{inr(tot.taxable)}</div></div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Taxable (w/o GST)</div><div className="font-extrabold">{inr(tot.taxable)}</div></div>
         <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">GST</div><div className="font-extrabold">{inr(tot.gst)}</div></div>
+        <label className="rounded-xl border border-line bg-slate-50 p-3">
+          <div className="text-xs text-muted">Transport % (Landing)</div>
+          <input type="number" step="0.1" min={0} value={transportPct} onChange={(e) => setTransportPct(Math.max(0, Number(e.target.value) || 0))} className="mt-0.5 w-full bg-transparent font-extrabold tabular-nums outline-none" />
+        </label>
         <label className="flex cursor-pointer items-center justify-between rounded-xl border border-line bg-slate-50 p-3">
           <div>
             <div className="text-xs text-muted">Round off</div>
@@ -1088,8 +1445,39 @@ function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; in
         </label>
         <div className="rounded-xl bg-gradient-to-br from-sky-500 to-indigo-500 p-3 text-white"><div className="text-xs text-white/80">Bill total · {lines.length} lines</div><div className="font-extrabold">{inr(finalTotal)}</div></div>
       </div>
+      {!initial && savedDrafts.length > 0 && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-3">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-amber-800 uppercase">
+              <FileText className="size-3.5" /> Saved Drafts ({savedDrafts.length})
+            </span>
+            {lines.length > 0 && (
+              <button type="button" onClick={() => { setSavedDrafts(deletePurchaseDraft(draftIdRef.current)); onDraftsChanged?.(); setLines([]); setRemarks(""); }} className="text-xs font-semibold text-rose-700 hover:underline">
+                Discard current
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {savedDrafts.map((d) => (
+              <div key={d.id} className={clsx("flex items-center gap-2 rounded-xl border bg-white px-3 py-1.5 text-xs", d.id === draftIdRef.current && lines.length > 0 ? "border-amber-400 ring-1 ring-amber-300" : "border-line")}>
+                <button type="button" onClick={() => resumeLocalDraft(d)} className="text-left hover:text-brand-700">
+                  <span className="font-bold">{d.supplierName || "Draft"}</span>
+                  {d.billNo ? <span className="ml-1 text-muted">({d.billNo})</span> : null}
+                  <span className="ml-1.5 text-muted">· {d.lines.length} items · {inr(d.estimatedTotal)}</span>
+                </button>
+                <button type="button" title="Delete draft" onClick={() => { setSavedDrafts(deletePurchaseDraft(d.id)); onDraftsChanged?.(); }} className="rounded p-0.5 text-slate-400 hover:text-rose-600"><X className="size-3.5" /></button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {err && <div className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{err}</div>}
-      <button className="btn-primary w-full" disabled={busy} onClick={submit}>{busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Check className="size-4" />} {initial ? "Update purchase bill" : "Save purchase bill"}</button>
+      <div className="flex flex-wrap items-center gap-2">
+        <input ref={fileRef} type="file" accept=".csv,.txt" hidden onChange={(e) => e.target.files?.[0] && importCsv(e.target.files[0])} />
+        <button type="button" className="btn-ghost" onClick={() => fileRef.current?.click()}><FileUp className="size-4" /> Add CSV</button>
+        <button type="button" className="btn-ghost text-xs" onClick={() => downloadCsv("purchase_bill_template", [{ product: "BONEPORT CP TABS", code: "", batch: "WS1074", expiry: "10/27", qty: 100, free: 10, rate: 120.5, mrp: 349, disc: 0, gst: 5 }], CSV_HEADERS.map((k) => ({ key: k, label: k })))}><Download className="size-3.5" /> Template</button>
+        <button className="btn-primary flex-1" disabled={busy} onClick={submit}>{busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Check className="size-4" />} {initial ? "Update purchase bill" : "Save purchase bill"}</button>
+      </div>
       <SupplierModal open={newSup} supplier={null} onClose={() => setNewSup(false)} onSaved={(id) => { setNewSup(false); setSupplierId(id); }} />
       <Modal open={newProdFor !== undefined} onClose={() => setNewProdFor(undefined)} width={720} title="New product">
         {newProdFor !== undefined && <ProductForm initial={null} preset={{}} onClose={() => setNewProdFor(undefined)} onDone={() => { }} onSaved={handleNewProductSaved} />}
