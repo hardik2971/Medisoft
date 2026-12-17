@@ -132,7 +132,7 @@ function useDialogKeys(open: boolean, onClose: () => void, panelRef: React.RefOb
       const root = panelRef.current;
       if (!root) return;
       if (root.contains(document.activeElement) && document.activeElement !== root) return;
-      const first = root.querySelector<HTMLElement>("input:not([disabled]):not([type='hidden']), select:not([disabled]), textarea:not([disabled])");
+      const first = root.querySelector<HTMLElement>("input:not([disabled]):not([type='hidden']):not([role='combobox']), select:not([disabled]), textarea:not([disabled])");
       first?.focus();
     }, 40);
     const k = (e: KeyboardEvent) => {

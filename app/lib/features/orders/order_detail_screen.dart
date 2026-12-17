@@ -226,7 +226,36 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
     setState(() => _busy = true);
     try {
       await ref.read(repoProvider).setOrderStatus(o.id, s, note: note, transport: transport, lrNo: lrNo, allocations: allocations);
-      if (mounted) toast(context, 'Order marked ${s.label.toLowerCase()}');
+      if (!mounted) return;
+      toast(context, 'Order marked ${s.label.toLowerCase()}');
+      if (s == OrderStatus.billed) {
+        await showDialog<void>(
+          context: context,
+          builder: (dctx) => AlertDialog(
+            title: Text('Bill generated · #${o.orderNo}'),
+            content: Text('Bill for ${o.partyName} (${inr(o.total)}) is ready. Generate PDF or share on WhatsApp?'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dctx), child: const Text('Close')),
+              TextButton.icon(
+                onPressed: () {
+                  Navigator.pop(dctx);
+                  _share(o);
+                },
+                icon: const Icon(Icons.share_rounded, size: 18),
+                label: const Text('Share WhatsApp'),
+              ),
+              FilledButton.icon(
+                onPressed: () {
+                  Navigator.pop(dctx);
+                  _invoice(o, share: true);
+                },
+                icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
+                label: const Text('Generate PDF'),
+              ),
+            ],
+          ),
+        );
+      }
     } catch (e) {
       if (mounted) toast(context, friendlyError(e), error: true);
     } finally {
@@ -496,9 +525,7 @@ class _BillBatchSheetState extends ConsumerState<_BillBatchSheet> {
       if (picked > need) hasInvalid = true;
       if (picked < need) totalShort += need - picked;
     }
-    totalUsedByBatch.forEach((bid, used) {
-      if (used > (byId[bid]?.stock ?? 0)) hasInvalid = true;
-    });
+    final hasNegative = totalUsedByBatch.entries.any((e) => e.value > (byId[e.key]?.stock ?? 0));
 
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.85),
@@ -561,14 +588,20 @@ class _BillBatchSheetState extends ConsumerState<_BillBatchSheet> {
                           () {
                             final q = linePicks[b.id] ?? 0;
                             final usedOther = (totalUsedByBatch[b.id] ?? 0) - q;
-                            final maxAvail = (b.stock - usedOther).clamp(0, b.stock);
+                            final avail = b.stock - usedOther;
+                            final rem = (need - (picked - q)).clamp(0, need);
+                            final isExpired = b.expiryLevel == 2;
+                            final goesNeg = q > 0 && q > avail;
                             return Padding(
                               padding: const EdgeInsets.only(top: 6),
                               child: Row(children: [
                                 Expanded(
                                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                     Text('${b.batchNo} · Exp ${b.expiryText}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
-                                    Text('Stock $maxAvail${b.mrp > 0 ? ' · MRP ₹${b.mrp}' : ''}', style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5)),
+                                    Text(
+                                      'Stock $avail${goesNeg ? ' → ${avail - q}' : ''}${b.mrp > 0 ? ' · MRP ₹${b.mrp}' : ''}${isExpired ? ' · EXPIRED' : avail <= 0 ? ' · Negative' : ''}',
+                                      style: TextStyle(color: isExpired || goesNeg || avail <= 0 ? AppColors.danger : AppColors.textMuted, fontSize: 11.5),
+                                    ),
                                   ]),
                                 ),
                                 IconButton(
@@ -583,13 +616,12 @@ class _BillBatchSheetState extends ConsumerState<_BillBatchSheet> {
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
                                   icon: const Icon(Icons.add_circle_outline_rounded, size: 20),
-                                  onPressed: q < maxAvail && picked < need ? () => setState(() => _picks[i][b.id] = q + 1) : null,
+                                  onPressed: !isExpired && picked < need ? () => setState(() => _picks[i][b.id] = q + 1) : null,
                                 ),
                                 TextButton(
-                                  onPressed: () {
-                                    final rem = (need - (picked - q)).clamp(0, maxAvail);
-                                    setState(() => _picks[i][b.id] = q == rem ? 0 : rem);
-                                  },
+                                  onPressed: isExpired
+                                      ? null
+                                      : () => setState(() => _picks[i][b.id] = q > 0 && picked >= need ? 0 : rem),
                                   child: Text(q > 0 && picked >= need ? '0' : 'Fill'),
                                 ),
                               ]),
@@ -601,6 +633,11 @@ class _BillBatchSheetState extends ConsumerState<_BillBatchSheet> {
                   );
                 },
               ),
+            ),
+          if (hasNegative && !hasInvalid && allBatches != null)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text('Out-of-stock batch selected — batch stock will go negative.', style: TextStyle(color: AppColors.danger, fontWeight: FontWeight.w600, fontSize: 12)),
             ),
           if (totalShort > 0 && !hasInvalid && allBatches != null)
             Padding(

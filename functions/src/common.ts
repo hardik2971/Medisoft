@@ -56,7 +56,7 @@ export function istStartOfDay(d: Date): Date {
 
 export const ts = (d: Date) => Timestamp.fromDate(d);
 
-export type AuditVoucherType = "SL" | "SR" | "PU" | "PR" | "CB" | "BK" | "RCP";
+export type AuditVoucherType = "SL" | "SR" | "PU" | "PR" | "PO" | "CB" | "BK" | "RCP";
 export type AuditEntryType = "Add" | "Edit" | "Delete";
 
 export interface AuditLogInput {

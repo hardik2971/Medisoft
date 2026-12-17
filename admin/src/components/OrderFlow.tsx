@@ -1,11 +1,11 @@
 import clsx from "clsx";
 import { motion } from "framer-motion";
-import { Check, CheckCircle2, ClipboardCheck, Layers, PackageCheck, Pencil, Printer, Receipt, RotateCcw, ShoppingCart, Trash2, Truck, XCircle } from "lucide-react";
+import { Check, CheckCircle2, ClipboardCheck, Layers, MessageCircle, PackageCheck, Pencil, Printer, Receipt, RotateCcw, ShoppingCart, Trash2, Truck, XCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "../firebase";
 import { notifyChanged, useCollection, type Doc } from "../lib/data";
-import { fmtDateTime, fmtExpiry, inr, toDate } from "../lib/format";
+import { buildInvoiceWhatsAppText, fmtDateTime, fmtExpiry, inr, toDate, whatsappUrl } from "../lib/format";
 import { printInvoice } from "../lib/invoice";
 import { FLOW_LABEL, Modal, ORDER_FLOW } from "./ui";
 
@@ -21,14 +21,30 @@ const batchExpiryMs = (b: Doc): number => {
 
 /** SM order → Bill → Product ready → Dispatch → Deliver, with timeline, actions and invoice print. */
 export function OrderFlow({ order, onChanged, onEdit, onDeleted, onMessage }: { order: Doc; onChanged: () => void; onEdit?: () => void; onDeleted?: () => void; onMessage: (m: string) => void }) {
+  const partiesQ = useCollection("parties");
   const [busy, setBusy] = useState(false);
   const [dispatch, setDispatch] = useState(false);
   const [billing, setBilling] = useState(false);
+  const [billedResult, setBilledResult] = useState<{ billNo: string } | null>(null);
   const cancelled = order.status === "cancelled";
   const idx = ORDER_FLOW.indexOf(order.status);
   const next = !cancelled && idx >= 0 && idx < ORDER_FLOW.length - 1 ? ORDER_FLOW[idx + 1] : null;
   const timeline = (order.timeline ?? []) as Doc[];
   const when = (st: string) => [...timeline].reverse().find((t) => t.status === st);
+  const partyDoc = useMemo(() => (partiesQ.data ?? []).find((p) => p.id === order.partyId), [partiesQ.data, order.partyId]);
+
+  const shareWhatsApp = (billNoOverride?: string) => {
+    const billNo = billNoOverride || order.billNo || `#${order.orderNo}`;
+    const text = buildInvoiceWhatsAppText({
+      partyName: String(order.partyName ?? ""),
+      billNo,
+      date: order.billedAt ?? order.createdAt,
+      itemCount: Array.isArray(order.items) ? order.items.length : undefined,
+      total: Number(order.total) || 0,
+      outstanding: partyDoc ? Number(partyDoc.outstanding) || 0 : undefined,
+    });
+    window.open(whatsappUrl(partyDoc?.mobile, text), "_blank", "noopener,noreferrer");
+  };
 
   const removeOrder = async () => {
     if (!confirm(`Delete ${order.isReturn ? "return" : "bill / order"} ${order.billNo || "#" + order.orderNo}? Stock and party balance will be reversed.`)) return;
@@ -49,12 +65,16 @@ export function OrderFlow({ order, onChanged, onEdit, onDeleted, onMessage }: { 
   const move = async (status: string, extra: Record<string, unknown> = {}) => {
     setBusy(true);
     try {
-      await api("setOrderStatus", { orderId: order.id, status, ...extra });
+      const res = await api<{ billNo?: string }>("setOrderStatus", { orderId: order.id, status, ...extra });
       notifyChanged("orders", "parties", "products", "batches");
       onMessage(`${FLOW_LABEL[status]} ✓`);
       setBilling(false);
       setDispatch(false);
-      onChanged();
+      if (status === "billed") {
+        setBilledResult({ billNo: res?.billNo || order.billNo || `#${order.orderNo}` });
+      } else {
+        onChanged();
+      }
     } catch (e: any) {
       onMessage(e.message);
     } finally {
@@ -101,7 +121,12 @@ export function OrderFlow({ order, onChanged, onEdit, onDeleted, onMessage }: { 
             {busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <CheckCircle2 className="size-4" />} {NEXT_LABEL[next]}
           </button>
         )}
-        {idx >= 1 && !cancelled && <button className="btn-ghost" onClick={() => printInvoice(order).catch((e) => onMessage(e.message))}><Printer className="size-4" /> Print invoice</button>}
+        {idx >= 1 && !cancelled && (
+          <>
+            <button className="btn-ghost" onClick={() => printInvoice(order).catch((e) => onMessage(e.message))}><Printer className="size-4" /> Print PDF</button>
+            <button className="btn-ghost text-emerald-700 hover:bg-emerald-50" onClick={() => shareWhatsApp()}><MessageCircle className="size-4" /> Share WhatsApp</button>
+          </>
+        )}
         {!order.isReturn && onEdit && <button className="btn-ghost" onClick={onEdit}><Pencil className="size-4" /> {order.status === "pending" ? "Update" : "Edit bill"}</button>}
         {!cancelled && !order.isReturn && order.status !== "delivered" && (
           <button className="btn-danger" disabled={busy} onClick={() => confirm("Cancel this order? Stock and outstanding will be reversed.") && move("cancelled")}><XCircle className="size-4" /> Cancel</button>
@@ -129,6 +154,41 @@ export function OrderFlow({ order, onChanged, onEdit, onDeleted, onMessage }: { 
           onConfirm={(allocations) => move("billed", { allocations })}
         />
       )}
+
+      <Modal open={!!billedResult} onClose={() => { setBilledResult(null); onChanged(); }} width={460} title={`Bill generated · ${billedResult?.billNo ?? ""}`} subtitle={`${order.partyName} — ${inr(order.total)}`}>
+        {billedResult && (
+          <div className="space-y-4">
+            <div className="flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+              <div className="grid size-11 place-items-center rounded-xl bg-emerald-500 text-white">
+                <CheckCircle2 className="size-6" />
+              </div>
+              <div>
+                <div className="font-extrabold text-ink">Bill {billedResult.billNo} ready</div>
+                <div className="text-xs text-muted">Generate the invoice PDF or share bill details directly on WhatsApp.</div>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => printInvoice({ ...order, status: "billed", billNo: billedResult.billNo }).catch((e) => onMessage(e.message))}
+              >
+                <Printer className="size-4" /> Generate PDF
+              </button>
+              <button
+                type="button"
+                className="btn bg-emerald-600 text-white hover:bg-emerald-700"
+                onClick={() => shareWhatsApp(billedResult.billNo)}
+              >
+                <MessageCircle className="size-4" /> Share WhatsApp
+              </button>
+            </div>
+            <button type="button" className="btn-ghost w-full" onClick={() => { setBilledResult(null); onChanged(); }}>
+              Done
+            </button>
+          </div>
+        )}
+      </Modal>
 
       <Modal open={dispatch} onClose={() => setDispatch(false)} title="Dispatch order">
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget); move("dispatched", { transport: String(f.get("transport") ?? ""), lrNo: String(f.get("lrNo") ?? ""), note: String(f.get("note") ?? "") }); }}>
@@ -223,6 +283,7 @@ function BillBatchModal({ order, busy, onClose, onConfirm }: {
 
   let hasInvalid = false;
   let totalShort = 0;
+  let hasNegativeStock = false;
   for (let i = 0; i < items.length; i++) {
     const need = (Number(items[i].qty) || 0) + (Number(items[i].free) || 0);
     const lineAlloc = Object.values(picks[i] ?? {}).reduce((s, q) => s + q, 0);
@@ -231,7 +292,7 @@ function BillBatchModal({ order, busy, onClose, onConfirm }: {
   }
   for (const [bid, used] of totalUsedByBatch.entries()) {
     const st = Number(batchLookup.get(bid)?.stock) || 0;
-    if (used > st) hasInvalid = true;
+    if (used > st) hasNegativeStock = true;
   }
 
   return (
@@ -275,7 +336,7 @@ function BillBatchModal({ order, busy, onClose, onConfirm }: {
 
                     {list.length === 0 ? (
                       <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
-                        No stocked non-expired batches available — this line will be billed with Short {need}.
+                        No non-expired batches found — this line will still bill (product stock goes negative).
                       </div>
                     ) : (
                       <div className="mt-2.5 space-y-1.5">
@@ -283,12 +344,13 @@ function BillBatchModal({ order, busy, onClose, onConfirm }: {
                           const q = linePicks[b.id] ?? 0;
                           const stock = Number(b.stock) || 0;
                           const usedElsewhere = (totalUsedByBatch.get(b.id) ?? 0) - q;
-                          const maxBatchAvail = Math.max(0, stock - usedElsewhere);
+                          const maxBatchAvail = stock - usedElsewhere;
                           const remNeed = Math.max(0, need - (picked - q));
-                          const fillQty = Math.min(maxBatchAvail, remNeed);
-                          const overBatch = q > maxBatchAvail;
+                          const fillQty = remNeed;
+                          const goesNegative = q > 0 && q > maxBatchAvail;
+                          const afterStock = maxBatchAvail - q;
                           return (
-                            <div key={b.id} className={clsx("flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-2 text-xs", q > 0 ? "border-brand-300 bg-brand-50/30" : "border-line bg-slate-50/50")}>
+                            <div key={b.id} className={clsx("flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-2 text-xs", q > 0 ? (goesNegative ? "border-amber-300 bg-amber-50/40" : "border-brand-300 bg-brand-50/30") : "border-line bg-slate-50/50")}>
                               <div className="min-w-0 flex-1">
                                 <div className="font-bold text-ink">
                                   {b.batchNo}
@@ -298,8 +360,9 @@ function BillBatchModal({ order, busy, onClose, onConfirm }: {
                                   <span>Exp {fmtExpiry(b.expiryLabel, b.expiry)}</span>
                                   <span>·</span>
                                   <span className={clsx("font-bold", maxBatchAvail > 0 ? "text-emerald-700" : "text-rose-700")}>
-                                    {maxBatchAvail > 0 ? `Stock ${maxBatchAvail}` : "Out of stock"}
+                                    {maxBatchAvail > 0 ? `Stock ${maxBatchAvail}` : maxBatchAvail < 0 ? `Stock ${maxBatchAvail} (Negative)` : "Out of stock (0)"}
                                   </span>
+                                  {goesNegative && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">After bill: {afterStock}</span>}
                                   {b.mrp ? <span>· MRP {inr(b.mrp)}</span> : null}
                                 </div>
                               </div>
@@ -317,10 +380,9 @@ function BillBatchModal({ order, busy, onClose, onConfirm }: {
                                 <input
                                   type="number"
                                   min={0}
-                                  max={maxBatchAvail}
                                   value={q}
                                   onChange={(e) => setBatchQty(i, b.id, Number(e.target.value))}
-                                  className={clsx("w-20 rounded-lg border px-2 py-1 text-right text-sm font-bold tabular-nums", overBatch ? "border-rose-400 bg-rose-50 text-rose-700" : "border-line bg-white")}
+                                  className={clsx("w-20 rounded-lg border px-2 py-1 text-right text-sm font-bold tabular-nums", goesNegative ? "border-amber-400 bg-amber-50 text-amber-800" : "border-line bg-white")}
                                 />
                               </div>
                             </div>
@@ -333,14 +395,19 @@ function BillBatchModal({ order, busy, onClose, onConfirm }: {
               })}
             </div>
 
+            {hasNegativeStock && !hasInvalid && (
+              <div className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                Out-of-stock batch selected — billing will proceed and batch stock will go negative.
+              </div>
+            )}
             {totalShort > 0 && !hasInvalid && (
               <div className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
-                Total unallocated / short quantity across order: <b>{totalShort}</b> pcs.
+                Total unallocated / short quantity across order: <b>{totalShort}</b> pcs (will auto-deduct from non-expired batch or mark short).
               </div>
             )}
             {hasInvalid && (
               <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
-                Please fix quantities that exceed ordered quantity or available batch stock.
+                Allocated quantity exceeds the ordered quantity on one or more lines.
               </div>
             )}
 

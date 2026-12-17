@@ -794,7 +794,7 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
   const [bills, setBills] = useState<Doc[] | null>(null);
   const [cns, setCns] = useState<Doc[] | null>(null);
   const [showAllBills, setShowAllBills] = useState(false);
-  const [newestFirst, setNewestFirst] = useState(true);
+  const [newestFirst, setNewestFirst] = useState(false);
   const [billSearch, setBillSearch] = useState("");
   const [billAllocs, setBillAllocs] = useState<Record<string, number>>({});
   const [cnAllocs, setCnAllocs] = useState<Record<string, number>>({});
@@ -976,8 +976,15 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
     e.preventDefault();
     if (!receipt) return;
     if (!(amtNum > 0) && totalCnAllocated <= 0) return setErr("Enter a positive amount or select a CN to adjust.");
-    if (totalAllocated > amtNum + vatavNum + totalCnAllocated + 0.01) {
-      return setErr(`Bill allocations (${inr(totalAllocated)}) exceed Receipt (${inr(amtNum)}) + CN (${inr(totalCnAllocated)}) + Vatav (${inr(vatavNum)}).`);
+    let effectiveVatav = vatavNum;
+    if (totalAllocated > amtNum + effectiveVatav + totalCnAllocated + 0.01) {
+      const diff = Math.round((totalAllocated - amtNum - totalCnAllocated) * 100) / 100;
+      if (confirm(`Bill amount (${inr(totalAllocated)}) and paid amount (${inr(amtNum + totalCnAllocated)}) differ by ${inr(diff)}.\n\nWant to add ${inr(diff)} in Vatav?`)) {
+        effectiveVatav = diff;
+        setVatav(String(diff));
+      } else {
+        return setErr(`Bill allocations (${inr(totalAllocated)}) exceed Receipt (${inr(amtNum)}) + CN (${inr(totalCnAllocated)}) + Vatav (${inr(effectiveVatav)}).`);
+      }
     }
     setBusy(true);
     setErr(null);
@@ -991,7 +998,7 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
       await api("updateReceipt", {
         id: receipt.id,
         amount: amtNum,
-        vatavAmount: vatavNum,
+        vatavAmount: effectiveVatav,
         mode,
         reference: reference.trim(),
         date: new Date(dateStr + "T12:00:00+05:30").getTime(),
@@ -1115,6 +1122,7 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
                       <th className="px-2 py-1.5 text-right">Bill Amt</th>
                       <th className="px-2 py-1.5 text-right">Other Paid</th>
                       <th className="px-2 py-1.5 text-right">Due</th>
+                      <th className="px-2 py-1.5 text-right">Remaining</th>
                       <th className="px-2 py-1.5 text-right">Settled ₹</th>
                     </tr>
                   </thead>
@@ -1122,6 +1130,7 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
                     {visibleBills.map((b) => {
                       const { total, paidOther, due } = billDueOf(b);
                       const picked = billAllocs[b.id] ?? 0;
+                      const remaining = Math.max(0, Math.round((due - picked) * 100) / 100);
                       const wasOriginal = (prevAllocMap.get(b.id) ?? 0) > 0;
                       return (
                         <tr key={b.id} className={clsx(picked > 0 ? "bg-emerald-50/50" : "hover:bg-slate-50")}>
@@ -1139,6 +1148,7 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
                           <td className="px-2 py-1.5 text-right tabular-nums">{inr(total)}</td>
                           <td className="px-2 py-1.5 text-right text-muted tabular-nums">{paidOther > 0 ? inr(paidOther) : "—"}</td>
                           <td className="px-2 py-1.5 text-right font-semibold text-rose-600 tabular-nums">{inr(due)}</td>
+                          <td className={clsx("px-2 py-1.5 text-right font-semibold tabular-nums", remaining > 0 ? "text-amber-700" : "text-emerald-700")}>{inr(remaining)}</td>
                           <td className="px-2 py-1.5 text-right">
                             <input
                               type="number"
@@ -1158,20 +1168,24 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
               </div>
             )}
 
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold">
-              <span className="text-emerald-700">
+            <div className="mt-2 space-y-1.5 text-[11px] font-semibold">
+              <div className="text-emerald-700">
                 Settled across {Object.keys(billAllocs).length} bill(s): <b>{inr(totalAllocated)}</b>
                 {totalCnAllocated > 0 && <span className="text-violet-700"> · CN: {inr(totalCnAllocated)}</span>}
+                {vatavNum > 0 && <span className="text-amber-700"> · Vatav: {inr(vatavNum)}</span>}
                 {amtNum + totalCnAllocated > totalAllocated + 0.01 && <span className="text-muted"> · On-account: {inr(amtNum + totalCnAllocated - totalAllocated)}</span>}
-              </span>
-              {totalAllocated > amtNum + totalCnAllocated + 0.01 && (
-                <button
-                  type="button"
-                  onClick={() => setVatav(String(Math.round((totalAllocated - amtNum - totalCnAllocated) * 100) / 100))}
-                  className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-200"
-                >
-                  Set bill diff {inr(totalAllocated - amtNum - totalCnAllocated)} as Vatav
-                </button>
+              </div>
+              {totalAllocated > amtNum + totalCnAllocated + 0.01 && Math.abs((totalAllocated - amtNum - totalCnAllocated) - vatavNum) > 0.01 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-amber-900">
+                  <span>Bill amount &amp; paid amount differ by <b>{inr(totalAllocated - amtNum - totalCnAllocated)}</b> — Want to add in Vatav?</span>
+                  <button
+                    type="button"
+                    onClick={() => setVatav(String(Math.round((totalAllocated - amtNum - totalCnAllocated) * 100) / 100))}
+                    className="rounded-md bg-amber-600 px-2 py-0.5 font-bold text-white hover:bg-amber-700"
+                  >
+                    Yes, add {inr(totalAllocated - amtNum - totalCnAllocated)} to Vatav
+                  </button>
+                </div>
               )}
             </div>
 

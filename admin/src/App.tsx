@@ -28,6 +28,7 @@ const Visits = lazy(() => import("./pages/Visits"));
 const PurchaseP = import("./pages/Purchase");
 const AccountsP = import("./pages/Accounts");
 const Purchases = lazy(() => PurchaseP.then((m) => ({ default: m.Purchases })));
+const PurchaseOrders = lazy(() => import("./pages/PurchaseOrders").then((m) => ({ default: m.PurchaseOrders })));
 const Suppliers = lazy(() => PurchaseP.then((m) => ({ default: m.Suppliers })));
 const Batches = lazy(() => PurchaseP.then((m) => ({ default: m.Batches })));
 const PriceAlerts = lazy(() => PurchaseP.then((m) => ({ default: m.PriceAlerts })));
@@ -82,6 +83,7 @@ export default function App() {
             <Route path="areas" element={page(<Areas />)} />
             <Route path="companies" element={page(<Companies />)} />
             <Route path="visits" element={page(<Visits />)} />
+            <Route path="purchase-orders" element={page(<PurchaseOrders />)} />
             <Route path="purchases" element={page(<Purchases />)} />
             <Route path="suppliers" element={page(<Suppliers />)} />
             <Route path="price-alerts" element={page(<PriceAlerts />)} />

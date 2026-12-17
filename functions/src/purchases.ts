@@ -47,7 +47,13 @@ export const savePurchase = onCall(async (req) => {
   const supplierId = str(d.supplierId);
   const billNo = str(d.billNo).slice(0, 40);
   const billDate = new Date(num(d.billDate, Date.now()));
-  const advanceAdjustReq = !purchaseId ? Math.max(0, round2(num(d.advanceAdjust))) : 0;
+  const poId = !purchaseId ? str(d.poId) : "";
+  const advAllocsIn: Array<{ advanceId: string; amount: number }> = !purchaseId && Array.isArray(d.advanceAllocations)
+    ? (d.advanceAllocations as Array<Record<string, unknown>>)
+        .map((x) => ({ advanceId: str(x?.advanceId), amount: round2(num(x?.amount)) }))
+        .filter((x) => x.advanceId && x.amount > 0.005)
+    : [];
+  const advanceAdjustReq = !purchaseId && !advAllocsIn.length ? Math.max(0, round2(num(d.advanceAdjust))) : 0;
   const items = (Array.isArray(d.items) ? d.items : []) as InLine[];
   if (!supplierId) throw new HttpsError("invalid-argument", "Select the purchase party (supplier).");
   if (!billNo) throw new HttpsError("invalid-argument", "Bill no. is required.");
@@ -87,9 +93,10 @@ export const savePurchase = onCall(async (req) => {
     ];
     const bSnaps = await tx.getAll(...bIds.map((id) => db.doc(`batches/${id}`)));
     const existingBatch = new Map(bSnaps.map((s) => [s.id, s.exists]));
-    const supPaySnap = advanceAdjustReq > 0
+    const supPaySnap = advanceAdjustReq > 0 || advAllocsIn.length > 0
       ? await tx.get(db.collection("supplierPayments").where("supplierId", "==", supplierId))
       : null;
+    const poSnap = poId ? await tx.get(db.doc(`purchaseOrders/${poId}`)) : null;
 
     const lines = items.map((it) => {
       const p = prods.get(str(it.productId));
@@ -189,7 +196,31 @@ export const savePurchase = onCall(async (req) => {
 
     let adjustedAdvance = 0;
     const advUpdates: Array<{ ref: FirebaseFirestore.DocumentReference; data: Record<string, unknown> }> = [];
-    if (advanceAdjustReq > 0 && supPaySnap) {
+    if (advAllocsIn.length > 0 && supPaySnap) {
+      const spById = new Map(supPaySnap.docs.map((ds) => [ds.id, { ref: ds.ref, data: ds.data() }]));
+      let remBill = total;
+      for (const reqAlloc of advAllocsIn) {
+        if (remBill <= 0.009) break;
+        const found = spById.get(reqAlloc.advanceId);
+        if (!found) continue;
+        const sp = found.data;
+        if (sp.approval === "pending" || sp.approval === "rejected") continue;
+        const avail = round2(num(sp.unallocatedAmount));
+        const take = round2(Math.min(reqAlloc.amount, avail, remBill));
+        if (take <= 0) continue;
+        const prevAllocs = Array.isArray(sp.billAllocations) ? sp.billAllocations : [];
+        advUpdates.push({
+          ref: found.ref,
+          data: {
+            allocatedAmount: round2(num(sp.allocatedAmount) + take),
+            unallocatedAmount: round2(Math.max(0, avail - take)),
+            billAllocations: [...prevAllocs, { billId: purRef.id, billNo, amount: take }],
+          },
+        });
+        adjustedAdvance = round2(adjustedAdvance + take);
+        remBill = round2(remBill - take);
+      }
+    } else if (advanceAdjustReq > 0 && supPaySnap) {
       let rem = Math.min(advanceAdjustReq, total);
       const candidates = supPaySnap.docs
         .map((docSnap) => ({ ref: docSnap.ref, data: docSnap.data() }))
@@ -216,6 +247,15 @@ export const savePurchase = onCall(async (req) => {
     }
 
     for (const u of advUpdates) tx.update(u.ref, u.data);
+    if (poSnap?.exists) {
+      tx.update(poSnap.ref, {
+        convertedPurchaseId: purRef.id,
+        convertedBillNo: billNo,
+        convertedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+        updatedBy: me.name,
+      });
+    }
 
     tx.set(purRef, {
       supplierId, supplierName: str(sup.name), billNo, billDate: Timestamp.fromDate(billDate),
@@ -543,4 +583,123 @@ export const saveBatch = onCall(async (req) => {
   });
 
   return { id: targetId };
+});
+
+/** Admin: create or update a Purchase Order (draft or confirmed) for a configured Purchase Company. */
+export const savePurchaseOrder = onCall(async (req) => {
+  const me = await caller(req);
+  requireAdmin(me);
+  const d = (req.data ?? {}) as Record<string, unknown>;
+  const poId = str(d.poId);
+  const companyId = str(d.companyId);
+  const companyName = str(d.companyName).slice(0, 140);
+  const supplierId = str(d.supplierId);
+  const supplierName = str(d.supplierName).slice(0, 140);
+  const fromDateMs = num(d.fromDate, Date.now());
+  const toDateMs = num(d.toDate, Date.now());
+  const status = str(d.status) === "confirmed" ? "confirmed" : "draft";
+  const remarks = str(d.remarks).slice(0, 300);
+  const rawItems = (Array.isArray(d.items) ? d.items : []) as Array<Record<string, unknown>>;
+
+  if (!companyId || !companyName) throw new HttpsError("invalid-argument", "Select a purchase company.");
+  const items = rawItems
+    .map((it) => ({
+      productId: str(it?.productId),
+      productName: str(it?.productName),
+      packing: str(it?.packing),
+      manufacturer: str(it?.manufacturer),
+      recentStock: Math.floor(num(it?.recentStock)),
+      soldQty: Math.max(0, Math.floor(num(it?.soldQty))),
+      soldFree: Math.max(0, Math.floor(num(it?.soldFree))),
+      orderQty: Math.max(0, Math.floor(num(it?.orderQty))),
+    }))
+    .filter((it) => it.productId && it.orderQty > 0);
+  if (!items.length) throw new HttpsError("invalid-argument", "Enter order quantity for at least one product.");
+  if (items.length > 500) throw new HttpsError("invalid-argument", "Too many items in one purchase order.");
+
+  const poRef = poId ? db.doc(`purchaseOrders/${poId}`) : db.collection("purchaseOrders").doc();
+  let poNo = "";
+
+  await db.runTransaction(async (tx) => {
+    const oldSnap = poId ? await tx.get(poRef) : null;
+    if (poId && !oldSnap!.exists) throw new HttpsError("not-found", "Purchase order not found.");
+    const old = oldSnap?.data();
+    const counterRef = db.doc("counters/purchaseOrders");
+    const counterSnap = !old ? await tx.get(counterRef) : null;
+
+    if (old) {
+      poNo = str(old.poNo);
+    } else {
+      const next = num(counterSnap?.data()?.next, 1);
+      poNo = `PO-${next}`;
+      tx.set(counterRef, { next: next + 1 }, { merge: true });
+    }
+
+    const totalQty = items.reduce((s, x) => s + x.orderQty, 0);
+    tx.set(poRef, {
+      poNo,
+      companyId,
+      companyName,
+      supplierId,
+      supplierName,
+      fromDate: Timestamp.fromDate(new Date(fromDateMs)),
+      toDate: Timestamp.fromDate(new Date(toDateMs)),
+      status,
+      items,
+      itemCount: items.length,
+      totalQty,
+      remarks,
+      ...(old?.convertedPurchaseId ? { convertedPurchaseId: old.convertedPurchaseId, convertedBillNo: old.convertedBillNo, convertedAt: old.convertedAt } : {}),
+      createdBy: old?.createdBy ?? me.uid,
+      createdByName: old?.createdByName ?? me.name,
+      createdAt: old?.createdAt ?? FieldValue.serverTimestamp(),
+      ...(status === "confirmed" ? { confirmedAt: old?.confirmedAt ?? FieldValue.serverTimestamp(), confirmedBy: old?.confirmedBy ?? me.name } : {}),
+      updatedAt: FieldValue.serverTimestamp(),
+      updatedBy: me.name,
+    }, { merge: true });
+
+    writeAuditLog(tx, {
+      vouchType: "PO",
+      bookCode: companyName.slice(0, 12).toUpperCase() || "PO",
+      invoiceNo: poNo,
+      docId: poRef.id,
+      entryType: old ? "Edit" : "Add",
+      partyName: supplierName || companyName,
+      amount: totalQty,
+      note: `Purchase Order ${status} (${items.length} products, ${totalQty} qty)`,
+      invDate: new Date(toDateMs),
+      userId: me.uid,
+      userName: me.name,
+    });
+  });
+
+  return { poId: poRef.id, poNo, status };
+});
+
+/** Admin: delete a Purchase Order. */
+export const deletePurchaseOrder = onCall(async (req) => {
+  const me = await caller(req);
+  requireAdmin(me);
+  const poId = str(req.data?.poId);
+  if (!poId) throw new HttpsError("invalid-argument", "Purchase order ID required.");
+  await db.runTransaction(async (tx) => {
+    const ref = db.doc(`purchaseOrders/${poId}`);
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError("not-found", "Purchase order not found.");
+    const old = snap.data()!;
+    writeAuditLog(tx, {
+      vouchType: "PO",
+      bookCode: str(old.companyName).slice(0, 12).toUpperCase() || "PO",
+      invoiceNo: str(old.poNo),
+      docId: poId,
+      entryType: "Delete",
+      partyName: str(old.supplierName || old.companyName),
+      amount: 0,
+      note: "Purchase Order deleted",
+      userId: me.uid,
+      userName: me.name,
+    });
+    tx.delete(ref);
+  });
+  return { ok: true };
 });

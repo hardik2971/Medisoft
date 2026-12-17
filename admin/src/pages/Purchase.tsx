@@ -249,11 +249,23 @@ export function Purchases() {
   const [to, setTo] = useState(iso(new Date()));
   const [open, setOpen] = useState<Doc | null>(null);
   const [form, setForm] = useState(params.get("new") === "1");
+  const [convertPo, setConvertPo] = useState<Doc | null>(null);
   const [retModal, setRetModal] = useState(false);
   const [retSourceBill, setRetSourceBill] = useState<Doc | null>(null);
   const [editPur, setEditPur] = useState<Doc | null>(null);
   const [delBusy, setDelBusy] = useState(false);
-  useEffect(() => { if (params.get("new") === "1") setForm(true); }, [params]);
+  useEffect(() => {
+    if (params.get("new") === "1") setForm(true);
+    const poId = params.get("fromPo");
+    if (poId) {
+      getDoc(doc(db, "purchaseOrders", poId)).then((s) => {
+        if (s.exists()) {
+          setConvertPo({ id: s.id, ...s.data() } as Doc);
+          setForm(true);
+        }
+      });
+    }
+  }, [params]);
   const [toast, setToast] = useState<string | null>(null);
   const { data, error, refresh } = useRange("purchases", "billDate", from, to);
   const delPurchase = async (p: Doc) => {
@@ -360,8 +372,8 @@ export function Purchases() {
           </div>
         )}
       </Drawer>
-      <Modal open={form || !!editPur} fullScreen onClose={() => { setForm(false); setEditPur(null); setParams({}); }} title={editPur ? `Edit purchase · ${editPur.billNo}` : "New purchase bill"} subtitle="Enter lines or upload the supplier bill as CSV">
-        {(form || !!editPur) && <PurchaseForm key={editPur?.id ?? "new"} initial={editPur} onDone={(m) => { setForm(false); setEditPur(null); setParams({}); refresh(); setToast(m); }} />}
+      <Modal open={form || !!editPur} fullScreen onClose={() => { setForm(false); setEditPur(null); setConvertPo(null); setParams({}); }} title={editPur ? `Edit purchase · ${editPur.billNo}` : convertPo ? `New purchase bill · from ${convertPo.poNo}` : "New purchase bill"} subtitle="Enter lines or upload the supplier bill as CSV">
+        {(form || !!editPur) && <PurchaseForm key={editPur?.id ?? convertPo?.id ?? "new"} initial={editPur} initialPo={convertPo} onDone={(m) => { setForm(false); setEditPur(null); setConvertPo(null); setParams({}); refresh(); setToast(m); }} />}
       </Modal>
       <PurchaseReturnModal key={retSourceBill?.id ?? (retModal ? "ret-open" : "ret-closed")} open={retModal} initialPurchase={retSourceBill} onClose={() => { setRetModal(false); setRetSourceBill(null); }} onDone={(m) => { setRetModal(false); setRetSourceBill(null); setToast(m); refresh(); }} />
       <Toast message={toast} onDone={() => setToast(null)} />
@@ -655,20 +667,22 @@ function parseCsv(text: string): string[][] {
   return out;
 }
 
-function PurchaseForm({ initial, onDone }: { initial?: Doc | null; onDone: (msg: string) => void }) {
+function PurchaseForm({ initial, initialPo, onDone }: { initial?: Doc | null; initialPo?: Doc | null; onDone: (msg: string) => void }) {
   const suppliers = useCollection("suppliers");
   const supPaymentsQ = useCollection("supplierPayments");
   const products = useCollection("products");
   const batchesQ = useCollection("batches");
   const recentPurQ = useCollection("purchases", [orderBy("billDate", "desc"), limit(150)], "purchases|recent150");
-  const [supplierId, setSupplierId] = useState(String(initial?.supplierId ?? ""));
-  const [advanceAdjust, setAdvanceAdjust] = useState("");
+  const [supplierId, setSupplierId] = useState(String(initial?.supplierId ?? initialPo?.supplierId ?? ""));
+  const [advAllocs, setAdvAllocs] = useState<Record<string, number>>({});
+  const [expandedHist, setExpandedHist] = useState<Record<number, boolean>>({});
+  const [poSeeded, setPoSeeded] = useState(false);
   const [billNo, setBillNo] = useState(String(initial?.billNo ?? ""));
   const [billDate, setBillDate] = useState(() => {
     const dt = toDate(initial?.billDate);
     return dt ? iso(dt) : iso(new Date());
   });
-  const [remarks, setRemarks] = useState(String(initial?.remarks ?? ""));
+  const [remarks, setRemarks] = useState(String(initial?.remarks ?? (initialPo ? `From ${initialPo.poNo} (${initialPo.companyName})` : "")));
   const [lines, setLines] = useState<PLine[]>(() =>
     ((initial?.items ?? []) as Doc[]).map((it) => ({
       key: lineKey++,
@@ -689,7 +703,7 @@ function PurchaseForm({ initial, onDone }: { initial?: Doc | null; onDone: (msg:
   const [newProdFor, setNewProdFor] = useState<number | null | undefined>(undefined);
   const [extraProds, setExtraProds] = useState<Doc[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
-  const [source, setSource] = useState(String(initial?.source ?? "Manual"));
+  const [source, setSource] = useState(String(initial?.source ?? (initialPo ? `PO · ${initialPo.poNo}` : "Manual")));
   const [roundOff, setRoundOff] = useState(() => (initial ? Number(initial.roundOff) !== 0 || Number(initial.rawTotal) !== Number(initial.total) : true));
 
   const prods = useMemo(() => {
@@ -759,14 +773,41 @@ function PurchaseForm({ initial, onDone }: { initial?: Doc | null; onDone: (msg:
     return map;
   }, [batchesQ.data, recentPurQ.data]);
   const supOpts = useMemo(() => (suppliers.data ?? []).filter((s) => s.active !== false).sort((a, b) => a.name.localeCompare(b.name)).map((s) => ({ id: s.id, label: s.name, sub: [s.city, s.gstNo, s.outstanding < 0 ? `Advance ${inr(Math.abs(Number(s.outstanding)))}` : s.outstanding ? `Payable ${inr(s.outstanding)}` : ""].filter(Boolean).join(" · ") })), [suppliers.data]);
-  const availableAdvance = useMemo(() => {
-    if (!supplierId || initial) return 0;
-    return Math.round(
-      (supPaymentsQ.data ?? [])
-        .filter((sp) => sp.supplierId === supplierId && sp.approval !== "pending" && sp.approval !== "rejected" && Number(sp.unallocatedAmount) > 0)
-        .reduce((s, sp) => s + (Number(sp.unallocatedAmount) || 0), 0) * 100,
-    ) / 100;
+  const unallocatedAdvances = useMemo(() => {
+    if (!supplierId || initial) return [];
+    return (supPaymentsQ.data ?? [])
+      .filter((sp) => sp.supplierId === supplierId && sp.approval !== "pending" && sp.approval !== "rejected" && Number(sp.unallocatedAmount) > 0.005)
+      .sort((a, b) => (toDate(a.date ?? a.createdAt)?.getTime() ?? 0) - (toDate(b.date ?? b.createdAt)?.getTime() ?? 0));
   }, [supPaymentsQ.data, supplierId, initial]);
+  const availableAdvance = useMemo(
+    () => Math.round(unallocatedAdvances.reduce((s, sp) => s + (Number(sp.unallocatedAmount) || 0), 0) * 100) / 100,
+    [unallocatedAdvances],
+  );
+
+  useEffect(() => {
+    if (!initialPo || poSeeded || products.data === null || batchesQ.data === null || recentPurQ.data === null) return;
+    const poItems = ((initialPo.items ?? []) as Doc[]).filter((it) => (Number(it.orderQty) || 0) > 0);
+    setLines(
+      poItems.map((it) => {
+        const pid = String(it.productId ?? "");
+        const p = pMap.get(pid);
+        const last = histByProd.get(pid)?.[0];
+        return {
+          key: lineKey++,
+          productId: pid,
+          batchNo: last?.batchNo ?? "",
+          expiry: last?.expiry && last.expiry !== "—" ? last.expiry : "",
+          qty: Math.max(1, Number(it.orderQty) || 1),
+          free: 0,
+          rate: last?.rate ?? (Number(p?.purchaseRate) || 0),
+          mrp: last?.mrp ?? (Number(p?.mrp) || 0),
+          discPct: last?.discPct ?? (Number(p?.discountPct) || 0),
+          gstPct: last?.gstPct ?? (Number(p?.purchaseGstPct ?? p?.gstPct) || 12),
+        };
+      }),
+    );
+    setPoSeeded(true);
+  }, [initialPo, poSeeded, products.data, batchesQ.data, recentPurQ.data, pMap, histByProd]);
   const prodOpts = useMemo(() => prods.map((p) => ({ id: p.id, label: p.name, sub: [p.packing, p.company, `MRP ${inr(p.mrp)} · Pur ${inr(p.purchaseRate)}`].join(" · ") })), [prods]);
 
   const handleNewProductSaved = async (pid: string) => {
@@ -844,13 +885,20 @@ function PurchaseForm({ initial, onDone }: { initial?: Doc | null; onDone: (msg:
     if (!lines.length) return setErr("Add at least one line.");
     const bad = lines.findIndex((l) => !l.productId || !l.batchNo || !/^(0[1-9]|1[0-2])\/\d{2}$/.test(l.expiry) || l.qty <= 0);
     if (bad >= 0) return setErr(`Line ${bad + 1}: product, batch, expiry (MM/YY) and qty are required.`);
-    const adjAmt = !initial && availableAdvance > 0 ? Math.min(Math.max(0, Number(advanceAdjust) || 0), availableAdvance, finalTotal) : 0;
+    const advAllocsPayload = !initial
+      ? Object.entries(advAllocs)
+          .filter(([, amt]) => amt > 0.005)
+          .map(([advanceId, amount]) => ({ advanceId, amount: Math.round(amount * 100) / 100 }))
+      : [];
+    const adjAmt = Math.round(advAllocsPayload.reduce((s, a) => s + a.amount, 0) * 100) / 100;
+    if (adjAmt > finalTotal + 0.01) return setErr(`Selected advance adjustment (${inr(adjAmt)}) exceeds bill total (${inr(finalTotal)}).`);
     setBusy(true); setErr(null);
     try {
       const r = await api<{ total: number; priceAlerts: number }>("savePurchase", {
         purchaseId: initial?.id ?? null,
+        ...(initialPo?.id ? { poId: initialPo.id } : {}),
         supplierId, billNo: billNo.trim(), billDate: new Date(billDate + "T12:00:00+05:30").getTime(), remarks, source, roundOff,
-        ...(adjAmt > 0 ? { advanceAdjust: adjAmt } : {}),
+        ...(advAllocsPayload.length ? { advanceAllocations: advAllocsPayload } : {}),
         items: lines.map(({ productId, batchNo, expiry, qty, free, rate, mrp, discPct, gstPct }) => ({ productId, batchNo, expiry, qty, free, rate, mrp, discPct, gstPct })),
       });
       notifyChanged("purchases", "products", "suppliers", "supplierPayments", "priceAlerts", "batches");
@@ -872,7 +920,7 @@ function PurchaseForm({ initial, onDone }: { initial?: Doc | null; onDone: (msg:
     >
       <div className="grid gap-2.5 md:grid-cols-4">
         <label className="md:col-span-2"><span className="label">Purchase party *</span>
-          <div className="flex gap-2"><div className="flex-1"><SearchSelect options={supOpts} value={supplierId} onChange={setSupplierId} placeholder="Search supplier…" /></div>
+          <div className="flex gap-2"><div className="flex-1"><SearchSelect options={supOpts} value={supplierId} onChange={(v) => { setSupplierId(v); setAdvAllocs({}); }} placeholder="Search supplier…" /></div>
             <button type="button" className="btn-ghost px-3" title="New purchase party" onClick={() => setNewSup(true)}><Plus className="size-4" /></button></div>
         </label>
         <label><span className="label">Bill no. *</span><input className="input" value={billNo} onChange={(e) => setBillNo(e.target.value)} /></label>
@@ -911,32 +959,40 @@ function PurchaseForm({ initial, onDone }: { initial?: Doc | null; onDone: (msg:
                       </div>
                       {alert && <div className="mt-1 flex items-center gap-1 text-[11px] font-bold text-amber-700"><AlertTriangle className="size-3" /> Price change: MRP {inr(p?.mrp)} → {inr(l.mrp)} · Rate {inr(p?.purchaseRate)} → {inr(l.rate)}</div>}
                       {l.productId && !!(histByProd.get(l.productId)?.length) && (
-                        <div className="mt-1.5 space-y-1 rounded-lg border border-dashed border-line bg-slate-50/70 p-1.5">
-                          <div className="flex items-center gap-1 text-[10px] font-extrabold tracking-wide text-muted uppercase">
-                            <History className="size-3 text-brand-700" /> Batch-wise last history (click to apply rates)
-                          </div>
-                          <div className="flex flex-wrap gap-1">
-                            {histByProd.get(l.productId)!.map((h) => (
-                              <button
-                                key={h.batchNo}
-                                type="button"
-                                tabIndex={-1}
-                                title="Click to copy Batch, Expiry, Pur rate, MRP, Disc% & GST%"
-                                onClick={() => set(l.key, { batchNo: h.batchNo, expiry: h.expiry, rate: h.rate, mrp: h.mrp, discPct: h.discPct, gstPct: h.gstPct })}
-                                className="inline-flex items-center gap-1 rounded-md border border-line bg-white px-2 py-0.5 text-[11px] transition hover:border-brand-300 hover:bg-brand-50"
-                              >
-                                <span className="font-bold text-ink">{h.batchNo}</span>
-                                <span className="text-muted">({h.expiry})</span>
-                                <span className={clsx("rounded px-1 text-[10px] font-bold", h.stock > 0 ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700")}>
-                                  {h.stock > 0 ? `Stk ${h.stock}` : "Out"}
-                                </span>
-                                <span className="font-semibold text-brand-700">@ {inr(h.rate)}</span>
-                                <span className="text-muted">· MRP {inr(h.mrp)}</span>
-                                {h.supplierName && <span className="text-muted">· {h.supplierName}</span>}
-                                {h.billDate ? <span className="text-muted">· {fmtDate(h.billDate)}</span> : null}
-                              </button>
-                            ))}
-                          </div>
+                        <div className="mt-1.5">
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => setExpandedHist((prev) => ({ ...prev, [l.key]: !prev[l.key] }))}
+                            className="inline-flex items-center gap-1 rounded-md border border-line bg-slate-50 px-2 py-0.5 text-[10.5px] font-bold text-muted hover:border-brand-300 hover:text-brand-700"
+                          >
+                            <History className="size-3 text-brand-700" />
+                            Batch details ({histByProd.get(l.productId)!.length}) {expandedHist[l.key] ? "▾" : "▸"}
+                          </button>
+                          {expandedHist[l.key] && (
+                            <div className="mt-1 flex flex-wrap gap-1 rounded-lg border border-dashed border-line bg-slate-50/70 p-1.5">
+                              {histByProd.get(l.productId)!.map((h) => (
+                                <button
+                                  key={h.batchNo}
+                                  type="button"
+                                  tabIndex={-1}
+                                  title="Click to copy Batch, Expiry, Pur rate, MRP, Disc% & GST%"
+                                  onClick={() => set(l.key, { batchNo: h.batchNo, expiry: h.expiry, rate: h.rate, mrp: h.mrp, discPct: h.discPct, gstPct: h.gstPct })}
+                                  className="inline-flex items-center gap-1 rounded-md border border-line bg-white px-2 py-0.5 text-[11px] transition hover:border-brand-300 hover:bg-brand-50"
+                                >
+                                  <span className="font-bold text-ink">{h.batchNo}</span>
+                                  <span className="text-muted">({h.expiry})</span>
+                                  <span className={clsx("rounded px-1 text-[10px] font-bold", h.stock > 0 ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700")}>
+                                    {h.stock > 0 ? `Stk ${h.stock}` : "Out"}
+                                  </span>
+                                  <span className="font-semibold text-brand-700">@ {inr(h.rate)}</span>
+                                  <span className="text-muted">· MRP {inr(h.mrp)}</span>
+                                  {h.supplierName && <span className="text-muted">· {h.supplierName}</span>}
+                                  {h.billDate ? <span className="text-muted">· {fmtDate(h.billDate)}</span> : null}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
                     </td>
@@ -975,30 +1031,46 @@ function PurchaseForm({ initial, onDone }: { initial?: Doc | null; onDone: (msg:
         </div>
       </div>
 
-      {!initial && availableAdvance > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
-          <div>
-            <div className="text-xs font-extrabold text-emerald-900 uppercase">Unallocated Advance Available</div>
-            <div className="text-xs text-emerald-800">Supplier advance balance: <b className="font-extrabold">{inr(availableAdvance)}</b> — adjust against this bill if settled against advance.</div>
+      {!initial && unallocatedAdvances.length > 0 && (
+        <div className="space-y-2 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-extrabold text-emerald-900 uppercase">Bill-wise Advance Adjustment (Optional)</div>
+              <div className="text-xs text-emerald-800">Total unallocated advance: <b className="font-extrabold">{inr(availableAdvance)}</b> — pick specific advance(s) to adjust against this bill.</div>
+            </div>
+            <div className="text-xs font-bold text-emerald-900">
+              Selected: {inr(Object.values(advAllocs).reduce((s, v) => s + (Number(v) || 0), 0))}
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <input
-              type="number"
-              min={0}
-              max={Math.min(availableAdvance, finalTotal)}
-              step="0.01"
-              placeholder="0"
-              value={advanceAdjust}
-              onChange={(e) => setAdvanceAdjust(e.target.value)}
-              className="input w-32 bg-white py-1.5 text-right font-bold tabular-nums"
-            />
-            <button
-              type="button"
-              onClick={() => setAdvanceAdjust(String(Math.round(Math.min(availableAdvance, finalTotal) * 100) / 100))}
-              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
-            >
-              Adjust max ({inr(Math.min(availableAdvance, finalTotal))})
-            </button>
+          <div className="space-y-1.5">
+            {unallocatedAdvances.map((sp) => {
+              const avail = Math.round((Number(sp.unallocatedAmount) || 0) * 100) / 100;
+              const picked = advAllocs[sp.id] ?? 0;
+              return (
+                <div key={sp.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs">
+                  <label className="flex items-center gap-2 font-semibold text-ink">
+                    <input
+                      type="checkbox"
+                      checked={picked > 0}
+                      onChange={(e) => setAdvAllocs((prev) => ({ ...prev, [sp.id]: e.target.checked ? Math.min(avail, Math.max(0, finalTotal - Object.entries(prev).filter(([k]) => k !== sp.id).reduce((s, [, v]) => s + v, 0))) : 0 }))}
+                      className="size-3.5 accent-emerald-600"
+                    />
+                    <span>{fmtDate(sp.date ?? sp.createdAt)} · {sp.mode || "Advance"}{sp.reference ? ` (${sp.reference})` : ""}</span>
+                    <span className="text-emerald-700 font-bold">Avail: {inr(avail)}</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={avail}
+                    step="0.01"
+                    placeholder="0"
+                    value={picked || ""}
+                    onChange={(e) => setAdvAllocs((prev) => ({ ...prev, [sp.id]: Math.max(0, Math.min(avail, Number(e.target.value) || 0)) }))}
+                    className="w-28 rounded-lg border border-line px-2 py-1 text-right font-bold tabular-nums outline-none focus:border-emerald-500"
+                  />
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -1066,54 +1138,68 @@ export function Suppliers() {
   const [paySupId, setPaySupId] = useState<string | null | undefined>(undefined);
   const [adjSup, setAdjSup] = useState<Doc | null>(null);
   const [adjBills, setAdjBills] = useState<Doc[] | null>(null);
-  const [adjAllocs, setAdjAllocs] = useState<Record<string, number>>({});
+  const [adjAdvId, setAdjAdvId] = useState<string>("");
+  const [adjAllocs, setAdjAllocs] = useState<Record<string, Record<string, number>>>({});
   const [adjBusy, setAdjBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const rows = (data ?? []).filter((s) => s.active !== false);
 
-  const advBySup = useMemo(() => {
-    const m = new Map<string, number>();
+  const advListBySup = useMemo(() => {
+    const m = new Map<string, Doc[]>();
     for (const sp of supPaymentsQ.data ?? []) {
       if (sp.approval === "pending" || sp.approval === "rejected") continue;
       const u = Number(sp.unallocatedAmount) || 0;
       if (u > 0.01 && sp.supplierId) {
-        m.set(String(sp.supplierId), Math.round(((m.get(String(sp.supplierId)) ?? 0) + u) * 100) / 100);
+        const key = String(sp.supplierId);
+        const arr = m.get(key) ?? [];
+        arr.push(sp);
+        m.set(key, arr);
       }
+    }
+    for (const arr of m.values()) {
+      arr.sort((a, b) => (toDate(a.date ?? a.createdAt)?.getTime() ?? 0) - (toDate(b.date ?? b.createdAt)?.getTime() ?? 0));
     }
     return m;
   }, [supPaymentsQ.data]);
+
+  const advBySup = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const [sid, list] of advListBySup.entries()) {
+      m.set(sid, Math.round(list.reduce((s, sp) => s + (Number(sp.unallocatedAmount) || 0), 0) * 100) / 100);
+    }
+    return m;
+  }, [advListBySup]);
 
   const openAdjustModal = async (s: Doc) => {
     setAdjSup(s);
     setAdjBills(null);
     setAdjAllocs({});
+    const advs = advListBySup.get(s.id) ?? [];
+    setAdjAdvId(advs[0]?.id ?? "");
     const snap = await getDocs(query(collection(db, "purchases"), where("supplierId", "==", s.id)));
     const list = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }) as Doc)
-      .filter((b) => Math.max(0, (Number(b.total) || 0) - (Number(b.paidAmount) || 0)) > 0.01)
+      .filter((b) => !b.isReturn && Math.max(0, (Number(b.total) || 0) - (Number(b.paidAmount) || 0)) > 0.01)
       .sort((a, b) => (toDate(a.billDate ?? a.createdAt)?.getTime() ?? 0) - (toDate(b.billDate ?? b.createdAt)?.getTime() ?? 0));
     setAdjBills(list);
-    let rem = advBySup.get(s.id) ?? 0;
-    const seed: Record<string, number> = {};
-    for (const b of list) {
-      if (rem <= 0.01) break;
-      const due = Math.round(((Number(b.total) || 0) - (Number(b.paidAmount) || 0)) * 100) / 100;
-      const take = Math.min(rem, due);
-      if (take > 0) {
-        seed[b.id] = Math.round(take * 100) / 100;
-        rem = Math.round((rem - take) * 100) / 100;
-      }
-    }
-    setAdjAllocs(seed);
   };
 
+  const adjFlatPairs = useMemo(() => {
+    const pairs: Array<{ advanceId: string; billId: string; amount: number }> = [];
+    for (const [advanceId, billMap] of Object.entries(adjAllocs)) {
+      for (const [billId, amount] of Object.entries(billMap)) {
+        const amt = Math.round((Number(amount) || 0) * 100) / 100;
+        if (amt > 0.005) pairs.push({ advanceId, billId, amount: amt });
+      }
+    }
+    return pairs;
+  }, [adjAllocs]);
+
   const submitAdvanceAdjust = async () => {
-    if (!adjSup) return;
-    const allocs = Object.entries(adjAllocs).filter(([, v]) => v > 0).map(([id, amount]) => ({ id, amount }));
-    if (!allocs.length) return;
+    if (!adjSup || !adjFlatPairs.length) return;
     setAdjBusy(true);
     try {
-      const r = await api<{ adjusted: number }>("adjustSupplierAdvance", { supplierId: adjSup.id, billAllocations: allocs });
+      const r = await api<{ adjusted: number }>("adjustSupplierAdvance", { supplierId: adjSup.id, advanceAllocations: adjFlatPairs });
       notifyChanged("supplierPayments", "purchases", "suppliers");
       setAdjSup(null);
       setToast(`Adjusted ${inr(r.adjusted)} advance to purchase bills ✓`);
@@ -1180,51 +1266,113 @@ export function Suppliers() {
       <DataTable rows={data ? rows : null} columns={cols} onRowClick={setEdit} exportName="purchase_parties" initialSort={{ key: "outstanding", dir: "desc" }} searchPlaceholder="Search supplier, GSTIN, city…" />
       <SupplierModal open={edit !== undefined} supplier={edit ?? null} onClose={() => setEdit(undefined)} onSaved={() => setEdit(undefined)} />
       <BillPaymentModal open={paySupId !== undefined} mode="supplier" accountId={paySupId ?? undefined} onClose={() => setPaySupId(undefined)} onDone={(m) => { setPaySupId(undefined); setToast(m); refresh(); }} />
-      <Modal open={!!adjSup} onClose={() => setAdjSup(null)} width={640} title={`Adjust advance — ${adjSup?.name ?? ""}`} subtitle={adjSup ? `Available advance: ${inr(advBySup.get(adjSup.id) ?? 0)}` : undefined}>
-        {adjSup && (
-          <div className="space-y-3">
-            {adjBills === null ? (
-              <div className="shimmer h-24 rounded-xl" />
-            ) : adjBills.length === 0 ? (
-              <div className="rounded-xl bg-slate-50 p-4 text-sm text-muted">No unpaid purchase bills yet. You can adjust this advance automatically when entering a new purchase bill.</div>
-            ) : (
-              <div className="max-h-72 overflow-y-auto rounded-xl border border-line bg-white">
-                <table className="w-full text-xs">
-                  <thead className="bg-slate-50">
-                    <tr>
-                      <th className="px-3 py-2 text-left">Bill no</th>
-                      <th className="px-3 py-2 text-left">Date</th>
-                      <th className="px-3 py-2 text-right">Due</th>
-                      <th className="px-3 py-2 text-right">Adjust ₹</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line">
-                    {adjBills.map((b) => {
-                      const due = Math.round(((Number(b.total) || 0) - (Number(b.paidAmount) || 0)) * 100) / 100;
-                      const picked = adjAllocs[b.id] ?? 0;
+      <Modal open={!!adjSup} onClose={() => setAdjSup(null)} width={720} title={`Bill-wise advance adjustment — ${adjSup?.name ?? ""}`} subtitle={adjSup ? `Total available advance: ${inr(advBySup.get(adjSup.id) ?? 0)} — select an advance and allocate onto specific bills` : undefined}>
+        {adjSup && (() => {
+          const advs = advListBySup.get(adjSup.id) ?? [];
+          const activeAdv = advs.find((a) => a.id === adjAdvId) ?? advs[0];
+          const activeAdvAvail = Number(activeAdv?.unallocatedAmount) || 0;
+          const activeAdvUsed = activeAdv ? Object.values(adjAllocs[activeAdv.id] ?? {}).reduce((s, v) => s + (Number(v) || 0), 0) : 0;
+          const activeAdvLeft = Math.max(0, Math.round((activeAdvAvail - activeAdvUsed) * 100) / 100);
+          const totalAdjAll = Math.round(adjFlatPairs.reduce((s, p) => s + p.amount, 0) * 100) / 100;
+          return (
+            <div className="space-y-3">
+              {advs.length > 0 && (
+                <div>
+                  <div className="mb-1.5 text-[11px] font-extrabold tracking-wide text-muted uppercase">Select Advance Payment ({advs.length})</div>
+                  <div className="flex flex-wrap gap-2">
+                    {advs.map((sp, idx) => {
+                      const avail = Number(sp.unallocatedAmount) || 0;
+                      const used = Object.values(adjAllocs[sp.id] ?? {}).reduce((s, v) => s + (Number(v) || 0), 0);
+                      const isSel = activeAdv?.id === sp.id;
                       return (
-                        <tr key={b.id}>
-                          <td className="px-3 py-2 font-bold text-brand-700">{b.billNo}</td>
-                          <td className="px-3 py-2 text-muted">{fmtDate(b.billDate ?? b.createdAt)}</td>
-                          <td className="px-3 py-2 text-right text-rose-600 tabular-nums">{inr(due)}</td>
-                          <td className="px-3 py-2 text-right">
-                            <input type="number" min={0} max={due} step="0.01" value={picked || ""} onChange={(e) => setAdjAllocs((p) => ({ ...p, [b.id]: Math.max(0, Number(e.target.value) || 0) }))} className="w-24 rounded border border-line px-2 py-1 text-right font-bold tabular-nums" />
-                          </td>
-                        </tr>
+                        <button
+                          key={sp.id}
+                          type="button"
+                          onClick={() => setAdjAdvId(sp.id)}
+                          className={clsx("rounded-xl border px-3 py-2 text-left text-xs transition", isSel ? "border-brand-500 bg-brand-50 ring-1 ring-brand-300" : "border-line bg-white hover:bg-slate-50")}
+                        >
+                          <div className="font-bold text-ink">Adv #{idx + 1} · {fmtDate(sp.date ?? sp.createdAt)}</div>
+                          <div className="text-[11px] text-muted">{sp.mode || "Advance"}{sp.reference ? ` · ${sp.reference}` : ""}</div>
+                          <div className="mt-0.5 font-bold text-emerald-700">Avail: {inr(avail)}{used > 0 ? <span className="text-brand-700"> · Picked: {inr(used)}</span> : ""}</div>
+                        </button>
                       );
                     })}
-                  </tbody>
-                </table>
+                  </div>
+                </div>
+              )}
+
+              {adjBills === null ? (
+                <div className="shimmer h-24 rounded-xl" />
+              ) : adjBills.length === 0 ? (
+                <div className="rounded-xl bg-slate-50 p-4 text-sm text-muted">No unpaid purchase bills yet. You can adjust any advance when entering a new purchase bill.</div>
+              ) : (
+                <div className="max-h-72 overflow-y-auto rounded-xl border border-line bg-white">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50">
+                      <tr>
+                        <th className="px-3 py-2 text-left">Bill no</th>
+                        <th className="px-3 py-2 text-left">Date</th>
+                        <th className="px-3 py-2 text-right">Due</th>
+                        <th className="px-3 py-2 text-right">Other Adv</th>
+                        <th className="px-3 py-2 text-right">Adjust from selected ({inr(activeAdvLeft)} left)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {adjBills.map((b) => {
+                        const rawDue = Math.round(((Number(b.total) || 0) - (Number(b.paidAmount) || 0)) * 100) / 100;
+                        const otherAdvAmt = Math.round(adjFlatPairs.filter((p) => p.billId === b.id && p.advanceId !== activeAdv?.id).reduce((s, p) => s + p.amount, 0) * 100) / 100;
+                        const maxForThisBill = Math.max(0, Math.round((rawDue - otherAdvAmt) * 100) / 100);
+                        const picked = activeAdv ? (adjAllocs[activeAdv.id]?.[b.id] ?? 0) : 0;
+                        const maxAllowed = Math.min(maxForThisBill, Math.round((activeAdvLeft + picked) * 100) / 100);
+                        return (
+                          <tr key={b.id} className={clsx(picked > 0 && "bg-emerald-50/40")}>
+                            <td className="px-3 py-2 font-bold text-brand-700">{b.billNo}</td>
+                            <td className="px-3 py-2 text-muted">{fmtDate(b.billDate ?? b.createdAt)}</td>
+                            <td className="px-3 py-2 text-right text-rose-600 tabular-nums">{inr(rawDue)}</td>
+                            <td className="px-3 py-2 text-right text-muted tabular-nums">{otherAdvAmt > 0 ? inr(otherAdvAmt) : "—"}</td>
+                            <td className="px-3 py-2 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                {maxAllowed > 0 && picked === 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => activeAdv && setAdjAllocs((p) => ({ ...p, [activeAdv.id]: { ...(p[activeAdv.id] ?? {}), [b.id]: maxAllowed } }))}
+                                    className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100"
+                                  >
+                                    Fill {inr(maxAllowed)}
+                                  </button>
+                                )}
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={maxAllowed}
+                                  step="0.01"
+                                  value={picked || ""}
+                                  placeholder="0"
+                                  onChange={(e) => {
+                                    if (!activeAdv) return;
+                                    const val = Math.max(0, Math.min(maxAllowed, Number(e.target.value) || 0));
+                                    setAdjAllocs((p) => ({ ...p, [activeAdv.id]: { ...(p[activeAdv.id] ?? {}), [b.id]: val } }));
+                                  }}
+                                  className="w-24 rounded border border-line px-2 py-1 text-right font-bold tabular-nums"
+                                />
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                <button type="button" className="btn-ghost" onClick={() => setAdjSup(null)}>Cancel</button>
+                <button type="button" className="btn-primary" disabled={adjBusy || !adjBills?.length || totalAdjAll <= 0} onClick={submitAdvanceAdjust}>
+                  <Check className="size-4" /> Adjust advance ({inr(totalAdjAll)})
+                </button>
               </div>
-            )}
-            <div className="flex justify-end gap-2">
-              <button type="button" className="btn-ghost" onClick={() => setAdjSup(null)}>Cancel</button>
-              <button type="button" className="btn-primary" disabled={adjBusy || !adjBills?.length || Object.values(adjAllocs).reduce((s, v) => s + v, 0) <= 0} onClick={submitAdvanceAdjust}>
-                <Check className="size-4" /> Adjust advance ({inr(Object.values(adjAllocs).reduce((s, v) => s + v, 0))})
-              </button>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </Modal>
       <Toast message={toast} onDone={() => setToast(null)} />
     </>

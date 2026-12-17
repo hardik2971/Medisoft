@@ -198,3 +198,66 @@ ${p.remarks ? `<div class="small" style="margin-top:6px"><b>Remarks:</b> ${esc(p
 <script>setTimeout(()=>window.print(),350)</script></body></html>`);
   win.document.close();
 }
+
+/** Opens a print-ready 2-column Purchase Order PDF (Product Name | Quantity) under the selected Purchase Company header. */
+export async function printPurchaseOrder(po: Doc, company?: Doc | null) {
+  const win = window.open("", "_blank");
+  if (!win) throw new Error("Allow pop-ups to print the purchase order.");
+  win.document.write("<p style='font-family:sans-serif;padding:24px'>Preparing purchase order…</p>");
+
+  let co = company ?? null;
+  if (!co) {
+    const pcSnap = await getDoc(doc(db, "settings", "purchaseCompanies"));
+    const list = (pcSnap.data()?.items ?? []) as Doc[];
+    co = list.find((x) => x.id === po.companyId) ?? null;
+  }
+  const items = ((po.items ?? []) as Doc[]).filter((it) => (Number(it.orderQty) || 0) > 0);
+  const totalQty = items.reduce((s, it) => s + (Number(it.orderQty) || 0), 0);
+  const rows = items
+    .map(
+      (it, i) =>
+        `<tr><td style="width:48px">${i + 1}</td><td class="l"><b>${esc(it.productName)}</b></td><td class="r" style="width:140px"><b>${Number(it.orderQty) || 0}</b></td></tr>`,
+    )
+    .join("");
+  const fromDt = toDate(po.fromDate);
+  const toDt = toDate(po.toDate);
+  const createdDt = toDate(po.confirmedAt ?? po.createdAt ?? new Date());
+
+  win.document.open();
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>PO ${esc(po.poNo)} · ${esc(po.companyName)}</title>
+<style>
+@page{size:A4 portrait;margin:12mm}
+*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#0f172a;margin:0}
+.wrap{border:1.5px solid #0f766e;border-radius:6px;overflow:hidden}
+.co{padding:14px 16px;background:linear-gradient(135deg,#ecfdf5,#e0f2fe);border-bottom:1.5px solid #0f766e}
+.co h1{margin:0 0 4px;font-size:20px;color:#0f766e}
+.meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 16px;background:#0f766e;color:#fff;font-weight:bold;font-size:12px}
+table{width:100%;border-collapse:collapse}
+th{background:#f1f5f9;font-size:11px;border-bottom:1.5px solid #94a3b8;padding:8px 10px;text-align:center}
+td{padding:7px 10px;border-bottom:1px solid #e2e8f0;text-align:center;font-size:12px}
+td.l,th.l{text-align:left}td.r,th.r{text-align:right}
+.foot{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;background:#f8fafc;border-top:1.5px solid #0f766e;font-weight:bold}
+@media screen{body{background:#e2e8f0;padding:24px}.wrap{background:#fff;max-width:780px;margin:auto;box-shadow:0 10px 40px rgba(0,0,0,.15)}}
+</style></head><body><div class="wrap">
+<div class="co">
+  <h1>${esc(co?.name || po.companyName || "PURCHASE ORDER")}</h1>
+  ${co?.address ? `<div>${esc(co.address)}</div>` : ""}
+  ${co?.phone || co?.email ? `<div>${co?.phone ? `Ph: ${esc(co.phone)}` : ""}${co?.email ? ` · ${esc(co.email)}` : ""}</div>` : ""}
+  ${co?.gstNo || co?.dlNo ? `<div>${co?.gstNo ? `<b>GSTIN:</b> ${esc(co.gstNo)} &nbsp;` : ""}${co?.dlNo ? `<b>DL No.:</b> ${esc(co.dlNo)}` : ""}</div>` : ""}
+</div>
+<div class="meta">
+  <div>PURCHASE ORDER · ${esc(po.poNo)}${po.supplierName ? ` · Supplier: ${esc(po.supplierName)}` : ""}</div>
+  <div>Date: ${createdDt ? fmtDate(createdDt) : ""}${fromDt && toDt ? ` (Period: ${fmtDate(fromDt)} – ${fmtDate(toDt)})` : ""}</div>
+</div>
+<table>
+  <thead><tr><th>Sr</th><th class="l">Product Name</th><th class="r">Quantity</th></tr></thead>
+  <tbody>${rows}</tbody>
+</table>
+<div class="foot">
+  <div>Total Products: ${items.length}</div>
+  <div>Total Quantity: ${totalQty}</div>
+</div>
+</div>
+<script>setTimeout(()=>window.print(),300)</script></body></html>`);
+  win.document.close();
+}

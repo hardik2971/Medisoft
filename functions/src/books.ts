@@ -216,8 +216,8 @@ export const postBookEntry = onCall(async (req) => {
       if (cnAllocations.length) { entry.cnAllocations = cnAllocations; entry.cnTotal = cnTotal; }
       pureCnOnly = amount <= 0 && cnTotal > 0;
 
-      // party: receipt reduces receivable by amount + cnTotal; supplier: payment reduces payable by amount + cnTotal
-      const settledTotal = round2(amount + cnTotal);
+      // party: receipt reduces receivable by amount + cnTotal + vatavAmount; supplier: payment reduces payable by amount + cnTotal + vatavAmount
+      const settledTotal = round2(amount + cnTotal + vatavAmount);
       const delta = kind === "party" ? (type === "receipt" ? -settledTotal : amount) : (type === "payment" ? -settledTotal : amount);
       tx.update(pRef, { outstanding: FieldValue.increment(delta), ...(kind === "party" && type === "receipt" ? { lastPaymentAt: Timestamp.fromDate(date) } : {}) });
       entry.accountGroup = kind === "party" ? "Sundry Debtors" : "Sundry Creditors";
@@ -239,7 +239,7 @@ export const postBookEntry = onCall(async (req) => {
       }
       if (kind === "supplier" && type === "payment") {
         const allocatedTotal = round2(billAllocations.reduce((s, b) => s + b.amount, 0));
-        const unallocatedAmount = round2(Math.max(0, amount + cnTotal - allocatedTotal));
+        const unallocatedAmount = round2(Math.max(0, amount + cnTotal + vatavAmount - allocatedTotal));
         const spRef = db.collection("supplierPayments").doc();
         tx.set(spRef, {
           supplierId: accountId, supplierName: accountName, amount,
@@ -419,10 +419,11 @@ export const updateBookEntry = onCall(async (req) => {
     // Combine outstanding balance deltas cleanly per document path
     const oldAmt = num(old.amount);
     const oldCnSum = round2(oldCnAllocs.reduce((s, a) => s + num(a.amount), 0));
-    const oldDelta = old.accountKind === "party" ? (old.type === "receipt" ? oldAmt + oldCnSum : -oldAmt)
-      : old.accountKind === "supplier" ? (old.type === "payment" ? oldAmt + oldCnSum : -oldAmt) : 0;
-    const newDelta = kind === "party" ? (type === "receipt" ? -(amount + newCnTotal) : amount)
-      : kind === "supplier" ? (type === "payment" ? -(amount + newCnTotal) : amount) : 0;
+    const oldVatav = Math.max(0, round2(num(old.vatavAmount)));
+    const oldDelta = old.accountKind === "party" ? (old.type === "receipt" ? oldAmt + oldCnSum + oldVatav : -oldAmt)
+      : old.accountKind === "supplier" ? (old.type === "payment" ? oldAmt + oldCnSum + oldVatav : -oldAmt) : 0;
+    const newDelta = kind === "party" ? (type === "receipt" ? -(amount + newCnTotal + vatavAmount) : amount)
+      : kind === "supplier" ? (type === "payment" ? -(amount + newCnTotal + vatavAmount) : amount) : 0;
 
     if (oldPartyRef && oldSnap?.exists && (!samePartyRef) && oldDelta !== 0) {
       tx.update(oldPartyRef, { outstanding: FieldValue.increment(oldDelta) });
@@ -489,7 +490,7 @@ export const updateBookEntry = onCall(async (req) => {
       const spRef = supplierPaymentId ? db.doc(`supplierPayments/${supplierPaymentId}`) : db.collection("supplierPayments").doc();
       supplierPaymentId = spRef.id;
       const allocTot = round2(newBillAllocs.reduce((s, b) => s + b.amount, 0));
-      const unalloc = round2(Math.max(0, amount + newCnTotal - allocTot));
+      const unalloc = round2(Math.max(0, amount + newCnTotal + vatavAmount - allocTot));
       tx.set(spRef, {
         supplierId: accountId, supplierName: accountName, amount,
         allocatedAmount: allocTot, unallocatedAmount: unalloc, isAdvance: d.isAdvance === true || unalloc > 0,
@@ -644,8 +645,9 @@ export const updateReceipt = onCall(async (req) => {
       if (Math.abs(delta) > 0.001) tx.update(cRef, { cnUsedAmount: FieldValue.increment(round2(delta)) });
     }
     const oldCnSum = round2(oldCnAllocs.reduce((s, a) => s + num(a.amount), 0));
+    const oldVatav = Math.max(0, round2(num(old.vatavAmount)));
     if (wasApproved && partySnap.exists) {
-      const diff = round2((num(old.amount) + oldCnSum) - (amount + newCnTotal));
+      const diff = round2((num(old.amount) + oldCnSum + oldVatav) - (amount + newCnTotal + vatavAmount));
       if (diff !== 0) tx.update(partyRef, { outstanding: FieldValue.increment(diff) });
     }
     if (bookSnap?.exists && amount > 0) {
@@ -713,7 +715,8 @@ export const deleteReceipt = onCall(async (req) => {
 
     if (wasApproved) {
       const oldCnSum = round2(oldCnAllocs.reduce((s, a) => s + num(a.amount), 0));
-      if (partySnap?.exists) tx.update(partySnap.ref, { outstanding: FieldValue.increment(round2(num(old.amount) + oldCnSum)) });
+      const oldVatav = Math.max(0, round2(num(old.vatavAmount)));
+      if (partySnap?.exists) tx.update(partySnap.ref, { outstanding: FieldValue.increment(round2(num(old.amount) + oldCnSum + oldVatav)) });
       oldAllocs.forEach((a, i) => {
         const bs = oldBillSnaps[i];
         const amt = num(a.amount);
@@ -816,11 +819,11 @@ export const decidePaymentApproval = onCall(async (req) => {
 
     const entryRef = db.collection("bookEntries").doc(colName === "payments" ? `pay-${id}` : `spay-${id}`);
     const accountName = str(accSnap.data()!.name);
-    const settledTot = round2(amount + cnTotal);
+    const vatavAmount = Math.max(0, round2(num(req.data?.vatavAmount ?? d.vatavAmount)));
+    const settledTot = round2(amount + cnTotal + vatavAmount);
     const delta = kind === "party" ? (type === "receipt" ? -settledTot : amount) : (type === "payment" ? -settledTot : amount);
     tx.update(accRef, { outstanding: FieldValue.increment(delta), ...(kind === "party" && type === "receipt" ? { lastPaymentAt: Timestamp.fromDate(date) } : {}) });
 
-    const vatavAmount = Math.max(0, round2(num(req.data?.vatavAmount ?? d.vatavAmount)));
     tx.set(entryRef, {
       ...entryBase(book, acc!.id, type, amount, date),
       accountKind: kind,
@@ -843,7 +846,7 @@ export const decidePaymentApproval = onCall(async (req) => {
 
     tx.set(pDocRef, {}, { merge: true }); // keep lint quiet if needed
     const allocatedTotal = round2(billAllocations.reduce((s, b) => s + b.amount, 0));
-    const unallocatedAmount = round2(Math.max(0, amount + cnTotal - allocatedTotal));
+    const unallocatedAmount = round2(Math.max(0, amount + cnTotal + vatavAmount - allocatedTotal));
     tx.update(pDocRef, {
       approval: "approved",
       book,
@@ -875,8 +878,9 @@ export const deleteBookEntry = onCall(async (req) => {
     const amount = num(e.amount);
     const cnAllocs = Array.isArray(e.cnAllocations) ? (e.cnAllocations as Array<Record<string, any>>) : [];
     const cnSum = round2(cnAllocs.reduce((sum, a) => sum + num(a.amount), 0));
-    if (e.accountKind === "party" && e.accountId) tx.update(db.doc(`parties/${e.accountId}`), { outstanding: FieldValue.increment(e.type === "receipt" ? round2(amount + cnSum) : -amount) });
-    if (e.accountKind === "supplier" && e.accountId) tx.update(db.doc(`suppliers/${e.accountId}`), { outstanding: FieldValue.increment(e.type === "payment" ? round2(amount + cnSum) : -amount) });
+    const vatavSum = Math.max(0, round2(num(e.vatavAmount)));
+    if (e.accountKind === "party" && e.accountId) tx.update(db.doc(`parties/${e.accountId}`), { outstanding: FieldValue.increment(e.type === "receipt" ? round2(amount + cnSum + vatavSum) : -amount) });
+    if (e.accountKind === "supplier" && e.accountId) tx.update(db.doc(`suppliers/${e.accountId}`), { outstanding: FieldValue.increment(e.type === "payment" ? round2(amount + cnSum + vatavSum) : -amount) });
     if (Array.isArray(e.billAllocations) && (e.accountKind === "party" || e.accountKind === "supplier")) {
       const col = e.accountKind === "party" ? "orders" : "purchases";
       for (const a of e.billAllocations as Array<Record<string, any>>) {
@@ -916,77 +920,118 @@ export const deleteBookEntry = onCall(async (req) => {
   return { ok: true };
 });
 
-/** Admin: adjust unallocated supplier advance payments onto open purchase bills without posting a duplicate cash/bank payment. */
+/** Admin: adjust unallocated supplier advance payments onto open purchase bills (supports explicit per-advance mapping or FIFO). */
 export const adjustSupplierAdvance = onCall(async (req) => {
   const me = await caller(req);
   requireAdmin(me);
   const d = (req.data ?? {}) as Record<string, unknown>;
   const supplierId = str(d.supplierId);
-  const allocations = parseBillAllocs(d.allocations);
   if (!supplierId) throw new HttpsError("invalid-argument", "Supplier ID required.");
-  if (!allocations.length) throw new HttpsError("invalid-argument", "Select at least one purchase bill to adjust.");
 
+  const explicitPairs: Array<{ advanceId: string; billId: string; amount: number }> = Array.isArray(d.advanceAllocations)
+    ? (d.advanceAllocations as Array<Record<string, unknown>>)
+        .map((x) => ({ advanceId: str(x?.advanceId), billId: str(x?.billId), amount: round2(num(x?.amount)) }))
+        .filter((x) => x.advanceId && x.billId && x.amount > 0.005)
+    : [];
+  const allocations = parseBillAllocs(d.billAllocations ?? d.allocations);
+  if (!explicitPairs.length && !allocations.length) {
+    throw new HttpsError("invalid-argument", "Select at least one purchase bill to adjust.");
+  }
+
+  let totalAdjusted = 0;
   await db.runTransaction(async (tx) => {
-    const billSnaps = await tx.getAll(...allocations.map((a) => db.doc(`purchases/${a.id}`)));
+    const uniqueBillIds = [...new Set(explicitPairs.length ? explicitPairs.map((p) => p.billId) : allocations.map((a) => a.id))];
+    const billSnaps = await tx.getAll(...uniqueBillIds.map((id) => db.doc(`purchases/${id}`)));
+    const billById = new Map<string, { ref: FirebaseFirestore.DocumentReference; billNo: string }>();
+    uniqueBillIds.forEach((id, i) => {
+      const bs = billSnaps[i];
+      if (!bs?.exists) throw new HttpsError("not-found", "Purchase bill not found.");
+      const b = bs.data()!;
+      if (str(b.supplierId) !== supplierId) throw new HttpsError("invalid-argument", "Purchase bill does not belong to supplier.");
+      billById.set(id, { ref: bs.ref, billNo: str(b.billNo) });
+    });
+
     const advSnap = await tx.get(db.collection("supplierPayments").where("supplierId", "==", supplierId));
     const advDocs = advSnap.docs
       .map((s) => ({ ref: s.ref, id: s.id, ...s.data() }) as Record<string, any>)
       .filter((p) => p.approval !== "pending" && p.approval !== "rejected" && num(p.unallocatedAmount) > 0.005)
       .sort((a, b) => (a.date?.toMillis?.() ?? 0) - (b.date?.toMillis?.() ?? 0));
+    const advById = new Map(advDocs.map((a) => [a.id, a]));
 
-    let totalAdj = round2(allocations.reduce((s, a) => s + a.amount, 0));
-    const totalAvail = round2(advDocs.reduce((s, p) => s + num(p.unallocatedAmount), 0));
-    if (totalAdj > totalAvail + 0.01) {
-      throw new HttpsError("failed-precondition", `Requested adjustment (${totalAdj}) exceeds available unallocated advance (${totalAvail}).`);
-    }
+    const billPaidAdd = new Map<string, number>();
 
-    const billInfos: Array<{ ref: FirebaseFirestore.DocumentReference; billId: string; billNo: string; amount: number }> = [];
-    allocations.forEach((a, i) => {
-      const bs = billSnaps[i];
-      if (!bs?.exists) throw new HttpsError("not-found", "Purchase bill not found.");
-      const b = bs.data()!;
-      if (str(b.supplierId) !== supplierId) throw new HttpsError("invalid-argument", "Purchase bill does not belong to supplier.");
-      billInfos.push({ ref: bs.ref, billId: a.id, billNo: str(b.billNo), amount: a.amount });
-    });
-
-    // Deduct FIFO from unallocated advance payments and link billAllocations
-    let billCursor = 0;
-    let billRem = billInfos[0]?.amount ?? 0;
-    for (const sp of advDocs) {
-      if (totalAdj <= 0.005) break;
-      let spRem = num(sp.unallocatedAmount);
-      const addedAllocs: Array<{ billId: string; billNo: string; amount: number }> = [];
-      while (spRem > 0.005 && billCursor < billInfos.length) {
-        const take = round2(Math.min(spRem, billRem));
-        if (take > 0) {
-          addedAllocs.push({ billId: billInfos[billCursor].billId, billNo: billInfos[billCursor].billNo, amount: take });
-          spRem = round2(spRem - take);
-          billRem = round2(billRem - take);
-          totalAdj = round2(totalAdj - take);
-        }
-        if (billRem <= 0.005) {
-          billCursor += 1;
-          billRem = billInfos[billCursor]?.amount ?? 0;
-        }
+    if (explicitPairs.length) {
+      const byAdv = new Map<string, Array<{ billId: string; billNo: string; amount: number }>>();
+      for (const pair of explicitPairs) {
+        const adv = advById.get(pair.advanceId);
+        if (!adv) throw new HttpsError("failed-precondition", "Selected advance payment has no remaining balance.");
+        const list = byAdv.get(pair.advanceId) ?? [];
+        list.push({ billId: pair.billId, billNo: billById.get(pair.billId)!.billNo, amount: pair.amount });
+        byAdv.set(pair.advanceId, list);
+        billPaidAdd.set(pair.billId, round2((billPaidAdd.get(pair.billId) ?? 0) + pair.amount));
+        totalAdjusted = round2(totalAdjusted + pair.amount);
       }
-      if (addedAllocs.length) {
+      for (const [advId, addedAllocs] of byAdv.entries()) {
+        const sp = advById.get(advId)!;
+        const used = round2(addedAllocs.reduce((s, x) => s + x.amount, 0));
+        const avail = round2(num(sp.unallocatedAmount));
+        if (used > avail + 0.01) {
+          throw new HttpsError("failed-precondition", `Requested adjustment (${used}) exceeds advance balance (${avail}).`);
+        }
         const prevAllocs = Array.isArray(sp.billAllocations) ? sp.billAllocations : [];
-        const mergedAllocs = [...prevAllocs, ...addedAllocs];
-        const newAllocTot = round2(num(sp.allocatedAmount) + addedAllocs.reduce((s, x) => s + x.amount, 0));
         tx.update(sp.ref, {
-          billAllocations: mergedAllocs,
-          allocatedAmount: newAllocTot,
-          unallocatedAmount: spRem,
+          billAllocations: [...prevAllocs, ...addedAllocs],
+          allocatedAmount: round2(num(sp.allocatedAmount) + used),
+          unallocatedAmount: round2(Math.max(0, avail - used)),
           updatedAt: FieldValue.serverTimestamp(),
         });
       }
+    } else {
+      let totalAdj = round2(allocations.reduce((s, a) => s + a.amount, 0));
+      totalAdjusted = totalAdj;
+      const totalAvail = round2(advDocs.reduce((s, p) => s + num(p.unallocatedAmount), 0));
+      if (totalAdj > totalAvail + 0.01) {
+        throw new HttpsError("failed-precondition", `Requested adjustment (${totalAdj}) exceeds available unallocated advance (${totalAvail}).`);
+      }
+      const billInfos = allocations.map((a) => ({ billId: a.id, billNo: billById.get(a.id)!.billNo, amount: a.amount }));
+      billInfos.forEach((bi) => billPaidAdd.set(bi.billId, round2((billPaidAdd.get(bi.billId) ?? 0) + bi.amount)));
+
+      let billCursor = 0;
+      let billRem = billInfos[0]?.amount ?? 0;
+      for (const sp of advDocs) {
+        if (totalAdj <= 0.005) break;
+        let spRem = num(sp.unallocatedAmount);
+        const addedAllocs: Array<{ billId: string; billNo: string; amount: number }> = [];
+        while (spRem > 0.005 && billCursor < billInfos.length) {
+          const take = round2(Math.min(spRem, billRem));
+          if (take > 0) {
+            addedAllocs.push({ billId: billInfos[billCursor].billId, billNo: billInfos[billCursor].billNo, amount: take });
+            spRem = round2(spRem - take);
+            billRem = round2(billRem - take);
+            totalAdj = round2(totalAdj - take);
+          }
+          if (billRem <= 0.005) {
+            billCursor += 1;
+            billRem = billInfos[billCursor]?.amount ?? 0;
+          }
+        }
+        if (addedAllocs.length) {
+          const prevAllocs = Array.isArray(sp.billAllocations) ? sp.billAllocations : [];
+          tx.update(sp.ref, {
+            billAllocations: [...prevAllocs, ...addedAllocs],
+            allocatedAmount: round2(num(sp.allocatedAmount) + addedAllocs.reduce((s, x) => s + x.amount, 0)),
+            unallocatedAmount: spRem,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+      }
     }
 
-    for (const bi of billInfos) {
-      tx.update(bi.ref, { paidAmount: FieldValue.increment(bi.amount) });
+    for (const [bid, amt] of billPaidAdd.entries()) {
+      if (amt > 0) tx.update(billById.get(bid)!.ref, { paidAmount: FieldValue.increment(amt) });
     }
   });
-  return { ok: true };
+  return { ok: true, adjusted: totalAdjusted };
 });
 
 /** Sync direct edits on legacy `expenses/{id}` documents to their `bookEntries` counterpart. */

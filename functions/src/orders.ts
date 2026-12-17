@@ -12,6 +12,87 @@ interface InItem { productId: string; batchId?: string; qty: number; free: numbe
  * automatically applies to every new order regardless of what the app had cached.
  * Also maintains `partyProductHistory/{partyId_productId}` (last 5 purchases) for "last history".
  */
+const batchExpiryMs = (b: Record<string, any>): number => {
+  const lbl = str(b.expiryLabel);
+  const mt = /^(\d{1,2})\s*[/-]\s*(\d{2,4})$/.exec(lbl);
+  if (mt) {
+    const mo = Number(mt[1]);
+    const yr = Number(mt[2].length === 2 ? `20${mt[2]}` : mt[2]);
+    if (mo >= 1 && mo <= 12) return new Date(Date.UTC(yr, mo, 0, 23, 59, 59, 999)).getTime();
+  }
+  return b.expiry?.toMillis?.() ?? Infinity;
+};
+
+/**
+ * Allocate ordered qty across non-expired batches. Allows going negative on out-of-stock
+ * batches when explicitly picked or when no positive-stock batch covers the full qty.
+ */
+function allocateLineBatches(params: {
+  pid: string;
+  productName: string;
+  need: number;
+  allBatches: Array<Record<string, any>>;
+  rawPicks: Array<Record<string, unknown>> | null;
+  prefBatchId?: string;
+  taken: Map<string, number>;
+  stockOf: (b: Record<string, any>) => number;
+  fallbackProd: Record<string, any>;
+}): { alloc: Array<Record<string, any>>; shortQty: number; batchNo: string; expiry: string; mrp: number; hsn: string; mfg: string } {
+  const { pid, productName, allBatches, rawPicks, prefBatchId, taken, stockOf, fallbackProd } = params;
+  let need = params.need;
+  const alloc: Array<Record<string, any>> = [];
+  const batchById = new Map(allBatches.map((b) => [b.id, b]));
+
+  if (rawPicks && rawPicks.length > 0) {
+    let pickedTotal = 0;
+    for (const pk of rawPicks) {
+      const bid = str(pk?.batchId);
+      const q = Math.max(0, Math.floor(num(pk?.qty)));
+      if (!bid || q <= 0) continue;
+      const b = batchById.get(bid);
+      if (!b) throw new HttpsError("failed-precondition", `Selected batch for ${productName || pid} is unavailable or expired.`);
+      pickedTotal += q;
+      if (pickedTotal > need) throw new HttpsError("invalid-argument", `Allocated qty exceeds ordered qty for ${productName || pid}.`);
+      taken.set(bid, (taken.get(bid) ?? 0) + q);
+      alloc.push({ batchId: bid, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
+    }
+    need -= pickedTotal;
+  } else {
+    const ordered = prefBatchId
+      ? [...allBatches.filter((b) => b.id === prefBatchId), ...allBatches.filter((b) => b.id !== prefBatchId)]
+      : allBatches;
+    for (const b of ordered) {
+      if (need <= 0) break;
+      const avail = stockOf(b) - (taken.get(b.id) ?? 0);
+      if (avail <= 0) continue;
+      const q = Math.min(avail, need);
+      taken.set(b.id, (taken.get(b.id) ?? 0) + q);
+      alloc.push({ batchId: b.id, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
+      need -= q;
+    }
+    // Deduct remaining unstocked qty from preferred / non-expired batch (allows negative stock).
+    if (need > 0 && ordered.length > 0) {
+      const target = ordered[0];
+      const existingIdx = alloc.findIndex((a) => a.batchId === target.id);
+      taken.set(target.id, (taken.get(target.id) ?? 0) + need);
+      if (existingIdx >= 0) alloc[existingIdx].qty += need;
+      else alloc.push({ batchId: target.id, batchNo: str(target.batchNo), expiry: str(target.expiryLabel), mrp: num(target.mrp), qty: need });
+      need = 0;
+    }
+  }
+
+  const first = alloc[0] ?? {};
+  return {
+    alloc,
+    shortQty: need > 0 ? need : 0,
+    batchNo: alloc.map((a) => a.batchNo).join(", ") || str(fallbackProd.batchNo),
+    expiry: str(first.expiry) || str(fallbackProd.expiry),
+    mrp: num(first.mrp) || num(fallbackProd.mrp),
+    hsn: str(fallbackProd.hsn),
+    mfg: str(fallbackProd.company),
+  };
+}
+
 export const placeOrder = onCall(async (req) => {
   const me = await caller(req);
   const d = (req.data ?? {}) as Record<string, unknown>;
@@ -252,66 +333,35 @@ export const placeOrder = onCall(async (req) => {
       const poolByProd = new Map<string, Array<Record<string, any>>>();
       for (const b of allBatchDocs.values()) {
         const restoredStock = num(b.stock) + (oldAllocated.get(b.id) ?? 0);
-        if (restoredStock <= 0 || batchExpMs(b) < now) continue;
+        if (batchExpMs(b) < now) continue;
         const pid = str(b.productId);
         const arr = poolByProd.get(pid) ?? [];
         arr.push({ ...b, _restoredStock: restoredStock });
         poolByProd.set(pid, arr);
       }
-      for (const arr of poolByProd.values()) arr.sort((a, b) => batchExpMs(a) - batchExpMs(b));
+      for (const arr of poolByProd.values()) {
+        arr.sort((a, b) => (num(a._restoredStock) > 0 ? 0 : 1) - (num(b._restoredStock) > 0 ? 0 : 1) || batchExpMs(a) - batchExpMs(b));
+      }
 
       const newAllocated = new Map<string, number>();
       finalLines = lines.map((it, idx) => {
         const pid = str(it.productId);
         const p = soldProdMap.get(pid) ?? prods.get(pid) ?? {};
-        let need = num(it.qty) + num(it.free);
+        const need = num(it.qty) + num(it.free);
         prodDelta.set(pid, (prodDelta.get(pid) ?? 0) - need);
-        const alloc: Array<Record<string, any>> = [];
-        const allBatches = poolByProd.get(pid) ?? [];
-        const batchById = new Map(allBatches.map((b) => [b.id, b]));
-        const rawPicks = Array.isArray(items[idx]?.alloc) ? items[idx].alloc! : null;
-        if (rawPicks && rawPicks.length > 0) {
-          let pickedTotal = 0;
-          for (const pk of rawPicks) {
-            const bid = str(pk?.batchId);
-            const q = Math.max(0, Math.floor(num(pk?.qty)));
-            if (!bid || q <= 0) continue;
-            const b = batchById.get(bid);
-            if (!b) throw new HttpsError("failed-precondition", `Selected batch for ${str(it.productName) || pid} is unavailable or expired.`);
-            const avail = num(b._restoredStock) - (newAllocated.get(bid) ?? 0);
-            if (q > avail) throw new HttpsError("failed-precondition", `Insufficient stock in batch ${str(b.batchNo)} for ${str(it.productName) || pid} (available ${avail}).`);
-            pickedTotal += q;
-            if (pickedTotal > need) throw new HttpsError("invalid-argument", `Allocated qty exceeds ordered qty for ${str(it.productName) || pid}.`);
-            newAllocated.set(bid, (newAllocated.get(bid) ?? 0) + q);
-            alloc.push({ batchId: bid, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
-          }
-          need -= pickedTotal;
-        } else {
-          const prefId = str((it as Record<string, any>).batchId);
-          const ordered = prefId
-            ? [...allBatches.filter((b) => b.id === prefId), ...allBatches.filter((b) => b.id !== prefId)]
-            : allBatches;
-          for (const b of ordered) {
-            if (need <= 0) break;
-            const avail = num(b._restoredStock) - (newAllocated.get(b.id) ?? 0);
-            if (avail <= 0) continue;
-            const q = Math.min(avail, need);
-            newAllocated.set(b.id, (newAllocated.get(b.id) ?? 0) + q);
-            alloc.push({ batchId: b.id, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
-            need -= q;
-          }
-        }
-        const first = alloc[0] ?? {};
-        return {
-          ...it,
-          alloc,
-          shortQty: need > 0 ? need : 0,
-          batchNo: alloc.map((a) => a.batchNo).join(", ") || str(p.batchNo),
-          expiry: str(first.expiry) || str(p.expiry),
-          mrp: num(first.mrp) || num(p.mrp),
-          hsn: str(p.hsn),
-          mfg: str(p.company),
-        };
+        const rawPicks = Array.isArray(items[idx]?.alloc) && items[idx].alloc!.length > 0 ? items[idx].alloc! : null;
+        const res = allocateLineBatches({
+          pid,
+          productName: str(it.productName),
+          need,
+          allBatches: poolByProd.get(pid) ?? [],
+          rawPicks,
+          prefBatchId: str((it as Record<string, any>).batchId),
+          taken: newAllocated,
+          stockOf: (b) => num(b._restoredStock),
+          fallbackProd: p,
+        });
+        return { ...it, ...res };
       });
 
       const batchDelta = new Map<string, number>();
@@ -494,11 +544,13 @@ export const setOrderStatus = onCall(async (req) => {
   const transport = str(req.data?.transport).slice(0, 100);
   const lrNo = str(req.data?.lrNo).slice(0, 60);
 
+  let resultBillNo = "";
   await db.runTransaction(async (tx) => {
     const ref = db.doc(`orders/${orderId}`);
     const s = await tx.get(ref);
     if (!s.exists) throw new HttpsError("not-found", "Order not found.");
     const o = s.data()!;
+    resultBillNo = str(o.billNo);
     if (o.status === status) return;
     if (o.status === "cancelled" && !me.isAdmin) throw new HttpsError("failed-precondition", "A cancelled order can't be reopened.");
     if (wasSoldStatus(o.status) && status === "pending" && !me.isAdmin) throw new HttpsError("failed-precondition", "The bill is already generated — the order can't go back to editable. Cancel it instead.");
@@ -519,68 +571,30 @@ export const setOrderStatus = onCall(async (req) => {
     // ---------- stock
     if (allocate) {
       const now = Date.now();
-      const batchExpMs = (b: Record<string, any>): number => {
-        const lbl = str(b.expiryLabel);
-        const mt = /^(\d{1,2})\s*[/-]\s*(\d{2,4})$/.exec(lbl);
-        if (mt) {
-          const mo = Number(mt[1]);
-          const yr = Number(mt[2].length === 2 ? `20${mt[2]}` : mt[2]);
-          if (mo >= 1 && mo <= 12) return new Date(Date.UTC(yr, mo, 0, 23, 59, 59, 999)).getTime();
-        }
-        return b.expiry?.toMillis?.() ?? Infinity;
-      };
       const prods = new Map(prodSnaps.map((p) => [p.id, (p.data() ?? {}) as Record<string, any>]));
       const pool = new Map(pids.map((id, i) => [id, batchSnaps[i].docs
         .map((d) => ({ id: d.id, ...d.data() }) as Record<string, any>)
-        .filter((b) => num(b.stock) > 0 && batchExpMs(b) >= now)
-        .sort((a, b) => batchExpMs(a) - batchExpMs(b))]));
+        .filter((b) => batchExpiryMs(b) >= now)
+        .sort((a, b) => (num(a.stock) > 0 ? 0 : 1) - (num(b.stock) > 0 ? 0 : 1) || batchExpiryMs(a) - batchExpiryMs(b))]));
       const taken = new Map<string, number>();
       items = items.map((it, idx) => {
         const pid = str(it.productId);
         const p = prods.get(pid) ?? {};
-        let need = num(it.qty) + num(it.free);
-        const alloc: Array<Record<string, any>> = [];
-        const allBatches = pool.get(pid) ?? [];
-        const batchById = new Map(allBatches.map((b) => [b.id, b]));
-        const picks = rawAllocations && Array.isArray(rawAllocations[idx]) ? (rawAllocations[idx] as Array<Record<string, unknown>>) : null;
-
-        if (picks) {
-          let pickedTotal = 0;
-          for (const pk of picks) {
-            const bid = str(pk?.batchId);
-            const q = Math.max(0, Math.floor(num(pk?.qty)));
-            if (!bid || q <= 0) continue;
-            const b = batchById.get(bid);
-            if (!b) throw new HttpsError("failed-precondition", `Selected batch for ${str(it.productName) || pid} is unavailable or expired.`);
-            const avail = num(b.stock) - (taken.get(bid) ?? 0);
-            if (q > avail) throw new HttpsError("failed-precondition", `Insufficient stock in batch ${str(b.batchNo)} for ${str(it.productName) || pid} (available ${avail}).`);
-            pickedTotal += q;
-            if (pickedTotal > need) throw new HttpsError("invalid-argument", `Allocated qty exceeds ordered qty for ${str(it.productName) || pid}.`);
-            taken.set(bid, (taken.get(bid) ?? 0) + q);
-            alloc.push({ batchId: bid, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
-          }
-          need -= pickedTotal;
-        } else {
-          const prefId = str(it.batchId);
-          const ordered = prefId
-            ? [...allBatches.filter((b) => b.id === prefId), ...allBatches.filter((b) => b.id !== prefId)]
-            : allBatches;
-          for (const b of ordered) {
-            if (need <= 0) break;
-            const avail = num(b.stock) - (taken.get(b.id) ?? 0);
-            if (avail <= 0) continue;
-            const q = Math.min(avail, need);
-            taken.set(b.id, (taken.get(b.id) ?? 0) + q);
-            alloc.push({ batchId: b.id, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
-            need -= q;
-          }
-        }
-        const first = alloc[0] ?? {};
-        return {
-          ...it, alloc, shortQty: need > 0 ? need : 0,
-          batchNo: alloc.map((a) => a.batchNo).join(", ") || str(p.batchNo), expiry: str(first.expiry) || str(p.expiry),
-          mrp: num(first.mrp) || num(p.mrp), hsn: str(p.hsn), mfg: str(p.company),
-        };
+        const picks = rawAllocations && Array.isArray(rawAllocations[idx]) && (rawAllocations[idx] as Array<unknown>).length > 0
+          ? (rawAllocations[idx] as Array<Record<string, unknown>>)
+          : null;
+        const res = allocateLineBatches({
+          pid,
+          productName: str(it.productName),
+          need: num(it.qty) + num(it.free),
+          allBatches: pool.get(pid) ?? [],
+          rawPicks: picks,
+          prefBatchId: str(it.batchId),
+          taken,
+          stockOf: (b) => num(b.stock),
+          fallbackProd: p,
+        });
+        return { ...it, ...res };
       });
       taken.forEach((q, id) => tx.update(db.doc(`batches/${id}`), { stock: FieldValue.increment(-q) }));
       items.forEach((it) => tx.update(db.doc(`products/${it.productId}`), { stock: FieldValue.increment(-(num(it.qty) + num(it.free))) }));
@@ -604,6 +618,7 @@ export const setOrderStatus = onCall(async (req) => {
       const n = num(counterSnap.data()?.next, 1);
       tx.set(counterSnap.ref, { next: n + 1 }, { merge: true });
       update.billNo = `A-${n}`;
+      resultBillNo = update.billNo as string;
       update.billedAt = Timestamp.now();
     }
     if (status === "dispatched") Object.assign(update, { transport, lrNo, dispatchedAt: Timestamp.now() });
@@ -628,7 +643,7 @@ export const setOrderStatus = onCall(async (req) => {
       machineName: me.isAdmin ? "Admin Web" : "Salesman App",
     });
   });
-  return { ok: true };
+  return { ok: true, orderId, billNo: resultBillNo };
 });
 
 /** Record a receipt against a party; reduces outstanding. */

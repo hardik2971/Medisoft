@@ -90,6 +90,7 @@ service cloud.firestore {
     // ---------- Purchase side (admin) — batches, purchase bills and price alerts are written by functions only
     match /suppliers/{id}   { allow read: if canSeeAll(); allow write: if isAdmin() && nonEmpty(request.resource.data.name); }
     match /purchases/{id}   { allow read: if canSeeAll(); allow write: if false; }
+    match /purchaseOrders/{id} { allow read: if canSeeAll(); allow write: if false; }
     match /priceAlerts/{id} { allow read: if canSeeAll(); allow write: if false; }
     match /batches/{id}     { allow read: if active(); allow write: if false; }
 

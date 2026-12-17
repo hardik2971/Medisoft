@@ -1,5 +1,5 @@
 import {
-  Award, BarChart3, BellRing, Building2, CalendarClock, Layers, MapPinCheck, Settings2, ShoppingBag, Target, Truck, Wallet as WalletIcon, Database, FileSpreadsheet, HandCoins, LayoutDashboard, MapPinned, Package, Percent, Receipt, Stethoscope, Store, UserCog, Wallet, type LucideIcon,
+  Award, BarChart3, BellRing, Building2, CalendarClock, ClipboardList, Layers, MapPinCheck, Settings2, ShoppingBag, Target, Truck, Wallet as WalletIcon, Database, FileSpreadsheet, HandCoins, LayoutDashboard, MapPinned, Package, Percent, Receipt, Stethoscope, Store, UserCog, Wallet, type LucideIcon,
 } from "lucide-react";
 
 export interface NavItem {
@@ -31,6 +31,7 @@ export const NAV: { group: string; items: NavItem[] }[] = [
   {
     group: "Purchase & Stock",
     items: [
+      { to: "/purchase-orders", label: "Purchase Orders", icon: ClipboardList, desc: "A→B stock/sale matrix, Draft/Confirm & PDF/Excel" },
       { to: "/purchases", label: "Purchase Bills", icon: ShoppingBag, desc: "Supplier bills, CSV upload, batches" },
       { to: "/suppliers", label: "Purchase Parties", icon: Truck, desc: "Suppliers and payables" },
       { to: "/expiry", label: "Near Expiry", icon: CalendarClock, desc: "Expired and 6-month expiry batches" },

@@ -229,7 +229,7 @@ export function SearchSelect({ options, value, onChange, placeholder = "Search�
           disabled={disabled}
           placeholder={sel ? sel.label : placeholder}
           value={open ? q : sel?.label ?? ""}
-          onFocus={openDropdown}
+          onClick={() => { if (!disabled && !open) openDropdown(); }}
           onChange={(e) => { setQ(e.target.value); setHi(0); setOpen(true); }}
           onKeyDown={onInputKeyDown}
         />
@@ -1393,8 +1393,8 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                             >
                               <option value="">Auto (nearest expiry FIFO)</option>
                               {prodBatches.map((b) => (
-                                <option key={b.id} value={b.id} disabled={b._avail <= 0 || b._expMs < now} style={{ color: b._avail > 0 && b._expMs >= now ? "#047857" : "#be123c" }}>
-                                  {b.batchNo} · Exp {fmtExpiry(b.expiryLabel, b.expiry)} · Avail {b._avail}{b._expMs < now ? " (Expired)" : b._avail <= 0 ? " (Out)" : ""}
+                                <option key={b.id} value={b.id} disabled={b._expMs < now} style={{ color: b._avail > 0 && b._expMs >= now ? "#047857" : "#be123c" }}>
+                                  {b.batchNo} · Exp {fmtExpiry(b.expiryLabel, b.expiry)} · Avail {b._avail}{b._expMs < now ? " (Expired)" : b._avail <= 0 ? " (Out — goes negative)" : ""}
                                 </option>
                               ))}
                             </select>
@@ -1426,21 +1426,21 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                             </div>
                             {prodBatches.map((b) => {
                               const qVal = l.alloc?.find((a) => a.batchId === b.id)?.qty ?? 0;
-                              const disabledBatch = b._avail <= 0 || b._expMs < now;
+                              const expiredBatch = b._expMs < now;
+                              const outBatch = b._avail <= 0;
                               return (
-                                <div key={b.id} className={clsx("flex items-center justify-between gap-2 rounded px-2 py-1 text-xs", disabledBatch ? "bg-rose-50/70 text-rose-700" : "bg-white")}>
+                                <div key={b.id} className={clsx("flex items-center justify-between gap-2 rounded px-2 py-1 text-xs", expiredBatch || outBatch ? "bg-rose-50/70 text-rose-700" : "bg-white")}>
                                   <span className="truncate font-semibold">
-                                    {b.batchNo} · Exp {fmtExpiry(b.expiryLabel, b.expiry)} · <span className={disabledBatch ? "text-rose-700" : "text-emerald-700"}>Avail {b._avail}</span>
+                                    {b.batchNo} · Exp {fmtExpiry(b.expiryLabel, b.expiry)} · <span className={expiredBatch || outBatch ? "text-rose-700" : "text-emerald-700"}>Avail {b._avail}{outBatch && !expiredBatch ? " (goes negative)" : ""}</span>
                                   </span>
                                   <input
                                     type="number"
                                     min={0}
-                                    max={b._avail}
-                                    disabled={disabledBatch}
+                                    disabled={expiredBatch}
                                     value={qVal || ""}
                                     placeholder="0"
                                     onChange={(e) => {
-                                      const v = Math.max(0, Math.min(b._avail, Math.floor(Number(e.target.value) || 0)));
+                                      const v = Math.max(0, Math.floor(Number(e.target.value) || 0));
                                       setLines((ls) => ls.map((x, j) => {
                                         if (j !== i) return x;
                                         const curMap = new Map((x.alloc ?? []).map((a) => [a.batchId, a.qty]));

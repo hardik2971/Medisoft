@@ -1275,16 +1275,17 @@ export function PendingPaymentApprovals({
               {reviewBills === null ? (
                 <div className="shimmer h-16 rounded-lg" />
               ) : (() => {
-                const open = [...reviewBills.filter((b) => (reviewDueMap.get(b.id)?.due ?? 0) > 0.01 || (reviewAllocs[b.id] ?? 0) > 0)].reverse();
+                const open = reviewBills.filter((b) => (reviewDueMap.get(b.id)?.due ?? 0) > 0.01 || (reviewAllocs[b.id] ?? 0) > 0);
                 if (!open.length) return <div className="text-xs text-muted">No open unpaid bills — will reduce balance on-account.</div>;
                 return (
                   <div className="max-h-52 overflow-auto rounded-lg border border-line">
                     <table className="w-full text-xs">
-                      <thead><tr className="border-b border-line bg-slate-50 text-left text-muted"><th className="px-2 py-1.5"></th><th className="px-2 py-1.5">Bill</th><th className="px-2 py-1.5">Date</th><th className="px-2 py-1.5 text-right">Due</th><th className="px-2 py-1.5 text-right">Clear ₹</th></tr></thead>
+                      <thead><tr className="border-b border-line bg-slate-50 text-left text-muted"><th className="px-2 py-1.5"></th><th className="px-2 py-1.5">Bill</th><th className="px-2 py-1.5">Date</th><th className="px-2 py-1.5 text-right">Due</th><th className="px-2 py-1.5 text-right">Remaining</th><th className="px-2 py-1.5 text-right">Clear ₹</th></tr></thead>
                       <tbody className="divide-y divide-slate-100">
                         {open.map((b) => {
                           const due = reviewDueMap.get(b.id)?.due ?? 0;
                           const picked = reviewAllocs[b.id] ?? 0;
+                          const remaining = Math.max(0, Math.round((due - picked) * 100) / 100);
                           const isNewBill = !String(b.source ?? "").startsWith("NeoSoft");
                           return (
                             <tr key={b.id}>
@@ -1297,6 +1298,7 @@ export function PendingPaymentApprovals({
                               </td>
                               <td className="px-2 py-1.5 text-muted">{fmtDate(b.billedAt ?? b.billDate ?? b.createdAt)}</td>
                               <td className="px-2 py-1.5 text-right text-rose-600 tabular-nums">{inr(due)}</td>
+                              <td className={clsx("px-2 py-1.5 text-right font-semibold tabular-nums", remaining > 0 ? "text-amber-700" : "text-emerald-700")}>{inr(remaining)}</td>
                               <td className="px-2 py-1.5 text-right">
                                 <input type="number" min={0} step="0.01" value={picked || ""} placeholder="0" onChange={(e) => setReviewAllocs((p) => ({ ...p, [b.id]: Math.max(0, Number(e.target.value) || 0) }))} className="w-24 rounded border border-line px-2 py-1 text-right font-bold tabular-nums" />
                               </td>
@@ -1346,10 +1348,13 @@ export function PendingPaymentApprovals({
                   {(allocSum > 0 || cnSum > 0) && (
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-emerald-700">
                       <span>Allocated: {inr(allocSum)} (Receipt {inr(revAmt)}{cnSum > 0 ? ` + CN ${inr(cnSum)}` : ""}{vAmt > 0 ? ` + Vatav ${inr(vAmt)}` : ""})</span>
-                      {allocSum > revAmt + cnSum + 0.01 && (
-                        <button type="button" onClick={() => setReviewVatav(String(Math.round((allocSum - revAmt - cnSum) * 100) / 100))} className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-200">
-                          Set diff {inr(allocSum - revAmt - cnSum)} as Vatav
-                        </button>
+                      {allocSum > revAmt + cnSum + 0.01 && Math.abs((allocSum - revAmt - cnSum) - vAmt) > 0.01 && (
+                        <div className="flex w-full items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900">
+                          <span>Bill &amp; paid amount differ by <b>{inr(allocSum - revAmt - cnSum)}</b> — Want to add in Vatav?</span>
+                          <button type="button" onClick={() => setReviewVatav(String(Math.round((allocSum - revAmt - cnSum) * 100) / 100))} className="rounded-md bg-amber-600 px-2 py-0.5 font-bold text-white hover:bg-amber-700">
+                            Yes, add {inr(allocSum - revAmt - cnSum)} to Vatav
+                          </button>
+                        </div>
                       )}
                     </div>
                   )}
@@ -1498,7 +1503,7 @@ function ExpenseEntryForm({
   const [cns, setCns] = useState<Doc[] | null>(null);
   const [billErr, setBillErr] = useState<string | null>(null);
   const [showAllBills, setShowAllBills] = useState(false);
-  const [newestFirst, setNewestFirst] = useState(true);
+  const [newestFirst, setNewestFirst] = useState(false);
   const [billSearch, setBillSearch] = useState("");
   const [billAllocs, setBillAllocs] = useState<Record<string, number>>(() => {
     const m: Record<string, number> = {};
@@ -1692,9 +1697,26 @@ function ExpenseEntryForm({
     });
   };
 
+  const [vatavDismissedDiff, setVatavDismissedDiff] = useState<number | null>(null);
   const totalAllocated = Math.round(Object.values(billAllocs).reduce((s, v) => s + (Number(v) || 0), 0) * 100) / 100;
   const totalCnAllocated = Math.round(Object.values(cnAllocs).reduce((s, v) => s + (Number(v) || 0), 0) * 100) / 100;
   const vatavVal = Math.max(0, Number(vatavStr) || 0);
+  const selectedDueTotal = useMemo(() => {
+    if (!bills) return 0;
+    return Math.round(
+      bills
+        .filter((b) => (billAllocs[b.id] ?? 0) > 0)
+        .reduce((s, b) => s + billDueOf(b).due, 0) * 100,
+    ) / 100;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bills, billAllocs, effectiveDueMap]);
+  const billPaidDiff = useMemo(() => {
+    const paidPlusCn = (Number(amountStr) || 0) + totalCnAllocated;
+    const allocDiff = Math.round((totalAllocated - paidPlusCn) * 100) / 100;
+    if (allocDiff > 0.01) return allocDiff;
+    const partialDiff = Math.round((selectedDueTotal - paidPlusCn) * 100) / 100;
+    return partialDiff > 0.01 && totalAllocated > 0 ? partialDiff : 0;
+  }, [amountStr, totalCnAllocated, totalAllocated, selectedDueTotal]);
 
   const autoAllocateOldest = () => {
     let rem = Math.max(0, (Number(amountStr) || 0) + totalCnAllocated + vatavVal);
@@ -1719,8 +1741,15 @@ function ExpenseEntryForm({
     if (kind !== "contra" && !accountId && !(accKind === "ledger" && accountNameInput.trim())) {
       return setErr(accKind === "expense" ? "Select an expense category." : "Select the account.");
     }
-    if ((accKind === "party" || accKind === "supplier") && totalAllocated > amount + vatavVal + totalCnAllocated + 0.01) {
-      return setErr(`Bill allocations (${inr(totalAllocated)}) exceed Cash/Bank (${inr(amount)}) + CN (${inr(totalCnAllocated)}) + Vatav (${inr(vatavVal)}).`);
+    let effectiveVatav = vatavVal;
+    if ((accKind === "party" || accKind === "supplier") && totalAllocated > amount + effectiveVatav + totalCnAllocated + 0.01) {
+      const missingDiff = Math.round((totalAllocated - amount - totalCnAllocated) * 100) / 100;
+      if (confirm(`Bill amount (${inr(totalAllocated)}) and paid amount (${inr(amount + totalCnAllocated)}) differ by ${inr(missingDiff)}.\n\nWant to add ${inr(missingDiff)} in Vatav?`)) {
+        effectiveVatav = missingDiff;
+        setVatavStr(String(missingDiff));
+      } else {
+        return setErr(`Bill allocations (${inr(totalAllocated)}) exceed Cash/Bank (${inr(amount)}) + CN (${inr(totalCnAllocated)}) + Vatav (${inr(effectiveVatav)}).`);
+      }
     }
     setBusy(true);
     setErr(null);
@@ -1764,7 +1793,7 @@ function ExpenseEntryForm({
         chequeNo: targetBook === "bank" ? chequeNo.trim() : "",
         narration: narration.trim(),
         paidTo: paidTo.trim(),
-        vatavAmount: vatavVal,
+        vatavAmount: effectiveVatav,
         ...(accKind === "supplier" && kind === "payment" && isAdvance ? { isAdvance: true } : {}),
         ...(!initialEntry && (accKind === "party" || accKind === "supplier") ? { requireApproval } : {}),
         ...(accKind === "party" || accKind === "supplier"
@@ -2059,6 +2088,7 @@ function ExpenseEntryForm({
                         <th className="px-2 py-1.5">Date</th>
                         <th className="px-2 py-1.5 text-right">Bill Amt</th>
                         <th className="px-2 py-1.5 text-right">Due</th>
+                        <th className="px-2 py-1.5 text-right">Remaining</th>
                         <th className="px-2 py-1.5 text-right">Pay / Recv ₹</th>
                       </tr>
                     </thead>
@@ -2066,6 +2096,7 @@ function ExpenseEntryForm({
                       {visibleBills.map((b) => {
                         const { total, due } = billDueOf(b);
                         const picked = billAllocs[b.id] ?? 0;
+                        const remaining = Math.max(0, Math.round((due - picked) * 100) / 100);
                         return (
                           <tr key={b.id} className={clsx(picked > 0 && "bg-brand-50/40")}>
                             <td className="px-2 py-1.5">
@@ -2080,6 +2111,7 @@ function ExpenseEntryForm({
                             <td className="px-2 py-1.5 text-muted">{fmtDate(b.billedAt ?? b.billDate ?? b.createdAt)}</td>
                             <td className="px-2 py-1.5 text-right tabular-nums">{inr(total)}</td>
                             <td className="px-2 py-1.5 text-right font-semibold text-rose-600 tabular-nums">{inr(due)}</td>
+                            <td className={clsx("px-2 py-1.5 text-right font-semibold tabular-nums", remaining > 0 ? "text-amber-700" : "text-emerald-700")}>{inr(remaining)}</td>
                             <td className="px-2 py-1.5 text-right">
                               <input
                                 type="number"
@@ -2099,20 +2131,43 @@ function ExpenseEntryForm({
                 </div>
               )}
               {(totalAllocated > 0 || totalCnAllocated > 0) && (
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-emerald-700">
-                  <span>
+                <div className="mt-1.5 space-y-1.5 text-[11px] font-semibold text-emerald-700">
+                  <div>
                     Settled: {inr(totalAllocated)}
                     {totalCnAllocated > 0 && <span className="text-violet-700"> · CN Adjusted: {inr(totalCnAllocated)}</span>}
+                    {vatavVal > 0 && <span className="text-amber-700"> · Vatav: {inr(vatavVal)}</span>}
                     {(Number(amountStr) || 0) + totalCnAllocated > totalAllocated + 0.01 && <span className="text-muted"> · On-account: {inr((Number(amountStr) || 0) + totalCnAllocated - totalAllocated)}</span>}
-                  </span>
-                  {totalAllocated > (Number(amountStr) || 0) + totalCnAllocated + 0.01 && (
-                    <button
-                      type="button"
-                      onClick={() => setVatavStr(String(Math.round((totalAllocated - (Number(amountStr) || 0) - totalCnAllocated) * 100) / 100))}
-                      className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-200"
-                    >
-                      Set bill diff {inr(totalAllocated - (Number(amountStr) || 0) - totalCnAllocated)} as Vatav
-                    </button>
+                  </div>
+                  {billPaidDiff > 0.01 && Math.abs(billPaidDiff - vatavVal) > 0.01 && vatavDismissedDiff !== billPaidDiff && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-amber-900">
+                      <span>Bill amount &amp; paid amount differ by <b>{inr(billPaidDiff)}</b> — Want to add in Vatav?</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVatavStr(String(billPaidDiff));
+                            // Also ensure picked allocations cover full selected due if user entered partial pay
+                            if (selectedDueTotal > totalAllocated + 0.01) {
+                              const next: Record<string, number> = { ...billAllocs };
+                              for (const b of bills ?? []) {
+                                if ((next[b.id] ?? 0) > 0) next[b.id] = billDueOf(b).due;
+                              }
+                              setBillAllocs(next);
+                            }
+                          }}
+                          className="rounded-md bg-amber-600 px-2 py-0.5 font-bold text-white hover:bg-amber-700"
+                        >
+                          Yes, add {inr(billPaidDiff)} to Vatav
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setVatavDismissedDiff(billPaidDiff)}
+                          className="rounded-md border border-amber-300 bg-white px-2 py-0.5 font-semibold text-amber-800 hover:bg-amber-100"
+                        >
+                          Keep partial
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
               )}
@@ -2296,30 +2351,149 @@ export function Targets() {
   );
 }
 
-// =========================================================== Invoice settings
+// =========================================================== Invoice settings & Purchase Companies
+interface PurchaseCompany {
+  id: string;
+  name: string;
+  gstNo?: string;
+  dlNo?: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  active?: boolean;
+}
+
 export function Settings() {
   const [s, setS] = useState<Record<string, string | number | undefined> | null>(null);
+  const [companies, setCompanies] = useState<PurchaseCompany[] | null>(null);
+  const [coModal, setCoModal] = useState<PurchaseCompany | null | undefined>(undefined);
   const [toast, setToast] = useState<string | null>(null);
-  useEffect(() => { getDoc(doc(db, "settings", "invoice")).then((d) => setS(d.data() ?? {})); }, []);
+
+  useEffect(() => {
+    getDoc(doc(db, "settings", "invoice")).then((d) => setS(d.data() ?? {}));
+    getDoc(doc(db, "settings", "purchaseCompanies")).then((d) => {
+      const list = d.data()?.items;
+      setCompanies(Array.isArray(list) ? (list as PurchaseCompany[]) : []);
+    });
+  }, []);
+
   const save = async (f: FormData) => {
     const data = Object.fromEntries([...f.entries()].map(([k, v]) => [k, k === "interestPct" ? Number(v) || 0 : String(v).trim()]));
     await setDoc(doc(db, "settings", "invoice"), { ...data, updatedAt: serverTimestamp() }, { merge: true });
     setToast("Invoice settings saved");
   };
+
+  const persistCompanies = async (next: PurchaseCompany[], msg: string) => {
+    await setDoc(doc(db, "settings", "purchaseCompanies"), { items: next, updatedAt: serverTimestamp() }, { merge: true });
+    setCompanies(next);
+    notifyChanged("settings");
+    setToast(msg);
+  };
+
+  const saveCompany = async (f: FormData) => {
+    const name = String(f.get("name") ?? "").trim();
+    if (!name) return;
+    const item: PurchaseCompany = {
+      id: coModal?.id || `pc_${Date.now().toString(36)}`,
+      name,
+      gstNo: String(f.get("gstNo") ?? "").trim().toUpperCase(),
+      dlNo: String(f.get("dlNo") ?? "").trim(),
+      phone: String(f.get("phone") ?? "").trim(),
+      email: String(f.get("email") ?? "").trim(),
+      address: String(f.get("address") ?? "").trim(),
+      active: coModal ? coModal.active !== false : true,
+    };
+    const cur = companies ?? [];
+    const next = coModal?.id ? cur.map((c) => (c.id === coModal.id ? item : c)) : [...cur, item];
+    await persistCompanies(next, coModal?.id ? "Purchase company updated" : "Purchase company added");
+    setCoModal(undefined);
+  };
+
   const F = ([k, l, span]: [string, string, number?]) => <label key={k} className={span === 2 ? "sm:col-span-2" : ""}><span className="label">{l}</span><input name={k} defaultValue={s?.[k] ?? ""} className="input" /></label>;
   return (
     <>
-      <PageHeader title="Invoice Settings" icon={Settings2} tone="slate" subtitle="Company header, bank details and terms printed on every invoice (admin panel & MR app)" />
-      {!s ? <div className="shimmer h-96 rounded-2xl" /> : (
+      <PageHeader title="Invoice & PO Settings" icon={Settings2} tone="slate" subtitle="Company header, bank details, terms and purchase companies for Purchase Orders" />
+      <div className="space-y-5">
+        {!s ? <div className="shimmer h-96 rounded-2xl" /> : (
+          <Card className="p-6">
+            <h2 className="mb-3 text-sm font-extrabold tracking-wide text-ink uppercase">Sales Invoice Header &amp; Bank Details</h2>
+            <form onSubmit={(e) => { e.preventDefault(); save(new FormData(e.currentTarget)); }} className="grid gap-4 sm:grid-cols-2">
+              {([["companyName", "Company name", 2], ["tagline", "Tagline"], ["phone", "Phone"], ["address", "Address", 2], ["email", "Email"], ["gstNo", "GSTIN"], ["stateCode", "State code"], ["dlNo", "Drug licence no(s)."],
+                ["bankName", "Bank name"], ["bankAccount", "Account no."], ["ifsc", "IFSC"], ["branch", "Branch"], ["jurisdiction", "Jurisdiction city"], ["interestPct", "Late payment interest %"]] as [string, string, number?][]).map(F)}
+              <label className="sm:col-span-2"><span className="label">Terms &amp; conditions (one per line)</span><textarea name="terms" rows={4} defaultValue={s.terms ?? ""} className="input" /></label>
+              <button className="btn-primary sm:col-span-2"><Save className="size-4" /> Save settings</button>
+            </form>
+          </Card>
+        )}
+
         <Card className="p-6">
-          <form onSubmit={(e) => { e.preventDefault(); save(new FormData(e.currentTarget)); }} className="grid gap-4 sm:grid-cols-2">
-            {([["companyName", "Company name", 2], ["tagline", "Tagline"], ["phone", "Phone"], ["address", "Address", 2], ["email", "Email"], ["gstNo", "GSTIN"], ["stateCode", "State code"], ["dlNo", "Drug licence no(s)."],
-              ["bankName", "Bank name"], ["bankAccount", "Account no."], ["ifsc", "IFSC"], ["branch", "Branch"], ["jurisdiction", "Jurisdiction city"], ["interestPct", "Late payment interest %"]] as [string, string, number?][]).map(F)}
-            <label className="sm:col-span-2"><span className="label">Terms & conditions (one per line)</span><textarea name="terms" rows={4} defaultValue={s.terms ?? ""} className="input" /></label>
-            <button className="btn-primary sm:col-span-2"><Save className="size-4" /> Save settings</button>
-          </form>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-extrabold tracking-wide text-ink uppercase">Purchase Companies (for Purchase Orders)</h2>
+              <p className="text-xs text-muted">Add multiple companies (e.g., Effia, Mediport) to select when creating Purchase Orders and printing PO PDFs.</p>
+            </div>
+            <button type="button" className="btn-primary" onClick={() => setCoModal(null)}>
+              <Plus className="size-4" /> Add purchase company
+            </button>
+          </div>
+          {companies === null ? (
+            <div className="shimmer h-28 rounded-xl" />
+          ) : companies.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-line bg-slate-50/70 p-6 text-center text-sm text-muted">
+              No purchase companies configured yet. Click <b>Add purchase company</b> (e.g. Effia, Mediport) to enable selection in Purchase Orders.
+            </div>
+          ) : (
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {companies.map((c) => (
+                <div key={c.id} className={clsx("flex items-start justify-between gap-3 rounded-xl border p-3.5", c.active === false ? "border-line bg-slate-50 opacity-65" : "border-line bg-white")}>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-bold text-ink">{c.name}</span>
+                      <Badge color={c.active === false ? "gray" : "green"}>{c.active === false ? "Inactive" : "Active"}</Badge>
+                    </div>
+                    {c.gstNo && <div className="mt-0.5 text-xs text-muted">GSTIN: {c.gstNo}{c.dlNo ? ` · DL: ${c.dlNo}` : ""}</div>}
+                    {(c.phone || c.address) && <div className="mt-0.5 truncate text-xs text-muted">{[c.phone, c.address].filter(Boolean).join(" · ")}</div>}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      className="rounded-lg px-2 py-1 text-[11px] font-semibold text-muted hover:bg-slate-100"
+                      onClick={() => persistCompanies(companies.map((x) => (x.id === c.id ? { ...x, active: x.active === false } : x)), c.active === false ? "Company enabled" : "Company disabled")}
+                    >
+                      {c.active === false ? "Enable" : "Disable"}
+                    </button>
+                    <button type="button" className="rounded-lg p-1.5 text-muted hover:bg-brand-50 hover:text-brand-700" onClick={() => setCoModal(c)}><Pencil className="size-4" /></button>
+                    <button
+                      type="button"
+                      className="rounded-lg p-1.5 text-muted hover:bg-rose-50 hover:text-rose-600"
+                      onClick={() => confirm(`Remove purchase company "${c.name}"?`) && persistCompanies(companies.filter((x) => x.id !== c.id), "Purchase company removed")}
+                    >
+                      <Trash2 className="size-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </Card>
-      )}
+      </div>
+
+      <Modal open={coModal !== undefined} onClose={() => setCoModal(undefined)} title={coModal ? "Edit purchase company" : "Add purchase company"}>
+        {coModal !== undefined && (
+          <form key={coModal?.id ?? "new-pc"} onSubmit={(e) => { e.preventDefault(); saveCompany(new FormData(e.currentTarget)); }} className="grid gap-3 sm:grid-cols-2">
+            <label className="sm:col-span-2"><span className="label">Company name *</span><input name="name" required defaultValue={coModal?.name ?? ""} placeholder="e.g., Effia / Mediport Pharma" className="input" /></label>
+            <label><span className="label">GSTIN</span><input name="gstNo" defaultValue={coModal?.gstNo ?? ""} className="input uppercase" /></label>
+            <label><span className="label">Drug licence no.</span><input name="dlNo" defaultValue={coModal?.dlNo ?? ""} className="input" /></label>
+            <label><span className="label">Phone</span><input name="phone" defaultValue={coModal?.phone ?? ""} className="input" /></label>
+            <label><span className="label">Email</span><input name="email" defaultValue={coModal?.email ?? ""} className="input" /></label>
+            <label className="sm:col-span-2"><span className="label">Address</span><textarea name="address" rows={2} defaultValue={coModal?.address ?? ""} className="input" /></label>
+            <div className="flex gap-2 sm:col-span-2">
+              <button type="button" className="btn-ghost" onClick={() => setCoModal(undefined)}>Cancel</button>
+              <button className="btn-primary flex-1"><Save className="size-4" /> {coModal ? "Save changes" : "Add company"}</button>
+            </div>
+          </form>
+        )}
+      </Modal>
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
   );

@@ -325,7 +325,7 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
         credit = 0;
       }
     }
-    return effective.reversed.toList();
+    return effective;
   }
 
   Future<void> _receivePayment(BuildContext context, Party p) async {
@@ -377,6 +377,18 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
                         itemBuilder: (_, idx) {
                           final u = unpaid[idx];
                           final picked = selectedBills.contains(u.order.id);
+                          var remPool = double.tryParse(amt.text) ?? 0;
+                          var allocForRow = 0.0;
+                          for (final item in unpaid) {
+                            if (!selectedBills.contains(item.order.id) || remPool <= 0.005) continue;
+                            final take = remPool < item.due ? ((remPool * 100).round() / 100) : ((item.due * 100).round() / 100);
+                            if (item.order.id == u.order.id) {
+                              allocForRow = take;
+                              break;
+                            }
+                            remPool = ((remPool - take) * 100).round() / 100;
+                          }
+                          final remainingDue = ((u.due - allocForRow) * 100).round() / 100;
                           return CheckboxListTile(
                             dense: true,
                             contentPadding: const EdgeInsets.symmetric(horizontal: 10),
@@ -392,14 +404,25 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
                             }),
                             title: Text('${u.order.invoiceNo} · ${fmtDate(u.order.createdAt)}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
                             subtitle: Text('Total ${inr(u.order.total)}${u.order.paidAmount > 0 ? ' · Paid ${inr(u.order.paidAmount)}' : ''}', style: const TextStyle(fontSize: 11.5)),
-                            secondary: Text(inr(u.due), style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.danger, fontSize: 12.5)),
+                            secondary: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Text('Due ${inr(u.due)}', style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.danger, fontSize: 12)),
+                                if (picked)
+                                  Text(
+                                    'Rem ${inr(remainingDue < 0 ? 0 : remainingDue)}',
+                                    style: TextStyle(fontWeight: FontWeight.w700, color: remainingDue > 0.01 ? AppColors.warning : AppColors.primary, fontSize: 11),
+                                  ),
+                              ],
+                            ),
                           );
                         },
                       ),
                     ),
                     const SizedBox(height: 12),
                   ],
-                  AppField(label: 'Amount', controller: amt, icon: Icons.currency_rupee_rounded, keyboard: const TextInputType.numberWithOptions(decimal: true)),
+                  AppField(label: 'Amount', controller: amt, icon: Icons.currency_rupee_rounded, keyboard: const TextInputType.numberWithOptions(decimal: true), onChanged: (_) => setS(() {})),
                   SegmentedButton<String>(
                     segments: const [ButtonSegment(value: 'Cash', label: Text('Cash')), ButtonSegment(value: 'Cheque', label: Text('Cheque')), ButtonSegment(value: 'UPI', label: Text('UPI/NEFT'))],
                     selected: {mode},

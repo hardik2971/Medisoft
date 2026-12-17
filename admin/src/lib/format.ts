@@ -316,3 +316,29 @@ export function buildPaymentWhatsAppText(opts: {
   ];
   return lines.filter(Boolean).join("\n");
 }
+
+export function buildInvoiceWhatsAppText(opts: {
+  partyName: string;
+  billNo: string;
+  date?: unknown;
+  itemCount?: number;
+  total: number;
+  outstanding?: number;
+  companyName?: string;
+}) {
+  const lines = [
+    `*${opts.companyName || "MEDIPORT PHARMA PVT. LTD."}*`,
+    `🧾 *Tax Invoice: ${opts.billNo}*`,
+    "────────────────────",
+    `Party: *${opts.partyName}*`,
+    `Date: ${fmtDate(opts.date ?? new Date())}`,
+    opts.itemCount ? `Items: ${opts.itemCount}` : "",
+    `Bill Amount: *${inr(Math.round(opts.total))}*`,
+    opts.outstanding !== undefined
+      ? `Total Outstanding: *${inr(Math.max(0, opts.outstanding))}*`
+      : "",
+    "────────────────────",
+    "Thank you for your business!",
+  ];
+  return lines.filter(Boolean).join("\n");
+}

@@ -20,6 +20,6 @@ export { createUser, resolveLogin, updateUser } from "./users";
 export { deleteOrder, placeOrder, recordPayment, saveSaleReturn, setOrderStatus } from "./orders";
 export { getDashboard, getReport } from "./reports";
 export { getAdminDashboard } from "./admin";
-export { decidePriceAlert, deletePurchase, saveBatch, savePurchase, savePurchaseReturn } from "./purchases";
+export { decidePriceAlert, deletePurchase, deletePurchaseOrder, saveBatch, savePurchase, savePurchaseOrder, savePurchaseReturn } from "./purchases";
 export { getTargets } from "./targets";
 export { adjustSupplierAdvance, decidePaymentApproval, deleteBookEntry, deleteReceipt, onExpenseCreated, onExpenseDeleted, onExpenseUpdated, postBookEntry, updateBookEntry, updateReceipt } from "./books";
