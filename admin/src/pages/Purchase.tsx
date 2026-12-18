@@ -368,7 +368,12 @@ function PurchaseDetailDrawer({
           <div className="flex flex-wrap gap-2">
             {open.isReturn ? (
               <>
-                <button type="button" className="btn-primary flex-1" onClick={() => printPurchaseReturn(open).catch((e) => onError(String(e?.message ?? e)))}>
+                {onEdit && (
+                  <button type="button" className="btn-primary flex-1" onClick={() => onEdit(open)}>
+                    <Pencil className="size-4" /> Edit purchase return
+                  </button>
+                )}
+                <button type="button" className={onEdit ? "btn-ghost border border-slate-200 bg-white hover:bg-slate-50" : "btn-primary flex-1"} onClick={() => printPurchaseReturn(open).catch((e) => onError(String(e?.message ?? e)))}>
                   <Printer className="size-4" /> Print purchase return bill
                 </button>
                 <button type="button" className="btn-ghost border border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100" onClick={() => downloadPurchaseReturnPdf(open).catch((e) => onError(String(e?.message ?? e)))}>
@@ -537,6 +542,7 @@ export function PurchaseReturns() {
   const [retFilter, setRetFilter] = useState<"all" | "damaged" | "expired">("all");
   const [open, setOpen] = useState<Doc | null>(null);
   const [retModal, setRetModal] = useState(false);
+  const [editRet, setEditRet] = useState<Doc | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const { data, error, refresh } = useRange("purchases", "billDate", from, to);
   const { delBusy, delPurchase } = useDeletePurchase(refresh, setOpen, setToast);
@@ -591,9 +597,17 @@ export function PurchaseReturns() {
         delBusy={delBusy}
         onClose={() => setOpen(null)}
         onDelete={delPurchase}
+        onEdit={(p) => { setOpen(null); setEditRet(p); }}
         onError={setToast}
       />
-      <PurchaseReturnModal key={retModal ? "pr-open" : "pr-closed"} open={retModal} initialPurchase={null} onClose={() => setRetModal(false)} onDone={(m) => { setRetModal(false); setToast(m); refresh(); }} />
+      <PurchaseReturnModal
+        key={editRet?.id ?? (retModal ? "pr-open" : "pr-closed")}
+        open={retModal || !!editRet}
+        editReturn={editRet}
+        initialPurchase={null}
+        onClose={() => { setRetModal(false); setEditRet(null); }}
+        onDone={(m) => { setRetModal(false); setEditRet(null); setToast(m); refresh(); }}
+      />
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
   );
@@ -601,22 +615,39 @@ export function PurchaseReturns() {
 
 interface ChargeLine { key: number; name: string; rate: string; gstPct: string }
 
-function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open: boolean; initialPurchase?: Doc | null; onClose: () => void; onDone: (m: string) => void }) {
+function PurchaseReturnModal({ open, editReturn, initialPurchase, onClose, onDone }: { open: boolean; editReturn?: Doc | null; initialPurchase?: Doc | null; onClose: () => void; onDone: (m: string) => void }) {
   const suppliersQ = useCollection("suppliers");
   const batchesQ = useCollection("batches");
   const productsQ = useCollection("products");
-  const [supplierId, setSupplierId] = useState(String(initialPurchase?.supplierId ?? ""));
-  const [returnType, setReturnType] = useState<"damaged" | "expired">("damaged");
-  const [billNo, setBillNo] = useState("");
-  const [billDate, setBillDate] = useState(iso(new Date()));
-  const [remarks, setRemarks] = useState(initialPurchase?.billNo ? `Return against Purchase ${initialPurchase.billNo}` : "");
+  const sourceDoc = editReturn ?? initialPurchase;
+  const [supplierId, setSupplierId] = useState(String(sourceDoc?.supplierId ?? ""));
+  const [returnType, setReturnType] = useState<"damaged" | "expired">(editReturn?.returnType === "expired" ? "expired" : "damaged");
+  const [billNo, setBillNo] = useState(String(editReturn?.billNo ?? ""));
+  const [billDate, setBillDate] = useState(() => {
+    const dt = toDate(editReturn?.billDate);
+    return dt ? iso(dt) : iso(new Date());
+  });
+  const [remarks, setRemarks] = useState(String(editReturn?.remarks ?? (initialPurchase?.billNo ? `Return against Purchase ${initialPurchase.billNo}` : "")));
   const [retQtys, setRetQtys] = useState<Record<string, string>>({});
   const [retRates, setRetRates] = useState<Record<string, string>>({});
   const [retGsts, setRetGsts] = useState<Record<string, string>>({});
-  const [charges, setCharges] = useState<ChargeLine[]>([]);
+  const [charges, setCharges] = useState<ChargeLine[]>(() =>
+    editReturn
+      ? ((editReturn.items ?? []) as Doc[])
+          .filter((it) => it.isCharge || !it.productId)
+          .map((it) => ({
+            key: lineKey++,
+            name: String(it.productName ?? ""),
+            rate: String(Math.abs(Number(it.rate) || 0)),
+            gstPct: String(it.gstPct ?? 5),
+          }))
+      : [],
+  );
   const [pickerProdId, setPickerProdId] = useState("");
   const [extraBatchIds, setExtraBatchIds] = useState<string[]>([]);
+  const [missingBatches, setMissingBatches] = useState<Doc[]>([]);
   const [removedBatchIds, setRemovedBatchIds] = useState<string[]>([]);
+  const seededKeyRef = useRef("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -637,34 +668,70 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
   );
 
   useEffect(() => {
-    if (!open || !initialPurchase || !(batchesQ.data ?? []).length) return;
+    const seedDoc = editReturn ?? initialPurchase;
+    const seedKey = editReturn ? `edit:${editReturn.id}` : initialPurchase ? `init:${initialPurchase.id}` : "";
+    if (!open || !seedDoc || batchesQ.data === null || seededKeyRef.current === seedKey) return;
+    seededKeyRef.current = seedKey;
     const allBatches = batchesQ.data ?? [];
     const matchedIds: string[] = [];
+    const synthetic: Doc[] = [];
+    const seedQtys: Record<string, string> = {};
     const seedRates: Record<string, string> = {};
     const seedGsts: Record<string, string> = {};
-    for (const it of (initialPurchase.items ?? []) as Doc[]) {
-      const b = allBatches.find((x) => x.productId === it.productId && String(x.batchNo ?? "").toUpperCase() === String(it.batchNo ?? "").toUpperCase());
+    for (const it of (seedDoc.items ?? []) as Doc[]) {
+      if (it.isCharge || !it.productId) continue;
+      const bno = String(it.batchNo ?? "").toUpperCase();
+      let b = allBatches.find((x) => x.productId === it.productId && String(x.batchNo ?? "").toUpperCase() === bno);
+      if (!b && editReturn) {
+        const synId = `missing__${it.productId}__${bno || lineKey++}`;
+        const p = prodMap.get(String(it.productId));
+        b = {
+          id: synId,
+          productId: it.productId,
+          productName: String(it.productName ?? p?.name ?? ""),
+          batchNo: bno,
+          expiryLabel: fmtExpiry(it.expiry),
+          stock: 0,
+          purchaseRate: Number(it.rate) || 0,
+          mrp: Number(it.mrp) || Number(p?.mrp) || 0,
+          discountPct: Number(it.discPct) || 0,
+          purchaseGstPct: Number(it.gstPct) || 5,
+        };
+        synthetic.push(b);
+      }
       if (b) {
-        matchedIds.push(b.id);
+        if (!matchedIds.includes(b.id)) matchedIds.push(b.id);
+        if (editReturn) {
+          const prevQ = Number(seedQtys[b.id] || 0);
+          const itemQ = Math.abs(Number(it.qty) || 0);
+          if (prevQ + itemQ > 0) seedQtys[b.id] = String(prevQ + itemQ);
+        }
         if (Number(it.rate) > 0) seedRates[b.id] = String(it.rate);
         if (it.gstPct != null) seedGsts[b.id] = String(it.gstPct);
       }
     }
+    if (synthetic.length) setMissingBatches(synthetic);
     if (matchedIds.length) {
-      setExtraBatchIds((cur) => [...new Set([...cur, ...matchedIds])]);
+      setExtraBatchIds((cur) => [...new Set([...matchedIds, ...cur])]);
+      if (Object.keys(seedQtys).length) setRetQtys((cur) => ({ ...seedQtys, ...cur }));
       setRetRates((cur) => ({ ...seedRates, ...cur }));
       setRetGsts((cur) => ({ ...seedGsts, ...cur }));
     }
-  }, [open, initialPurchase, batchesQ.data]);
+  }, [open, editReturn, initialPurchase, batchesQ.data, prodMap]);
 
   const candidateBatches = useMemo(() => {
-    const all = (batchesQ.data ?? []).filter((b) => Number(b.stock) > 0 && !removedBatchIds.includes(b.id));
-    const allMap = new Map(all.map((b) => [b.id, b]));
-    const extraFirst = extraBatchIds.map((id) => allMap.get(id)).filter((b): b is Doc => !!b);
+    const allBatches = batchesQ.data ?? [];
+    const batchMap = new Map(allBatches.filter((b) => !removedBatchIds.includes(b.id)).map((b) => [b.id, b]));
+    for (const mb of missingBatches) {
+      if (!removedBatchIds.includes(mb.id)) batchMap.set(mb.id, mb);
+    }
+    const extraFirst = extraBatchIds.map((id) => batchMap.get(id)).filter((b): b is Doc => !!b);
     const extraSet = new Set(extraFirst.map((b) => b.id));
-    const bySup = supplierId ? all.filter((b) => b.supplierId === supplierId && !extraSet.has(b.id)).sort((a, b) => expMs(a) - expMs(b)) : [];
+    const bySup = supplierId
+      ? allBatches.filter((b) => Number(b.stock) > 0 && b.supplierId === supplierId && !extraSet.has(b.id) && !removedBatchIds.includes(b.id)).sort((a, b) => expMs(a) - expMs(b))
+      : [];
     return [...extraFirst, ...bySup];
-  }, [batchesQ.data, supplierId, extraBatchIds, removedBatchIds]);
+  }, [batchesQ.data, missingBatches, supplierId, extraBatchIds, removedBatchIds]);
 
   const removeCandidateBatch = (bid: string) => {
     setExtraBatchIds((cur) => cur.filter((id) => id !== bid));
@@ -743,7 +810,8 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
           gstPct: Number(c.gstPct) || 0,
         })),
       ];
-      const r = await api<{ billNo: string; total: number }>("savePurchaseReturn", {
+      const r = await api<{ purchaseId?: string; billNo: string; total: number }>("savePurchaseReturn", {
+        ...(editReturn?.id ? { purchaseId: editReturn.id } : {}),
         supplierId,
         returnType,
         billNo: billNo.trim(),
@@ -751,8 +819,11 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
         remarks,
         items: itemsPayload,
       });
+      if (editReturn?.id && r.purchaseId && r.purchaseId !== editReturn.id && Number(editReturn.cnUsedAmount || 0) <= 0.01) {
+        await api("deletePurchase", { purchaseId: editReturn.id }).catch(() => {});
+      }
       notifyChanged("purchases", "suppliers", "batches", "products");
-      onDone(`Purchase return ${r.billNo} (${returnType}) saved · ${inr(Math.abs(r.total))}`);
+      onDone(`Purchase return ${r.billNo} (${returnType}) ${editReturn ? "updated" : "saved"} · ${inr(Math.abs(r.total))}`);
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -761,7 +832,7 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
   };
 
   return (
-    <Modal open={open} onClose={onClose} width={880} title={initialPurchase ? `Purchase Return · against ${initialPurchase.billNo}` : "Purchase Return (Damaged / Expired)"} subtitle="Generates a Purchase Return bill (PR-x) with optional Transport / Other charges">
+    <Modal open={open} onClose={onClose} width={880} title={editReturn ? `Edit Purchase Return · ${editReturn.billNo}` : initialPurchase ? `Purchase Return · against ${initialPurchase.billNo}` : "Purchase Return (Damaged / Expired)"} subtitle="Generates a Purchase Return bill (PR-x) with optional Transport / Other charges">
       <div className="space-y-4">
         <div className="grid gap-3 md:grid-cols-3">
           <div className="md:col-span-2"><span className="label">Purchase party *</span><SearchSelect options={supOpts} value={supplierId} onChange={setSupplierId} placeholder="Search supplier…" /></div>
@@ -814,7 +885,7 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
                       <input type="number" min={0} step="0.5" value={retGsts[b.id] ?? String(batchGstOf(b))} onChange={(e) => setRetGsts((p) => ({ ...p, [b.id]: e.target.value }))} className="w-16 rounded border border-line px-2 py-1 text-right tabular-nums" />
                     </td>
                     <td className="px-3 py-2 text-right">
-                      <input type="number" min={0} max={Number(b.stock) || 0} placeholder="0" value={retQtys[b.id] ?? ""} onChange={(e) => setRetQtys((p) => ({ ...p, [b.id]: e.target.value }))} className="w-20 rounded border border-line px-2 py-1 text-right font-bold tabular-nums" />
+                      <input type="number" min={0} placeholder="0" value={retQtys[b.id] ?? ""} onChange={(e) => setRetQtys((p) => ({ ...p, [b.id]: e.target.value }))} className="w-20 rounded border border-line px-2 py-1 text-right font-bold tabular-nums" />
                     </td>
                     <td className="px-2 py-2 text-right">
                       <button type="button" onClick={() => removeCandidateBatch(b.id)} title="Remove product" className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="size-3.5" /></button>
@@ -862,7 +933,7 @@ function PurchaseReturnModal({ open, initialPurchase, onClose, onDone }: { open:
           </div>
           <div className="flex gap-2">
             <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
-            <button type="button" disabled={busy} onClick={submit} className="btn-primary"><Check className="size-4" /> Save purchase return</button>
+            <button type="button" disabled={busy} onClick={submit} className="btn-primary"><Check className="size-4" /> {editReturn ? "Update purchase return" : "Save purchase return"}</button>
           </div>
         </div>
       </div>
