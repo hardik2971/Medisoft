@@ -15,6 +15,7 @@ const Sales = import("./pages/Sales");
 const Masters = import("./pages/Masters");
 const Explorer = import("./pages/Explorer");
 const Invoices = lazy(() => Sales.then((m) => ({ default: m.Invoices })));
+const SaleReturns = lazy(() => Sales.then((m) => ({ default: m.SaleReturns })));
 const Receipts = lazy(() => Sales.then((m) => ({ default: m.Receipts })));
 const Outstanding = lazy(() => Sales.then((m) => ({ default: m.Outstanding })));
 const Parties = lazy(() => Masters.then((m) => ({ default: m.Parties })));
@@ -28,6 +29,7 @@ const Visits = lazy(() => import("./pages/Visits"));
 const PurchaseP = import("./pages/Purchase");
 const AccountsP = import("./pages/Accounts");
 const Purchases = lazy(() => PurchaseP.then((m) => ({ default: m.Purchases })));
+const PurchaseReturns = lazy(() => PurchaseP.then((m) => ({ default: m.PurchaseReturns })));
 const PurchaseOrders = lazy(() => import("./pages/PurchaseOrders").then((m) => ({ default: m.PurchaseOrders })));
 const Suppliers = lazy(() => PurchaseP.then((m) => ({ default: m.Suppliers })));
 const Batches = lazy(() => PurchaseP.then((m) => ({ default: m.Batches })));
@@ -70,6 +72,7 @@ export default function App() {
           <Route element={<Guard />}>
             <Route index element={page(<Dashboard />)} />
             <Route path="invoices" element={page(<Invoices />)} />
+            <Route path="sale-returns" element={page(<SaleReturns />)} />
             <Route path="receipts" element={page(<Receipts />)} />
             <Route path="outstanding" element={page(<Outstanding />)} />
             <Route path="reports" element={page(<Reports />)} />
@@ -85,6 +88,7 @@ export default function App() {
             <Route path="visits" element={page(<Visits />)} />
             <Route path="purchase-orders" element={page(<PurchaseOrders />)} />
             <Route path="purchases" element={page(<Purchases />)} />
+            <Route path="purchase-returns" element={page(<PurchaseReturns />)} />
             <Route path="suppliers" element={page(<Suppliers />)} />
             <Route path="price-alerts" element={page(<PriceAlerts />)} />
             <Route path="expiry" element={page(<Expiry />)} />

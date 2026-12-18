@@ -1,5 +1,5 @@
 import {
-  Award, BarChart3, BellRing, Building2, CalendarClock, ClipboardList, Layers, MapPinCheck, Settings2, ShoppingBag, Target, Truck, Wallet as WalletIcon, Database, FileSpreadsheet, HandCoins, LayoutDashboard, MapPinned, Package, Percent, Receipt, Stethoscope, Store, UserCog, Wallet, type LucideIcon,
+  Award, BarChart3, BellRing, Building2, CalendarClock, ClipboardList, Layers, MapPinCheck, RotateCcw, Settings2, ShoppingBag, Target, Truck, Wallet as WalletIcon, Database, FileSpreadsheet, HandCoins, LayoutDashboard, MapPinned, Package, Percent, Receipt, Stethoscope, Store, UserCog, Wallet, type LucideIcon,
 } from "lucide-react";
 
 export interface NavItem {
@@ -21,7 +21,8 @@ export const NAV: { group: string; items: NavItem[] }[] = [
   {
     group: "Sales",
     items: [
-      { to: "/invoices", label: "Invoices & Orders", icon: Receipt, desc: "Sales bills, returns and app orders" },
+      { to: "/invoices", label: "Invoices & Orders", icon: Receipt, desc: "Sales bills and app orders" },
+      { to: "/sale-returns", label: "Sale Returns", icon: RotateCcw, desc: "Customer credit notes & return bills" },
       { to: "/receipts", label: "Receipts", icon: HandCoins, desc: "Cash and bank collections" },
       { to: "/outstanding", label: "Outstanding", icon: Wallet, desc: "Party balances by salesman" },
       { to: "/visits", label: "Doctor Visits", icon: MapPinCheck, desc: "Doctor calls by salesman, add visit" },
@@ -33,6 +34,7 @@ export const NAV: { group: string; items: NavItem[] }[] = [
     items: [
       { to: "/purchase-orders", label: "Purchase Orders", icon: ClipboardList, desc: "A→B stock/sale matrix, Draft/Confirm & PDF/Excel" },
       { to: "/purchases", label: "Purchase Bills", icon: ShoppingBag, desc: "Supplier bills, CSV upload, batches" },
+      { to: "/purchase-returns", label: "Purchase Returns", icon: RotateCcw, desc: "Supplier debit notes, expired & damaged returns" },
       { to: "/suppliers", label: "Purchase Parties", icon: Truck, desc: "Suppliers and payables" },
       { to: "/expiry", label: "Near Expiry", icon: CalendarClock, desc: "Expired and 6-month expiry batches" },
     ],

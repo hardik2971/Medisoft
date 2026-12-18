@@ -1,7 +1,7 @@
 import clsx from "clsx";
-import { collection, doc, getDoc, getDocs, orderBy, query, Timestamp, where } from "firebase/firestore";
-import { Check, CheckCircle2, ClipboardList, Download, FileSpreadsheet, Pencil, Plus, Printer, ShoppingBag, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { collection, doc, getDoc, getDocs, limit, orderBy, query, Timestamp, where } from "firebase/firestore";
+import { Check, CheckCircle2, ClipboardList, Download, Pencil, Plus, Printer, ShoppingBag, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { DataTable, type Column } from "../components/DataTable";
@@ -10,7 +10,7 @@ import { SearchSelect } from "../components/Forms";
 import { Badge, Card, ErrorBox, Modal, PageHeader, StatCard, Toast } from "../components/ui";
 import { api, db } from "../firebase";
 import { notifyChanged, useCollection, type Doc } from "../lib/data";
-import { downloadCsv, fmtDate, toDate } from "../lib/format";
+import { downloadCsv, fmtDate, fmtExpiry, inr, toDate } from "../lib/format";
 import { printPurchaseOrder } from "../lib/invoice";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -24,6 +24,7 @@ const SOLD = new Set(["billed", "ready", "dispatched", "delivered"]);
 interface PurchaseCompany {
   id: string;
   name: string;
+  poFormat?: "simple" | "detailed";
   gstNo?: string;
   dlNo?: string;
   phone?: string;
@@ -31,11 +32,15 @@ interface PurchaseCompany {
   address?: string;
   active?: boolean;
 }
+const resolvePoFormat = (name: string, explicit?: unknown): "simple" | "detailed" =>
+  explicit === "simple" || explicit === "detailed" ? explicit : (/effi/i.test(name) ? "simple" : "detailed");
 
 export function PurchaseOrders() {
   const navigate = useNavigate();
   const poQ = useCollection("purchaseOrders");
+  const purchasesQ = useCollection("purchases", [orderBy("billDate", "desc"), limit(250)], "purchases|poCheck");
   const productsQ = useCollection("products");
+  const batchesQ = useCollection("batches");
   const suppliersQ = useCollection("suppliers");
   const [companies, setCompanies] = useState<PurchaseCompany[] | null>(null);
   const [editing, setEditing] = useState<Doc | null | undefined>(undefined);
@@ -49,12 +54,24 @@ export function PurchaseOrders() {
     });
   }, []);
 
+  const convertedPoNos = useMemo(() => {
+    const s = new Set<string>();
+    for (const b of purchasesQ.data ?? []) {
+      if (b.isReturn) continue;
+      const m = /^PO\s*·\s*(.+)$/i.exec(String(b.source ?? "").trim());
+      if (m?.[1]) s.add(m[1].trim());
+    }
+    return s;
+  }, [purchasesQ.data]);
+
   const rows = useMemo(
     () =>
-      [...(poQ.data ?? [])].sort(
-        (a, b) => (toDate(b.updatedAt ?? b.createdAt)?.getTime() ?? 0) - (toDate(a.updatedAt ?? a.createdAt)?.getTime() ?? 0),
-      ),
-    [poQ.data],
+      [...(poQ.data ?? [])]
+        .filter((p) => !p.convertedPurchaseId && !convertedPoNos.has(String(p.poNo ?? "").trim()))
+        .sort(
+          (a, b) => (toDate(b.updatedAt ?? b.createdAt)?.getTime() ?? 0) - (toDate(a.updatedAt ?? a.createdAt)?.getTime() ?? 0),
+        ),
+    [poQ.data, convertedPoNos],
   );
   const coMap = useMemo(() => new Map((companies ?? []).map((c) => [c.id, c])), [companies]);
 
@@ -139,7 +156,7 @@ export function PurchaseOrders() {
         title="Purchase Orders"
         icon={ClipboardList}
         tone="emerald"
-        subtitle="Select Purchase Company, review A→B date stock & sales, save Draft or Confirm for PDF/Excel & Bill conversion"
+        subtitle="Select Purchase Company, review A→B date stock & sales, auto-saves Draft or Confirm for PDF/Excel & Bill conversion"
         actions={
           <div className="flex gap-2">
             <Link to="/settings" className="btn-ghost">Manage Purchase Companies</Link>
@@ -165,13 +182,13 @@ export function PurchaseOrders() {
         searchPlaceholder="Search PO no, purchase company, supplier…"
       />
 
-      {/* Full 4-column Editable Modal (Create / Edit Draft or Edit Confirmed PO) */}
+      {/* Full Editable Modal (Create / Edit Draft or Edit Confirmed PO) */}
       <Modal
         open={editing !== undefined}
         fullScreen
         onClose={() => setEditing(undefined)}
         title={editing ? `Edit Purchase Order · ${editing.poNo}` : "New Purchase Order"}
-        subtitle="Choose Purchase Company and A→B date range to view recent stock & sales with free qty"
+        subtitle="Choose Purchase Company and A→B date range to view rate, expiry, stock & sales"
       >
         {editing !== undefined && (
           <PurchaseOrderEditor
@@ -179,6 +196,7 @@ export function PurchaseOrders() {
             initial={editing}
             companies={(companies ?? []).filter((c) => c.active !== false || c.id === editing?.companyId)}
             products={productsQ.data ?? []}
+            batches={batchesQ.data ?? []}
             suppliers={suppliersQ.data ?? []}
             onCancel={() => setEditing(undefined)}
             onSaved={(savedPo, msg) => {
@@ -190,18 +208,19 @@ export function PurchaseOrders() {
         )}
       </Modal>
 
-      {/* Confirmed 2-Column PO Format Modal (Product Name | Quantity + Excel & PDF + Convert to Bill) */}
+      {/* Confirmed PO Format Modal (Simple: Product + Qty | Detailed: Product + Combination + Pack + MRP + Rate + Qty) */}
       <Modal
         open={!!viewing}
         onClose={() => setViewing(null)}
-        width={680}
+        width={viewing && resolvePoFormat(String(viewing.companyName ?? ""), viewing.poFormat ?? coMap.get(String(viewing.companyId ?? ""))?.poFormat) === "detailed" ? 900 : 680}
         title={viewing ? `${viewing.poNo} · ${viewing.companyName}` : ""}
-        subtitle={viewing ? `Confirmed Purchase Order${viewing.supplierName ? ` · Supplier: ${viewing.supplierName}` : ""} · Period ${fmtDate(viewing.fromDate)} – ${fmtDate(viewing.toDate)}` : undefined}
+        subtitle={viewing ? `Confirmed Purchase Order${viewing.supplierName ? ` · Supplier: ${viewing.supplierName}` : ""} · Date: ${fmtDate(viewing.confirmedAt ?? viewing.toDate ?? viewing.updatedAt ?? viewing.createdAt)}` : undefined}
       >
         {viewing && (() => {
           const items = ((viewing.items ?? []) as Doc[]).filter((it) => (Number(it.orderQty) || 0) > 0);
           const totalQty = items.reduce((s, it) => s + (Number(it.orderQty) || 0), 0);
           const co = coMap.get(String(viewing.companyId ?? "")) ?? null;
+          const isDetailed = resolvePoFormat(String(viewing.companyName ?? ""), viewing.poFormat ?? co?.poFormat) === "detailed";
           return (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center gap-2">
@@ -216,14 +235,34 @@ export function PurchaseOrders() {
                   type="button"
                   className="btn-ghost"
                   onClick={() =>
-                    downloadCsv(
-                      `${viewing.poNo || "PO"}_${String(viewing.companyName || "order").replace(/\s+/g, "_")}`,
-                      items.map((it) => ({ productName: it.productName, quantity: Number(it.orderQty) || 0 })),
-                      [
-                        { key: "productName", label: "Product Name" },
-                        { key: "quantity", label: "Quantity" },
-                      ],
-                    )
+                    isDetailed
+                      ? downloadCsv(
+                          `${viewing.poNo || "PO"}_${String(viewing.companyName || "order").replace(/\s+/g, "_")}`,
+                          items.map((it) => ({
+                            productName: it.productName,
+                            combination: it.composition || "",
+                            pack: it.packing || "",
+                            mrp: Number(it.mrp) || 0,
+                            rate: Number(it.purchaseRate) || 0,
+                            quantity: Number(it.orderQty) || 0,
+                          })),
+                          [
+                            { key: "productName", label: "Product Name" },
+                            { key: "combination", label: "Combination" },
+                            { key: "pack", label: "Pack" },
+                            { key: "mrp", label: "MRP" },
+                            { key: "rate", label: "Rate" },
+                            { key: "quantity", label: "Quantity" },
+                          ],
+                        )
+                      : downloadCsv(
+                          `${viewing.poNo || "PO"}_${String(viewing.companyName || "order").replace(/\s+/g, "_")}`,
+                          items.map((it) => ({ productName: it.productName, quantity: Number(it.orderQty) || 0 })),
+                          [
+                            { key: "productName", label: "Product Name" },
+                            { key: "quantity", label: "Quantity" },
+                          ],
+                        )
                   }
                 >
                   <Download className="size-4" /> Export Excel
@@ -256,22 +295,38 @@ export function PurchaseOrders() {
                 <table className="w-full text-sm">
                   <thead className="sticky top-0 bg-slate-50">
                     <tr className="border-b border-line text-left text-muted">
-                      <th className="px-4 py-2.5">Product Name</th>
-                      <th className="px-4 py-2.5 text-right">Quantity</th>
+                      <th className="px-3 py-2.5">Product Name</th>
+                      {isDetailed && (
+                        <>
+                          <th className="px-3 py-2.5">Combination</th>
+                          <th className="px-3 py-2.5">Pack</th>
+                          <th className="px-3 py-2.5 text-right">MRP</th>
+                          <th className="px-3 py-2.5 text-right">Rate</th>
+                        </>
+                      )}
+                      <th className="px-3 py-2.5 text-right">Quantity</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {items.map((it, idx) => (
                       <tr key={idx}>
-                        <td className="px-4 py-2 font-semibold text-ink">{it.productName}</td>
-                        <td className="px-4 py-2 text-right font-extrabold text-brand-700 tabular-nums">{Number(it.orderQty) || 0}</td>
+                        <td className="px-3 py-2 font-semibold text-ink">{it.productName}</td>
+                        {isDetailed && (
+                          <>
+                            <td className="px-3 py-2 text-xs text-muted">{it.composition || "—"}</td>
+                            <td className="px-3 py-2 text-xs">{it.packing || "—"}</td>
+                            <td className="px-3 py-2 text-right tabular-nums">{it.mrp ? inr(it.mrp) : "—"}</td>
+                            <td className="px-3 py-2 text-right tabular-nums">{it.purchaseRate ? inr(it.purchaseRate) : "—"}</td>
+                          </>
+                        )}
+                        <td className="px-3 py-2 text-right font-extrabold text-brand-700 tabular-nums">{Number(it.orderQty) || 0}</td>
                       </tr>
                     ))}
                   </tbody>
                   <tfoot>
                     <tr className="border-t border-line bg-slate-50 font-extrabold">
-                      <td className="px-4 py-2.5">Total ({items.length} products)</td>
-                      <td className="px-4 py-2.5 text-right tabular-nums">{totalQty}</td>
+                      <td colSpan={isDetailed ? 5 : 1} className="px-3 py-2.5">Total ({items.length} products)</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{totalQty}</td>
                     </tr>
                   </tfoot>
                 </table>
@@ -290,6 +345,7 @@ function PurchaseOrderEditor({
   initial,
   companies,
   products,
+  batches,
   suppliers,
   onCancel,
   onSaved,
@@ -297,6 +353,7 @@ function PurchaseOrderEditor({
   initial: Doc | null;
   companies: PurchaseCompany[];
   products: Doc[];
+  batches: Doc[];
   suppliers: Doc[];
   onCancel: () => void;
   onSaved: (po: Doc, msg: string) => void;
@@ -312,7 +369,10 @@ function PurchaseOrderEditor({
     return dt ? iso(dt) : iso(new Date());
   });
   const [remarks, setRemarks] = useState<string>(String(initial?.remarks ?? ""));
-  const [search, setSearch] = useState("");
+  const [pickerId, setPickerId] = useState("");
+  const [addedIds, setAddedIds] = useState<string[]>(() =>
+    ((initial?.items ?? []) as Doc[]).map((it) => String(it.productId ?? "")).filter(Boolean),
+  );
   const [mfgFilter, setMfgFilter] = useState("");
   const [onlyOrdered, setOnlyOrdered] = useState(false);
 
@@ -327,8 +387,15 @@ function PurchaseOrderEditor({
     }
     return m;
   });
-  const [busy, setBusy] = useState<"draft" | "confirmed" | null>(null);
+  const [busy, setBusy] = useState<"confirmed" | null>(null);
+  const [autoSaveState, setAutoSaveState] = useState<"idle" | "saving" | "saved">("idle");
+  const [draftPoNo, setDraftPoNo] = useState<string>(String(initial?.poNo ?? ""));
   const [err, setErr] = useState<string | null>(null);
+  const isConfirmedPo = initial?.status === "confirmed";
+  const draftIdRef = useRef<string>(initial?.id ? String(initial.id) : "");
+  const inflightDraftRef = useRef<Promise<void> | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const confirmedDoneRef = useRef(false);
 
   useEffect(() => {
     if (!companyId && companies.length > 0) setCompanyId(companies[0].id);
@@ -382,15 +449,79 @@ function PurchaseOrderEditor({
     [suppliers],
   );
 
+  const prodOpts = useMemo(
+    () =>
+      activeProds
+        .filter((p) => !mfgFilter || String(p.company ?? "").trim() === mfgFilter)
+        .map((p) => ({
+          id: p.id,
+          label: String(p.name ?? ""),
+          sub: [p.packing, p.company, `Stk ${Math.floor(Number(p.stock) || 0)}`].filter(Boolean).join(" · "),
+        })),
+    [activeProds, mfgFilter],
+  );
+  const addProductToPo = (pid: string) => {
+    if (!pid) return;
+    setAddedIds((cur) => [pid, ...cur.filter((x) => x !== pid)]);
+    setQtyMap((prev) => (prev[pid] > 0 ? prev : { ...prev, [pid]: 1 }));
+    setPickerId("");
+  };
+  const addedSet = useMemo(() => new Set(addedIds), [addedIds]);
   const visibleProds = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return activeProds.filter((p) => {
-      if (mfgFilter && String(p.company ?? "").trim() !== mfgFilter) return false;
-      if (onlyOrdered && !(qtyMap[p.id] > 0)) return false;
-      if (!q) return true;
-      return `${p.name} ${p.company ?? ""} ${p.packing ?? ""}`.toLowerCase().includes(q);
-    });
-  }, [activeProds, mfgFilter, onlyOrdered, qtyMap, search]);
+    const orderIdx = new Map(addedIds.map((id, idx) => [id, idx]));
+    const byTopAdded = (list: Doc[]) =>
+      [...list].sort((a, b) => {
+        const ai = orderIdx.get(a.id);
+        const bi = orderIdx.get(b.id);
+        if (ai !== undefined && bi !== undefined) return ai - bi;
+        if (ai !== undefined) return -1;
+        if (bi !== undefined) return 1;
+        return 0;
+      });
+    if (onlyOrdered) {
+      return byTopAdded(activeProds.filter((p) => (qtyMap[p.id] ?? 0) > 0 && (!mfgFilter || String(p.company ?? "").trim() === mfgFilter)));
+    }
+    if (mfgFilter) {
+      return byTopAdded(activeProds.filter((p) => String(p.company ?? "").trim() === mfgFilter));
+    }
+    return byTopAdded(activeProds.filter((p) => addedSet.has(p.id) || (qtyMap[p.id] ?? 0) > 0));
+  }, [activeProds, mfgFilter, onlyOrdered, qtyMap, addedIds, addedSet]);
+
+  const latestBatchByProd = useMemo(() => {
+    const map = new Map<string, { expiry: string; purchaseRate: number }>();
+    const byProd = new Map<string, Doc[]>();
+    for (const b of batches) {
+      const pid = String(b.productId ?? "");
+      if (!pid) continue;
+      const arr = byProd.get(pid) ?? [];
+      arr.push(b);
+      byProd.set(pid, arr);
+    }
+    const dtMs = (b: Doc) => toDate(b.lastPurchaseDate ?? b.createdAt ?? b.updatedAt)?.getTime() ?? 0;
+    const expTime = (b: Doc) => {
+      const lbl = fmtExpiry(b.expiryLabel, b.expiry);
+      const m = /^(\d{2})\/(\d{2})$/.exec(lbl);
+      if (m) return new Date(2000 + Number(m[2]), Number(m[1]), 0).getTime();
+      return toDate(b.expiry)?.getTime() ?? 0;
+    };
+    for (const [pid, list] of byProd.entries()) {
+      // Prefer available batches (stock > 0); among available batches, pick the newest/latest batch.
+      list.sort((a, b) => {
+        const aAvail = Number(a.stock) > 0 ? 0 : 1;
+        const bAvail = Number(b.stock) > 0 ? 0 : 1;
+        if (aAvail !== bAvail) return aAvail - bAvail;
+        return dtMs(b) - dtMs(a) || expTime(b) - expTime(a);
+      });
+      const pick = list[0];
+      if (pick) {
+        map.set(pid, {
+          expiry: fmtExpiry(pick.expiryLabel, pick.expiry),
+          purchaseRate: Number(pick.purchaseRate) || 0,
+        });
+      }
+    }
+    return map;
+  }, [batches]);
 
   const orderedEntries = useMemo(
     () =>
@@ -398,60 +529,160 @@ function PurchaseOrderEditor({
         .filter((p) => (qtyMap[p.id] ?? 0) > 0)
         .map((p) => {
           const sale = salesByProd.get(p.id) ?? { qty: 0, free: 0 };
+          const lb = latestBatchByProd.get(p.id);
           return {
             productId: p.id,
             productName: String(p.name ?? ""),
+            composition: String(p.drugName ?? ""),
             packing: String(p.packing ?? ""),
             manufacturer: String(p.company ?? ""),
+            mrp: Number(p.mrp) || 0,
+            purchaseRate: lb?.purchaseRate || Number(p.purchaseRate) || 0,
+            expiry: lb?.expiry && lb.expiry !== "—" ? lb.expiry : fmtExpiry(p.expiry),
             recentStock: Math.floor(Number(p.stock) || 0),
             soldQty: sale.qty,
             soldFree: sale.free,
             orderQty: Math.floor(qtyMap[p.id] || 0),
           };
         }),
-    [activeProds, qtyMap, salesByProd],
+    [activeProds, qtyMap, salesByProd, latestBatchByProd],
   );
   const totalOrderQty = orderedEntries.reduce((s, x) => s + x.orderQty, 0);
 
-  const savePo = async (targetStatus: "draft" | "confirmed") => {
+  const currentSig = useMemo(
+    () =>
+      JSON.stringify({
+        companyId,
+        supplierId,
+        fromDate,
+        toDateStr,
+        remarks: remarks.trim(),
+        items: orderedEntries.map((x) => [x.productId, x.orderQty]),
+      }),
+    [companyId, supplierId, fromDate, toDateStr, remarks, orderedEntries],
+  );
+  const lastSavedSigRef = useRef<string>(initial?.id ? currentSig : "");
+
+  const saveDraftNow = useCallback(async () => {
+    if (isConfirmedPo || confirmedDoneRef.current) return;
+    const co = companies.find((c) => c.id === companyId);
+    if (!co || !orderedEntries.length) return;
+    if (lastSavedSigRef.current === currentSig) return;
+    if (inflightDraftRef.current) {
+      await inflightDraftRef.current;
+      if (lastSavedSigRef.current === currentSig || confirmedDoneRef.current) return;
+    }
+    const sup = suppliers.find((s) => s.id === supplierId);
+    const poFormat = resolvePoFormat(co.name, co.poFormat);
+    const sigAtStart = currentSig;
+    const run = (async () => {
+      setAutoSaveState("saving");
+      try {
+        const fromMs = new Date(fromDate + "T00:00:00+05:30").getTime();
+        const toMs = new Date(toDateStr + "T23:59:59+05:30").getTime();
+        const res = await api<{ poId: string; poNo: string; status: string }>("savePurchaseOrder", {
+          poId: draftIdRef.current || null,
+          companyId: co.id,
+          companyName: co.name,
+          poFormat,
+          supplierId: sup?.id ?? "",
+          supplierName: sup?.name ?? "",
+          fromDate: fromMs,
+          toDate: toMs,
+          status: "draft",
+          remarks: remarks.trim(),
+          items: orderedEntries,
+        });
+        draftIdRef.current = res.poId;
+        setDraftPoNo(res.poNo);
+        lastSavedSigRef.current = sigAtStart;
+        setAutoSaveState("saved");
+        notifyChanged("purchaseOrders");
+      } catch {
+        setAutoSaveState("idle");
+      }
+    })();
+    inflightDraftRef.current = run;
+    try {
+      await run;
+    } finally {
+      inflightDraftRef.current = null;
+    }
+  }, [isConfirmedPo, companies, companyId, orderedEntries, currentSig, suppliers, supplierId, fromDate, toDateStr, remarks]);
+
+  const flushLatestDraftRef = useRef(saveDraftNow);
+  flushLatestDraftRef.current = saveDraftNow;
+
+  useEffect(() => {
+    if (isConfirmedPo || confirmedDoneRef.current) return;
+    if (!companyId || !orderedEntries.length || lastSavedSigRef.current === currentSig) return;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      saveDraftNow();
+    }, 1000);
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, [isConfirmedPo, companyId, orderedEntries.length, currentSig, saveDraftNow]);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      if (!confirmedDoneRef.current) void flushLatestDraftRef.current();
+    };
+  }, []);
+
+  const handleClose = async () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    await saveDraftNow();
+    onCancel();
+  };
+
+  const confirmPo = async () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    if (inflightDraftRef.current) await inflightDraftRef.current;
     const co = companies.find((c) => c.id === companyId);
     if (!co) return setErr("Select a purchase company (configure companies under Invoice & PO Settings).");
     if (!orderedEntries.length) return setErr("Enter order quantity for at least one product.");
     const sup = suppliers.find((s) => s.id === supplierId);
-    setBusy(targetStatus);
+    const poFormat = resolvePoFormat(co.name, co.poFormat);
+    setBusy("confirmed");
     setErr(null);
     try {
       const fromMs = new Date(fromDate + "T00:00:00+05:30").getTime();
       const toMs = new Date(toDateStr + "T23:59:59+05:30").getTime();
       const res = await api<{ poId: string; poNo: string; status: string }>("savePurchaseOrder", {
-        poId: initial?.id ?? null,
+        poId: draftIdRef.current || null,
         companyId: co.id,
         companyName: co.name,
+        poFormat,
         supplierId: sup?.id ?? "",
         supplierName: sup?.name ?? "",
         fromDate: fromMs,
         toDate: toMs,
-        status: targetStatus,
+        status: "confirmed",
         remarks: remarks.trim(),
         items: orderedEntries,
       });
+      confirmedDoneRef.current = true;
       notifyChanged("purchaseOrders");
       const savedDoc: Doc = {
         id: res.poId,
         poNo: res.poNo,
         companyId: co.id,
         companyName: co.name,
+        poFormat,
         supplierId: sup?.id ?? "",
         supplierName: sup?.name ?? "",
         fromDate: new Date(fromMs),
         toDate: new Date(toMs),
-        status: targetStatus,
+        status: "confirmed",
         items: orderedEntries,
         itemCount: orderedEntries.length,
         totalQty: totalOrderQty,
         remarks: remarks.trim(),
       };
-      onSaved(savedDoc, `${res.poNo} ${targetStatus === "confirmed" ? "confirmed" : "saved as draft"} (${orderedEntries.length} products) ✓`);
+      onSaved(savedDoc, `${res.poNo} confirmed (${orderedEntries.length} products) ✓`);
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : String(e));
       setBusy(null);
@@ -490,17 +721,14 @@ function PurchaseOrderEditor({
       </div>
 
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-slate-50/70 p-2.5">
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search product name, packing, manufacturer…"
-          className="input h-9 min-w-52 flex-1 bg-white py-1.5 text-sm"
-        />
-        <select value={mfgFilter} onChange={(e) => setMfgFilter(e.target.value)} className="input h-9 w-48 bg-white py-1.5 text-xs font-semibold">
-          <option value="">All Manufacturers</option>
+        <div className="min-w-60 flex-1">
+          <SearchSelect options={prodOpts} value={pickerId} onChange={addProductToPo} placeholder="Search & add product to PO…" clearable={false} />
+        </div>
+        <select value={mfgFilter} onChange={(e) => setMfgFilter(e.target.value)} className="input h-10 w-56 bg-white py-1.5 text-xs font-semibold">
+          <option value="">Select Manufacturer…</option>
           {mfgs.map((m) => <option key={m} value={m}>{m}</option>)}
         </select>
-        <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-bold">
+        <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-2 text-xs font-bold">
           <input type="checkbox" checked={onlyOrdered} onChange={(e) => setOnlyOrdered(e.target.checked)} className="size-3.5 accent-brand-600" />
           Ordered only ({orderedEntries.length})
         </label>
@@ -512,9 +740,11 @@ function PurchaseOrderEditor({
           <thead className="sticky top-0 z-10 bg-slate-50">
             <tr className="border-b border-line text-left text-xs text-muted">
               <th className="px-3 py-2.5">Product Name</th>
-              <th className="px-3 py-2.5 text-right">Recent Stock</th>
-              <th className="px-3 py-2.5 text-right">Selected Date Sale (with Free Qty)</th>
-              <th className="px-3 py-2.5 text-right">Order Quantity</th>
+              <th className="px-2.5 py-2.5 text-right">Rate</th>
+              <th className="px-2.5 py-2.5 text-center">Expiry</th>
+              <th className="w-20 px-1.5 py-2.5 text-right">Recent Stock</th>
+              <th className="w-20 px-1.5 py-2.5 text-right">Sale</th>
+              <th className="w-24 px-2 py-2.5 text-right">Order</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -523,48 +753,95 @@ function PurchaseOrderEditor({
               const saleTotalWithFree = sale.qty + sale.free;
               const stock = Math.floor(Number(p.stock) || 0);
               const qVal = qtyMap[p.id] ?? 0;
+              const lb = latestBatchByProd.get(p.id);
+              const purRate = lb?.purchaseRate || Number(p.purchaseRate) || 0;
+              const expLbl = lb?.expiry && lb.expiry !== "—" ? lb.expiry : fmtExpiry(p.expiry);
               return (
-                <tr key={p.id} className={clsx(qVal > 0 ? "bg-emerald-50/40" : "hover:bg-slate-50/60")}>
+                <tr
+                  key={p.id}
+                  className={clsx(
+                    "transition-colors",
+                    qVal > 0
+                      ? "bg-emerald-100/90 hover:bg-emerald-200/80 focus-within:bg-emerald-200/90"
+                      : "bg-white hover:bg-slate-200/80 focus-within:bg-emerald-100/90",
+                  )}
+                >
                   <td className="px-3 py-2">
                     <div className="font-semibold text-ink">{p.name}</div>
                     {(p.packing || p.company) && <div className="text-[11px] text-muted">{[p.packing, p.company].filter(Boolean).join(" · ")}</div>}
                   </td>
-                  <td className="px-3 py-2 text-right tabular-nums">
-                    <span className={clsx("rounded px-2 py-0.5 text-xs font-bold", stock > 0 ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700")}>
+                  <td className="px-2.5 py-2 text-right font-semibold tabular-nums text-ink">
+                    {purRate > 0 ? inr(purRate) : <span className="text-muted">—</span>}
+                  </td>
+                  <td className="px-2.5 py-2 text-center text-xs font-semibold tabular-nums text-muted">
+                    {expLbl && expLbl !== "—" ? expLbl : "—"}
+                  </td>
+                  <td className="px-1.5 py-2 text-right tabular-nums">
+                    <span className={clsx("rounded px-1.5 py-0.5 text-xs font-bold", stock > 0 ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700")}>
                       {stock}
                     </span>
                   </td>
-                  <td className="px-3 py-2 text-right tabular-nums">
+                  <td className="px-1.5 py-2 text-right tabular-nums">
                     {saleTotalWithFree > 0 ? (
-                      <div>
+                      <div className="leading-tight">
                         <span className="font-bold text-ink">{saleTotalWithFree}</span>
-                        {sale.free > 0 && <span className="ml-1 text-[11px] text-muted">({sale.qty} + {sale.free} free)</span>}
+                        {sale.free > 0 && <span className="block text-[10px] text-muted">({sale.qty}+{sale.free})</span>}
                       </div>
                     ) : (
                       <span className="text-muted">0</span>
                     )}
                   </td>
-                  <td className="px-3 py-2 text-right">
-                    <input
-                      type="number"
-                      min={0}
-                      value={qVal || ""}
-                      placeholder="0"
-                      onChange={(e) => {
-                        const v = Math.max(0, Math.floor(Number(e.target.value) || 0));
-                        setQtyMap((prev) => {
-                          const next = { ...prev };
-                          if (v > 0) next[p.id] = v;
-                          else delete next[p.id];
-                          return next;
-                        });
-                      }}
-                      className="w-24 rounded-lg border border-line bg-white px-2.5 py-1 text-right text-sm font-bold tabular-nums outline-none focus:border-brand-500"
-                    />
+                  <td className="px-2 py-2 text-right">
+                    <div className="inline-flex items-center gap-1">
+                      <input
+                        type="number"
+                        min={0}
+                        value={qVal || ""}
+                        placeholder="0"
+                        onChange={(e) => {
+                          const v = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                          setQtyMap((prev) => {
+                            const next = { ...prev };
+                            if (v > 0) next[p.id] = v;
+                            else delete next[p.id];
+                            return next;
+                          });
+                        }}
+                        className={clsx(
+                          "w-20 rounded-lg border px-2 py-1 text-right text-sm font-bold tabular-nums outline-none focus:border-brand-500",
+                          qVal > 0 ? "border-emerald-500 bg-white text-emerald-900" : "border-line bg-white",
+                        )}
+                      />
+                      {(!mfgFilter || addedSet.has(p.id)) && (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          title="Remove from PO"
+                          onClick={() => {
+                            setAddedIds((cur) => cur.filter((id) => id !== p.id));
+                            setQtyMap((prev) => {
+                              const next = { ...prev };
+                              delete next[p.id];
+                              return next;
+                            });
+                          }}
+                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               );
             })}
+            {visibleProds.length === 0 && (
+              <tr>
+                <td colSpan={6} className="px-4 py-10 text-center text-xs text-muted">
+                  Search &amp; add products above, or choose a Manufacturer from the dropdown to load products.
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -582,16 +859,25 @@ function PurchaseOrderEditor({
 
       {err && <div className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{err}</div>}
 
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3">
-        <button type="button" className="btn-ghost" onClick={onCancel}>Cancel</button>
-        <button type="button" className="btn-ghost border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100" disabled={!!busy} onClick={() => savePo("draft")}>
-          {busy === "draft" ? <span className="size-4 animate-spin rounded-full border-2 border-amber-700/40 border-t-amber-700" /> : <FileSpreadsheet className="size-4" />}
-          Save as Draft
-        </button>
-        <button type="button" className="btn-primary" disabled={!!busy} onClick={() => savePo("confirmed")}>
-          {busy === "confirmed" ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Check className="size-4" />}
-          Confirm Purchase Order
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+        <div className="text-xs font-semibold text-muted">
+          {!isConfirmedPo && (
+            autoSaveState === "saving"
+              ? "Auto-saving draft…"
+              : autoSaveState === "saved" || draftPoNo
+                ? `Draft ${draftPoNo} auto-saved`
+                : orderedEntries.length > 0
+                  ? "Draft will auto-save"
+                  : "Enter order quantities — auto-saves as Draft"
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className="btn-ghost" onClick={handleClose}>{isConfirmedPo ? "Cancel" : "Close"}</button>
+          <button type="button" className="btn-primary" disabled={!!busy} onClick={confirmPo}>
+            {busy === "confirmed" ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Check className="size-4" />}
+            {isConfirmedPo ? "Update Purchase Order" : "Confirm Purchase Order"}
+          </button>
+        </div>
       </div>
     </div>
   );

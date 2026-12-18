@@ -1,11 +1,11 @@
 import clsx from "clsx";
-import { collection, doc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where } from "firebase/firestore";
-import { ShieldBan, ShieldCheck, Building2, Eye, EyeOff, KeyRound, MapPinned, MapPinPlus, MessageCircle, Package, Pencil, Percent, ShoppingCart, Stethoscope, Store, UserCog, UserPlus } from "lucide-react";
+import { collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from "firebase/firestore";
+import { ShieldBan, ShieldCheck, Building2, Check, Eye, EyeOff, KeyRound, MapPinned, MapPinPlus, MessageCircle, Package, Pencil, Percent, Plus, ShoppingCart, Stethoscope, Store, Trash2, UserCog, UserPlus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { DataTable, type Column } from "../components/DataTable";
-import { PARTY_TAX_CATEGORIES, partyTaxCategoryLabel, partyTaxCategoryOf, RATE_LABEL, useForms } from "../components/Forms";
+import { PARTY_TAX_CATEGORIES, partyTaxCategoryLabel, partyTaxCategoryOf, RATE_LABEL, SearchSelect, useForms } from "../components/Forms";
 import { BillPaymentModal } from "./Accounts";
 import { BatchList } from "./Purchase";
 import { Avatar, Badge, Card, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, StatCard, statusColor, Toast } from "../components/ui";
@@ -44,7 +44,7 @@ export function Parties() {
   ), [data, type, taxCat, appr]);
   const pendingCount = (data ?? []).filter((p) => approvalOf(p) === "pending").length;
   const cols: Column<Doc>[] = [
-    { key: "name", label: "Party", render: (p) => <div className="flex items-center gap-3"><Avatar name={p.name} size={32} /><div><div className="font-semibold">{p.name}</div><div className="flex items-center gap-1 text-xs text-muted">{p.code}{approvalOf(p) !== "approved" && <Badge color={statusColor(approvalOf(p))}>{approvalOf(p) === "pending" ? "awaiting approval" : "rejected"}</Badge>}</div></div></div> },
+    { key: "name", label: "Party", render: (p) => <div className="flex items-center gap-3"><Avatar name={p.name} size={32} /><div className="flex flex-wrap items-center gap-1.5"><span><span className="font-semibold">{p.name}</span>{p.code ? <span className="ml-1 text-xs text-muted">({p.code})</span> : null}</span>{approvalOf(p) !== "approved" && <Badge color={statusColor(approvalOf(p))}>{approvalOf(p) === "pending" ? "awaiting approval" : "rejected"}</Badge>}</div></div> },
     { key: "partyType", label: "Type", render: (p) => <Badge color={p.partyType === "Doctor" ? "violet" : p.partyType === "Hospital" ? "blue" : "gray"}>{p.partyType}</Badge> },
     { key: "taxCategory", label: "Billing", value: (p) => partyTaxCategoryLabel(p.taxCategory, p.gstNo), render: (p) => { const c = partyTaxCategoryOf(p.taxCategory, p.gstNo); return <Badge color={c === "tax_party" ? "blue" : c === "retail_bank" ? "emerald" : "gray"}>{partyTaxCategoryLabel(p.taxCategory, p.gstNo)}</Badge>; } },
     { key: "relatedDoctorName", label: "Doctor", value: (p) => drName(p), render: (p) => (drName(p) ? <span className="font-medium text-violet-700">{drName(p)}</span> : "—") },
@@ -56,7 +56,7 @@ export function Parties() {
     { key: "discountPct", label: "Disc %", align: "right", value: (p) => Number(p.discountPct) || 0 },
     { key: "scheme", label: "Scheme", render: (p) => (p.scheme ? <Badge color="violet">{p.scheme}</Badge> : "—") },
     { key: "lastOrderAt", label: "Last bill", value: (p) => p.lastOrderAt?.seconds ?? 0, render: (p) => fmtDate(p.lastOrderAt) },
-    { key: "outstanding", label: "Outstanding", align: "right", value: (p) => Number(p.outstanding) || 0, render: (p) => <b className={p.outstanding > 0 ? "text-rose-600" : "text-emerald-600"}>{inr(p.outstanding)}</b> },
+    { key: "outstanding", label: "Outstanding", align: "right", value: (p) => Number(p.outstanding) || 0, render: (p) => <b className={Number(p.outstanding) < 0 ? "text-red-600" : Number(p.outstanding) > 0 ? "text-rose-600" : "text-emerald-600"}>{inr(p.outstanding)}</b> },
   ];
   const k = (f: (p: Doc) => boolean) => rows.filter(f).length;
   return (
@@ -136,7 +136,7 @@ function PartyDrawer({ party, drName, onClose }: { party: Doc | null; drName: st
           <BillPaymentModal open={payOpen} mode="party" accountId={p.id} onClose={() => setPayOpen(false)} onDone={(m) => { setPayOpen(false); setToast(m); onClose(); }} />
           <Toast message={toast} onDone={() => setToast(null)} />
           <div className="grid grid-cols-3 gap-3">
-            <div className="rounded-xl bg-rose-50 p-3"><div className="text-xs text-rose-700">Outstanding</div><div className="font-extrabold">{inr(p.outstanding)}</div></div>
+            <div className="rounded-xl bg-rose-50 p-3"><div className="text-xs text-rose-700">Outstanding</div><div className={clsx("font-extrabold", Number(p.outstanding) < 0 && "text-red-600")}>{inr(p.outstanding)}</div></div>
             <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Last bill</div><div className="font-extrabold">{fmtDate(p.lastOrderAt)}</div></div>
             <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Last bill value</div><div className="font-extrabold">{p.lastOrderTotal ? inr(p.lastOrderTotal) : "—"}</div></div>
           </div>
@@ -250,6 +250,7 @@ export function Products() {
   const [view, setView] = useState<Doc | null>(null);
   const [edit, setEdit] = useState<Doc | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
+  const [bulkGstBusy, setBulkGstBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [cat, setCat] = useState("all");
   const [mfg, setMfg] = useState("all");
@@ -264,6 +265,42 @@ export function Products() {
   const cats = useMemo(() => [...new Set((data ?? []).map((p) => p.category).filter(Boolean))].sort(), [data]);
   const mfgs = useMemo(() => [...new Set((data ?? []).map((p) => p.company).filter(Boolean))].sort(), [data]);
   const rows = (data ?? []).filter((p) => (cat === "all" || p.category === cat) && (mfg === "all" || p.company === mfg));
+  const nonFiveGstCount = useMemo(
+    () => (data ?? []).filter((p) => p.name && (Number(p.gstPct) !== 5 || Number(p.purchaseGstPct) !== 5)).length,
+    [data],
+  );
+  const setAllProductsGst5 = async () => {
+    const targets = (data ?? []).filter((p) => p.name && (Number(p.gstPct) !== 5 || Number(p.purchaseGstPct) !== 5));
+    if (!targets.length) {
+      setToast("All products are already set to 5% GST");
+      return;
+    }
+    if (!window.confirm(`Set Sale GST & Purchase GST to 5% for ${targets.length} product(s)?`)) return;
+    setBulkGstBusy(true);
+    try {
+      for (let i = 0; i < targets.length; i += 400) {
+        const chunk = targets.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const p of chunk) {
+          batch.update(doc(db, "products", p.id), {
+            gstPct: 5,
+            purchaseGstPct: 5,
+            ...(typeof p.ptr !== "number" ? { ptr: Number(p.ptr) || 0 } : {}),
+            ...(typeof p.netRate !== "number" ? { netRate: Number(p.netRate) || 0 } : {}),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+      invalidate("products");
+      refresh();
+      setToast(`GST set to 5% for ${targets.length} product(s)`);
+    } catch (e: unknown) {
+      setToast(e instanceof Error ? e.message : "Failed to update GST");
+    } finally {
+      setBulkGstBusy(false);
+    }
+  };
   const toggleSaleBlock = async (p: Doc) => {
     const next = !p.saleBlocked;
     await updateDoc(doc(db, "products", p.id), { saleBlocked: next, updatedAt: serverTimestamp() });
@@ -312,6 +349,10 @@ export function Products() {
     <>
       <PageHeader title="Products" icon={Package} tone="sky" subtitle="Product master — PTR = MRP − retail margin, PTS = PTR − wholesale margin"
         actions={<>
+          <button className="btn-ghost" disabled={bulkGstBusy || !(data ?? []).length} onClick={setAllProductsGst5}>
+            <Percent className="size-4 text-emerald-600" />
+            {bulkGstBusy ? "Setting GST 5%…" : nonFiveGstCount > 0 ? `Set all GST 5% (${nonFiveGstCount})` : "All GST 5%"}
+          </button>
           <button className="btn-ghost" onClick={() => setControlsOpen(true)}><ShieldBan className="size-4 text-rose-600" /> Sale visibility / block</button>
           <button className="btn-primary" onClick={() => openForm("product")}><Package className="size-4" /> New product</button>
         </>} />
@@ -357,7 +398,7 @@ export function Products() {
         {edit && (
           <form action={save} className="grid grid-cols-2 gap-4">
             {[["mrp", "MRP"], ["ptr", "PTR (retail)"], ["pts", "PTS (sales)"], ["netRate", "Net rate"], ["gstPct", "GST %"], ["stock", "Stock"]].map(([k, l]) => (
-              <label key={k}><span className="label">{l}</span><input name={k} type="number" step="0.01" defaultValue={edit[k]} className="input" /></label>
+              <label key={k}><span className="label">{l}</span><input name={k} type="number" step="0.01" defaultValue={k === "gstPct" ? (edit[k] ?? 5) : edit[k]} className="input" /></label>
             ))}
             <button className="btn-primary col-span-2 mt-2">Save rates</button>
           </form>
@@ -571,7 +612,7 @@ export function Doctors() {
   };
   const rows = (data ?? []).filter((d) => d.active !== false);
   const cols: Column<Doc>[] = [
-    { key: "name", label: "Doctor", render: (d) => <div className="flex items-center gap-3"><Avatar name={d.name} size={32} /><div><div className="font-semibold">{d.name}</div><div className="text-xs text-muted">{d.code || d.degree}</div></div></div> },
+    { key: "name", label: "Doctor", render: (d) => <div className="flex items-center gap-3"><Avatar name={d.name} size={32} /><span><span className="font-semibold">{d.name}</span>{d.code || d.degree ? <span className="ml-1 text-xs text-muted">({d.code || d.degree})</span> : null}</span></div> },
     { key: "areaName", label: "Area" },
     {
       key: "relatedPartyName",
@@ -634,34 +675,322 @@ export function Doctors() {
   );
 }
 
-// =========================================================== Doctor commission rules
+// =========================================================== Doctor commission rules (Doctor → Associated Party → Configured Products)
 export function Commission() {
   const rules = useCollection("doctorCommissions");
   const doctors = useCollection("doctors");
   const products = useCollection("products");
   const parties = useCollection("parties");
-  const dMap = byId(doctors.data), pMap = byId(products.data), ptMap = byId(parties.data);
-  const ready = rules.data && doctors.data && products.data && parties.data;
-  const rows = useMemo(() => (ready ? rules.data!.map((r): Doc => ({ ...r, doctor: dMap.get(r.drCode)?.name ?? r.doctorName ?? r.drCode, party: ptMap.get(r.partyId)?.name ?? r.partyId, product: pMap.get(r.productId)?.name ?? r.productId })) : null),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ready]);
-  const avg = rows?.length ? rows.reduce((s, r) => s + Number(r.pct), 0) / rows.length : 0;
+  const [drId, setDrId] = useState("");
+  const [partyId, setPartyId] = useState("");
+  const [newProdId, setNewProdId] = useState("");
+  const [newPct, setNewPct] = useState("");
+  const [editRuleId, setEditRuleId] = useState<string | null>(null);
+  const [editPct, setEditPct] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const pMap = useMemo(() => new Map((products.data ?? []).map((p) => [p.id, p])), [products.data]);
+  const ptMap = useMemo(() => new Map((parties.data ?? []).map((p) => [p.id, p])), [parties.data]);
+
+  const activeDoctors = useMemo(
+    () => (doctors.data ?? []).filter((d) => d.active !== false).sort((a, b) => String(a.name).localeCompare(String(b.name))),
+    [doctors.data],
+  );
+  const selectedDr = useMemo(() => activeDoctors.find((d) => d.id === drId) ?? null, [activeDoctors, drId]);
+
+  const linkedPartyIdsByDr = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    const add = (did: string, pid: string) => {
+      if (!did || !pid) return;
+      const set = map.get(did) ?? new Set<string>();
+      set.add(pid);
+      map.set(did, set);
+    };
+    for (const d of doctors.data ?? []) {
+      if (d.relatedPartyId) add(d.id, String(d.relatedPartyId));
+      if (Array.isArray(d.relatedPartyIds)) {
+        for (const pid of d.relatedPartyIds) if (pid) add(d.id, String(pid));
+      }
+    }
+    for (const p of parties.data ?? []) {
+      if (p.active !== false && p.relatedDoctorId) add(String(p.relatedDoctorId), p.id);
+    }
+    for (const r of rules.data ?? []) {
+      const dc = String(r.drCode ?? "");
+      const pid = String(r.partyId ?? "");
+      if (dc && pid) add(dc, pid);
+    }
+    return map;
+  }, [doctors.data, parties.data, rules.data]);
+
+  const drOpts = useMemo(
+    () => activeDoctors.map((d) => {
+      const count = linkedPartyIdsByDr.get(d.id)?.size ?? 0;
+      return {
+        id: d.id,
+        label: String(d.name ?? ""),
+        sub: [d.code, d.areaName, `${count} ${count === 1 ? "party" : "parties"}`, d.commissionPct ? `Default ${d.commissionPct}%` : ""].filter(Boolean).join(" · "),
+      };
+    }),
+    [activeDoctors, linkedPartyIdsByDr],
+  );
+
+  const associatedParties = useMemo(() => {
+    if (!drId) return [];
+    const ids = linkedPartyIdsByDr.get(drId) ?? new Set<string>();
+    const list: Doc[] = [];
+    for (const pid of ids) {
+      const pt = ptMap.get(pid);
+      if (pt && pt.active !== false) list.push(pt);
+    }
+    return list.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }, [drId, linkedPartyIdsByDr, ptMap]);
+
+  // Auto-select the associated party whenever a doctor has exactly one linked party.
+  useEffect(() => {
+    if (!drId) {
+      setPartyId("");
+      return;
+    }
+    if (associatedParties.length === 1) {
+      setPartyId(associatedParties[0].id);
+    } else if (!associatedParties.some((p) => p.id === partyId)) {
+      setPartyId("");
+    }
+    setNewProdId("");
+    setNewPct("");
+    setEditRuleId(null);
+  }, [drId, associatedParties, partyId]);
+
+  const partyOpts = useMemo(
+    () => associatedParties.map((p) => ({
+      id: p.id,
+      label: String(p.name ?? ""),
+      sub: [p.areaName, p.mrName].filter(Boolean).join(" · "),
+    })),
+    [associatedParties],
+  );
+
+  const ready = !!(rules.data && doctors.data && products.data && parties.data);
+  const configuredRows = useMemo(() => {
+    if (!ready || !drId || !partyId) return null;
+    return rules.data!
+      .filter((r) => (r.drCode === drId || (selectedDr?.code && r.drCode === selectedDr.code)) && r.partyId === partyId)
+      .map((r): Doc => {
+        const prod = pMap.get(r.productId);
+        return {
+          ...r,
+          product: prod?.name ?? r.productId ?? "—",
+          packing: prod?.packing ?? "",
+          company: prod?.company ?? "",
+        };
+      })
+      .sort((a, b) => String(a.product).localeCompare(String(b.product)));
+  }, [ready, drId, partyId, rules.data, selectedDr, pMap]);
+
+  const productOpts = useMemo(
+    () => (products.data ?? [])
+      .filter((p) => p.active !== false)
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)))
+      .map((p) => ({ id: p.id, label: String(p.name ?? ""), sub: [p.packing, p.company].filter(Boolean).join(" · ") })),
+    [products.data],
+  );
+
+  const saveRule = async (prodId: string, rawPct: string, existingDocId?: string) => {
+    if (!drId || !partyId || !prodId) return;
+    const pct = Math.max(0, Math.min(100, Number(rawPct) || 0));
+    setBusy(true);
+    try {
+      const ruleId = existingDocId || `${drId}__${partyId}__${prodId}`;
+      await setDoc(doc(db, "doctorCommissions", ruleId), {
+        drCode: drId,
+        doctorName: String(selectedDr?.name ?? ""),
+        partyId,
+        productId: prodId,
+        pct,
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+      notifyChanged("doctorCommissions");
+      setNewProdId("");
+      setNewPct("");
+      setEditRuleId(null);
+      setToast(`Saved ${pct}% commission for ${pMap.get(prodId)?.name ?? "product"}`);
+    } catch (e: unknown) {
+      setToast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteRule = async (r: Doc) => {
+    if (!confirm(`Remove commission rule for ${r.product}?`)) return;
+    setBusy(true);
+    try {
+      await deleteDoc(doc(db, "doctorCommissions", r.id));
+      notifyChanged("doctorCommissions");
+      setToast(`Removed rule for ${r.product}`);
+    } catch (e: unknown) {
+      setToast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const avg = configuredRows?.length
+    ? configuredRows.reduce((s, r) => s + (Number(r.pct) || 0), 0) / configuredRows.length
+    : (rules.data?.length ? rules.data.reduce((s, r) => s + (Number(r.pct) || 0), 0) / rules.data.length : 0);
+
   const cols: Column<Doc>[] = [
-    { key: "doctor", label: "Doctor", render: (r) => <span className="font-semibold">{r.doctor}</span> },
-    { key: "party", label: "Party" },
-    { key: "product", label: "Product" },
-    { key: "pct", label: "Commission %", align: "right", value: (r) => Number(r.pct), render: (r) => <Badge color={r.pct >= 50 ? "red" : r.pct >= 35 ? "amber" : "green"}>{r.pct}%</Badge> },
+    {
+      key: "product",
+      label: "Product",
+      render: (r) => (
+        <span>
+          <span className="font-semibold text-ink">{r.product}</span>
+          {(r.packing || r.company) && <span className="ml-1.5 text-xs text-muted">({[r.packing, r.company].filter(Boolean).join(" · ")})</span>}
+        </span>
+      ),
+    },
+    {
+      key: "pct",
+      label: "Commission %",
+      align: "right",
+      value: (r) => Number(r.pct) || 0,
+      render: (r) => editRuleId === r.id ? (
+        <div className="inline-flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+          <input
+            type="number"
+            step="0.01"
+            min={0}
+            max={100}
+            value={editPct}
+            onChange={(e) => setEditPct(e.target.value)}
+            className="w-20 rounded border border-brand-400 px-2 py-1 text-right text-xs font-bold tabular-nums outline-none"
+            autoFocus
+          />
+          <button type="button" disabled={busy} onClick={() => saveRule(r.productId, editPct, r.id)} className="rounded bg-emerald-600 p-1 text-white" title="Save"><Check className="size-3.5" /></button>
+        </div>
+      ) : (
+        <Badge color={r.pct >= 50 ? "red" : r.pct >= 35 ? "amber" : "green"}>{r.pct}%</Badge>
+      ),
+    },
+    {
+      key: "actions",
+      label: "",
+      align: "right",
+      render: (r) => (
+        <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className="rounded-lg p-1.5 text-muted hover:bg-brand-50 hover:text-brand-700"
+            onClick={() => { setEditRuleId(r.id); setEditPct(String(r.pct ?? 0)); }}
+            title="Edit commission %"
+          >
+            <Pencil className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            className="rounded-lg p-1.5 text-muted hover:bg-rose-50 hover:text-rose-600"
+            onClick={() => deleteRule(r)}
+            title="Delete rule"
+          >
+            <Trash2 className="size-3.5" />
+          </button>
+        </div>
+      ),
+    },
   ];
+
   return (
     <>
-      <PageHeader title="Commission" icon={Percent} tone="violet" subtitle="Doctor × party × product commission rules (DrCommisionMaster)" />
+      <PageHeader title="Commission" icon={Percent} tone="violet" subtitle="Select Doctor → Associated Party → View or configure Product commission %" />
+
+      <div className="mb-3 grid gap-3 rounded-2xl border border-line bg-white p-3.5 shadow-sm md:grid-cols-2">
+        <div>
+          <span className="label">1. Select Doctor *</span>
+          <SearchSelect
+            options={drOpts}
+            value={drId}
+            onChange={(v) => setDrId(v)}
+            placeholder="Search doctor name, code, area…"
+          />
+        </div>
+        <div>
+          <span className="label">
+            2. Associated Party {drId ? `(${associatedParties.length})` : ""}
+          </span>
+          <SearchSelect
+            options={partyOpts}
+            value={partyId}
+            onChange={setPartyId}
+            disabled={!drId}
+            clearable={associatedParties.length !== 1}
+            placeholder={!drId ? "Select a doctor first…" : associatedParties.length === 0 ? "No associated party found" : "Select associated party…"}
+          />
+        </div>
+      </div>
+
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        <StatCard label="Rules" value={rows?.length ?? 0} icon={Percent} tone="violet" />
-        <StatCard label="Doctors" value={new Set(rows?.map((r) => r.drCode)).size} icon={Stethoscope} tone="sky" delay={0.05} />
-        <StatCard label="Parties" value={new Set(rows?.map((r) => r.partyId)).size} icon={Store} tone="emerald" delay={0.1} />
+        <StatCard label={drId && partyId ? "Configured products" : "Total rules"} value={drId && partyId ? (configuredRows?.length ?? 0) : (rules.data?.length ?? 0)} icon={Package} tone="violet" />
+        <StatCard label={selectedDr ? "Dr. default %" : "Doctors"} value={selectedDr ? Number(selectedDr.commissionPct ?? 0) : activeDoctors.length} hint={selectedDr ? selectedDr.name : undefined} icon={Stethoscope} tone="sky" delay={0.05} />
+        <StatCard label="Associated parties" value={drId ? associatedParties.length : new Set((rules.data ?? []).map((r) => r.partyId)).size} icon={Store} tone="emerald" delay={0.1} />
         <StatCard label="Average %" value={Math.round(avg)} icon={Percent} tone="amber" delay={0.15} />
       </div>
-      <DataTable rows={rows} columns={cols} exportName="doctor_commission_rules" initialSort={{ key: "doctor", dir: "asc" }} pageSize={50} searchPlaceholder="Search doctor, party, product…" />
+
+      {!drId ? (
+        <Card className="py-12 text-center text-sm text-muted">
+          <Stethoscope className="mx-auto mb-2 size-7 text-slate-300" />
+          Select a <b>Doctor</b> above to see associated parties and configured product commission rules.
+        </Card>
+      ) : !partyId ? (
+        <Card className="py-12 text-center text-sm text-muted">
+          <Store className="mx-auto mb-2 size-7 text-slate-300" />
+          {associatedParties.length === 0
+            ? "No party is linked to this doctor yet. Link a party in Doctors or Parties first."
+            : `Select one of the ${associatedParties.length} associated parties above to view configured product commissions.`}
+        </Card>
+      ) : (
+        <>
+          <div className="mb-3 flex flex-wrap items-end gap-2 rounded-2xl border border-brand-200 bg-brand-50/30 p-3">
+            <div className="min-w-64 flex-1">
+              <span className="label">Add / Update Product Commission</span>
+              <SearchSelect options={productOpts} value={newProdId} onChange={setNewProdId} placeholder="Search product to configure…" />
+            </div>
+            <label className="w-32">
+              <span className="label">Commission %</span>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                max={100}
+                placeholder="0"
+                value={newPct}
+                onChange={(e) => setNewPct(e.target.value)}
+                className="input h-10 bg-white text-right font-bold tabular-nums"
+              />
+            </label>
+            <button
+              type="button"
+              disabled={busy || !newProdId}
+              onClick={() => saveRule(newProdId, newPct)}
+              className="btn-primary h-10 shrink-0"
+            >
+              <Plus className="size-4" /> Save rule
+            </button>
+          </div>
+          <DataTable
+            rows={configuredRows}
+            columns={cols}
+            exportName={`commission_${selectedDr?.name ?? drId}_${ptMap.get(partyId)?.name ?? partyId}`}
+            initialSort={{ key: "product", dir: "asc" }}
+            pageSize={50}
+            searchPlaceholder="Search configured products…"
+          />
+        </>
+      )}
+      <Toast message={toast} onDone={() => setToast(null)} />
     </>
   );
 }

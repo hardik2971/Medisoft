@@ -38,7 +38,7 @@ export function FormsProvider({ children }: { children: ReactNode }) {
       <Modal open={state?.kind === "order"} fullScreen onClose={close} title={state?.doc ? `Update order #${state.doc.orderNo}` : "Place order"} subtitle="Rates are applied from the product master by the server">
         {state?.kind === "order" && <OrderForm {...p} />}
       </Modal>
-      <Drawer open={state?.kind === "product"} onClose={close} width={680} title={state?.doc ? "Edit product" : "New product"} subtitle={state?.doc?.name ?? "Batches are added only through a purchase bill"}>
+      <Drawer open={state?.kind === "product"} onClose={close} width={740} title={state?.doc ? "Edit product" : "New product"} subtitle={state?.doc?.name ?? "Batches are added only through a purchase bill"}>
         {state?.kind === "product" && <ProductForm {...p} />}
       </Drawer>
       <Drawer open={state?.kind === "visit"} onClose={close} width={600} title="Add visit" subtitle="Doctor call on behalf of a salesman — ticks the day's tour plan">
@@ -675,9 +675,11 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
   const [v, setV] = useState({
     mrp: n0(p.mrp), rm: n0(p.retailMarginPct, 23.81), ptr: n0(p.ptr), wm: n0(p.wholesaleMarginPct, 10), pts: n0(p.pts),
     netRate: n0(p.netRate), purchaseRate: n0(p.purchaseRate), discountPct: n0(p.discountPct),
-    purchaseGstPct: n0(p.purchaseGstPct, n0(p.gstPct, 5)), gstPct: n0(p.gstPct, 5), landingCost: n0(p.landingCost),
+    gstPct: n0(p.gstPct, 5), landingCost: n0(p.landingCost),
   });
   const [transportPct, setTransportPct] = useState(1.5);
+  const [transportStr, setTransportStr] = useState("1.5");
+  const [numBuf, setNumBuf] = useState<Record<string, string>>({});
   const [blockedMrIds, setBlockedMrIds] = useState<string[]>(() => (Array.isArray(p.blockedMrIds) ? p.blockedMrIds.map(String) : []));
   const [landingManual, setLandingManual] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -694,15 +696,36 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
     }
     return x;
   });
-  const num = (k: keyof typeof v, label: string, hint?: ReactNode, step = "0.01") => (
-    <Field label={label} hint={hint}>
-      <input type="number" step={step} min={0} value={v[k] || v[k] === 0 ? v[k] : ""} onChange={(e) => { if (k === "landingCost") setLandingManual(true); upd(k, Number(e.target.value) || 0); }} className="input tabular-nums" />
-    </Field>
-  );
-  const gst = (k: "gstPct" | "purchaseGstPct", label: string) => (
-    <Field label={label}>
-      <select className="input" value={v[k]} onChange={(e) => upd(k, Number(e.target.value))}>{GST_SLABS.map((g) => <option key={g} value={g}>{g}%</option>)}</select>
-    </Field>
+  const num = (k: keyof typeof v, label: string, hint?: ReactNode, step = "0.01", titleHint?: string) => {
+    const shown = numBuf[k] !== undefined ? numBuf[k] : (v[k] ? String(v[k]) : "");
+    return (
+      <label className="block" title={titleHint}>
+        <span className="label">{label}</span>
+        <input
+          type="number"
+          step={step}
+          min={0}
+          value={shown}
+          placeholder="0"
+          onChange={(e) => {
+            const raw = e.target.value;
+            setNumBuf((b) => ({ ...b, [k]: raw }));
+            if (k === "landingCost") setLandingManual(true);
+            const parsed = raw.trim() === "" ? 0 : Number(raw);
+            if (Number.isFinite(parsed)) upd(k, parsed);
+          }}
+          onBlur={() => setNumBuf((b) => { const next = { ...b }; delete next[k]; return next; })}
+          className="input h-9 py-1 text-sm tabular-nums"
+        />
+        {hint && <span className="mt-0.5 block text-[10px] leading-tight text-muted">{hint}</span>}
+      </label>
+    );
+  };
+  const gst = (k: "gstPct", label: string) => (
+    <label className="block">
+      <span className="label">{label}</span>
+      <select className="input h-9 py-1 text-sm" value={v[k]} onChange={(e) => upd(k, Number(e.target.value))}>{GST_SLABS.map((g) => <option key={g} value={g}>{g}%</option>)}</select>
+    </label>
   );
   const marginPts = v.pts - v.landingCost;
 
@@ -716,7 +739,7 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
       const data = {
         name, nameLower: name.toLowerCase(), company: s("company"), packing: s("packing"), category: s("category"), hsn: s("hsn"), drugName: s("drugName"),
         mrp: v.mrp, retailMarginPct: v.rm, ptr: v.ptr, wholesaleMarginPct: v.wm, pts: v.pts, netRate: v.netRate,
-        purchaseRate: v.purchaseRate, discountPct: v.discountPct, purchaseGstPct: v.purchaseGstPct, gstPct: v.gstPct, landingCost: v.landingCost,
+        purchaseRate: v.purchaseRate, discountPct: v.discountPct, purchaseGstPct: v.gstPct, gstPct: v.gstPct, landingCost: v.landingCost,
         minStock: Number(s("minStock")) || 0, active: f.get("active") !== null, saleBlocked: f.get("saleBlocked") !== null, blockedMrIds, updatedAt: serverTimestamp(),
       };
       let savedId = initial?.id as string | undefined;
@@ -729,62 +752,82 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
   };
 
   return (
-    <form onSubmit={(e) => { e.preventDefault(); submit(new FormData(e.currentTarget)); }} className="space-y-6">
-      <Section title="Product">
-        <Field label="Product name *" span={2}><input name="name" defaultValue={p.name} className="input" autoFocus={!initial} /></Field>
-        <Field label="Manufacturer"><input name="company" defaultValue={p.company} className="input" /></Field>
-        <Field label="Packing"><input name="packing" defaultValue={p.packing} className="input" placeholder="10*10, 100ML, INJ…" /></Field>
-        <Field label="Category">
-          <select name="category" defaultValue={p.category ?? ""} className="input">
-            <option value="">—</option>
-            {(cats.data ?? []).map((c) => String(c.name)).sort().map((c) => <option key={c}>{c}</option>)}
-          </select>
-        </Field>
-        <Field label="HSN code"><input name="hsn" defaultValue={p.hsn} className="input" /></Field>
-        <Field label="Composition / drug name" span={2}><input name="drugName" defaultValue={p.drugName} className="input" /></Field>
-      </Section>
-      <Section title="Sale rates">
-        {num("mrp", "MRP *")}
-        {num("rm", "Retail margin %", "PTR = MRP − retail margin (default 23.81 %)")}
-        {num("ptr", "PTR (price to retailer)")}
-        {num("wm", "Wholesale margin %", "PTS = PTR − wholesale margin (default 10 %)")}
-        {num("pts", "PTS (price to stockist)")}
-        {num("netRate", "Net rate")}
-        {gst("gstPct", "Sale GST")}
-        <Field label="Min stock alert"><input name="minStock" type="number" min={0} defaultValue={p.minStock || ""} className="input" /></Field>
-      </Section>
-      <Section title="Purchase & cost">
-        {num("purchaseRate", "Purchase rate")}
-        {num("discountPct", "Purchase discount %")}
-        {gst("purchaseGstPct", "Purchase GST")}
-        <Field label="Transport % (for landing)">
-          <input
-            type="number"
-            step="0.1"
-            min={0}
-            value={transportPct}
-            onChange={(e) => {
-              const tp = Math.max(0, Number(e.target.value) || 0);
-              setTransportPct(tp);
-              if (!landingManual) setV((x) => ({ ...x, landingCost: r2(x.purchaseRate * (1 - x.discountPct / 100) * (1 + tp / 100)) }));
-            }}
-            className="input tabular-nums"
-          />
-        </Field>
-        {num("landingCost", "Landing cost", landingManual ? <button type="button" className="text-brand-700 underline" onClick={() => { setLandingManual(false); setV((x) => ({ ...x, landingCost: r2(x.purchaseRate * (1 - x.discountPct / 100) * (1 + transportPct / 100)) })); }}>Auto-calculate</button> : `Purchase cost + ${transportPct}% transport (no GST)`)}
-        <div className="grid grid-cols-3 gap-3 sm:col-span-2">
-          <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Stock</div><div className="font-extrabold">{p.stock ?? 0}</div></div>
-          <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Margin on PTS</div><div className={clsx("font-extrabold", marginPts < 0 && "text-rose-600")}>{inr(marginPts)}</div></div>
-          <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Margin %</div><div className="font-extrabold">{v.pts > 0 ? ((marginPts / v.pts) * 100).toFixed(1) : "—"}%</div></div>
+    <form onSubmit={(e) => { e.preventDefault(); submit(new FormData(e.currentTarget)); }} className="space-y-3.5">
+      <div>
+        <div className="mb-1.5 text-[10.5px] font-extrabold tracking-[0.12em] text-brand-700 uppercase">Product</div>
+        <div className="grid gap-2 sm:grid-cols-12">
+          <label className="sm:col-span-6"><span className="label">Product name *</span><input name="name" defaultValue={p.name} className="input h-9 py-1 text-sm" autoFocus={!initial} /></label>
+          <label className="sm:col-span-3"><span className="label">Manufacturer</span><input name="company" defaultValue={p.company} className="input h-9 py-1 text-sm" /></label>
+          <label className="sm:col-span-3"><span className="label">Packing</span><input name="packing" defaultValue={p.packing} className="input h-9 py-1 text-sm" placeholder="10*10, 100ML" /></label>
+          <label className="sm:col-span-3"><span className="label">Category</span>
+            <select name="category" defaultValue={p.category ?? ""} className="input h-9 py-1 text-sm">
+              <option value="">—</option>
+              {(cats.data ?? []).map((c) => String(c.name)).sort().map((c) => <option key={c}>{c}</option>)}
+            </select>
+          </label>
+          <label className="sm:col-span-2"><span className="label">HSN</span><input name="hsn" defaultValue={p.hsn} className="input h-9 py-1 text-sm" /></label>
+          <label className="sm:col-span-7"><span className="label">Composition / drug name</span><input name="drugName" defaultValue={p.drugName} className="input h-9 py-1 text-sm" /></label>
         </div>
-        <label className="flex items-center gap-2 text-sm font-semibold sm:col-span-2"><input type="checkbox" name="active" defaultChecked={p.active !== false} className="size-4 accent-emerald-500" /> Active (shown in MR app)</label>
-        <label className="flex items-center gap-2 text-sm font-semibold text-rose-700 sm:col-span-2"><input type="checkbox" name="saleBlocked" defaultChecked={p.saleBlocked === true} className="size-4 accent-rose-500" /> Block from sale globally (hide from Admin &amp; MR app sales)</label>
+      </div>
+
+      <div>
+        <div className="mb-1.5 text-[10.5px] font-extrabold tracking-[0.12em] text-brand-700 uppercase">Sale rates</div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {num("mrp", "MRP *")}
+          {num("rm", "Retail %", undefined, "0.01", "PTR = MRP − retail margin (default 23.81%)")}
+          {num("ptr", "PTR")}
+          {num("wm", "Wholesale %", undefined, "0.01", "PTS = PTR − wholesale margin (default 10%)")}
+          {num("pts", "PTS")}
+          {num("netRate", "Net rate")}
+          {gst("gstPct", "GST %")}
+          <label className="block"><span className="label">Min stock</span><input name="minStock" type="number" min={0} placeholder="0" defaultValue={p.minStock || ""} className="input h-9 py-1 text-sm tabular-nums" /></label>
+        </div>
+      </div>
+
+      <div>
+        <div className="mb-1.5 text-[10.5px] font-extrabold tracking-[0.12em] text-brand-700 uppercase">Purchase &amp; cost</div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {num("purchaseRate", "Purchase rate")}
+          {num("discountPct", "Pur. disc %")}
+          <label className="block">
+            <span className="label">Transport %</span>
+            <input
+              type="number"
+              step="0.1"
+              min={0}
+              value={transportStr}
+              placeholder="0"
+              onChange={(e) => {
+                const raw = e.target.value;
+                setTransportStr(raw);
+                const parsed = raw.trim() === "" ? 0 : Number(raw);
+                if (!Number.isFinite(parsed)) return;
+                const tp = Math.max(0, parsed);
+                setTransportPct(tp);
+                if (!landingManual) setV((x) => ({ ...x, landingCost: r2(x.purchaseRate * (1 - x.discountPct / 100) * (1 + tp / 100)) }));
+              }}
+              onBlur={() => setTransportStr((s) => (s.trim() === "" ? "" : String(transportPct)))}
+              className="input h-9 py-1 text-sm tabular-nums"
+            />
+          </label>
+          {num("landingCost", "Landing cost", landingManual ? <button type="button" className="text-brand-700 underline" onClick={() => { setLandingManual(false); setNumBuf((b) => { const next = { ...b }; delete next.landingCost; return next; }); setV((x) => ({ ...x, landingCost: r2(x.purchaseRate * (1 - x.discountPct / 100) * (1 + transportPct / 100)) })); }}>Auto</button> : `+${transportPct}% trp`, "0.01", "Purchase rate + Transport %")}
+        </div>
+
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-line bg-slate-50/80 px-3 py-2 text-xs">
+          <span><span className="text-muted">Stock:</span> <b className="text-ink">{p.stock ?? 0}</b></span>
+          <span><span className="text-muted">PTS Margin:</span> <b className={marginPts < 0 ? "text-rose-600" : "text-emerald-700"}>{inr(marginPts)} ({v.pts > 0 ? ((marginPts / v.pts) * 100).toFixed(1) : "—"}%)</b></span>
+          <div className="ml-auto flex flex-wrap items-center gap-4">
+            <label className="flex cursor-pointer items-center gap-1.5 font-semibold"><input type="checkbox" name="active" defaultChecked={p.active !== false} className="size-3.5 accent-emerald-500" /> Active (MR app)</label>
+            <label className="flex cursor-pointer items-center gap-1.5 font-semibold text-rose-700"><input type="checkbox" name="saleBlocked" defaultChecked={p.saleBlocked === true} className="size-3.5 accent-rose-500" /> Block from sale</label>
+          </div>
+        </div>
+
         {m.salesmen.length > 0 && (
-          <div className="rounded-xl border border-line bg-slate-50/70 p-3 sm:col-span-2">
-            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-extrabold text-muted uppercase">
-              <ShieldBan className="size-3.5 text-rose-600" /> Hide / Block for specific salesmen
+          <div className="mt-2 rounded-xl border border-line bg-slate-50/70 p-2.5">
+            <div className="mb-1 flex items-center gap-1.5 text-[10.5px] font-extrabold text-muted uppercase">
+              <ShieldBan className="size-3 text-rose-600" /> Hide / Block for specific salesmen
             </div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1">
               {m.salesmen.map((u) => {
                 const blocked = blockedMrIds.includes(u.id);
                 return (
@@ -792,7 +835,7 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
                     key={u.id}
                     type="button"
                     onClick={() => setBlockedMrIds((cur) => (cur.includes(u.id) ? cur.filter((x) => x !== u.id) : [...cur, u.id]))}
-                    className={clsx("rounded-lg border px-2.5 py-1 text-xs font-semibold transition", blocked ? "border-rose-300 bg-rose-50 text-rose-700" : "border-line bg-white text-muted hover:bg-slate-50")}
+                    className={clsx("rounded-md border px-2 py-0.5 text-[11px] font-semibold transition", blocked ? "border-rose-300 bg-rose-50 text-rose-700" : "border-line bg-white text-muted hover:bg-slate-50")}
                   >
                     {blocked ? `Blocked: ${u.name}` : u.name}
                   </button>
@@ -801,7 +844,7 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
             </div>
           </div>
         )}
-      </Section>
+      </div>
       <Footer busy={busy} label={initial ? "Save product" : "Add product"} onClose={onClose} error={err} />
     </form>
   );
@@ -813,6 +856,7 @@ interface Line {
   qty: number;
   free: number;
   discPct: number;
+  gstPct?: number;
   rate?: number;
   customRate?: boolean;
   ptrToNet?: boolean;
@@ -855,6 +899,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           qty: i.qty,
           free: i.free ?? 0,
           discPct: i.discPct ?? 0,
+          gstPct: i.gstPct != null ? Number(i.gstPct) : undefined,
           rate: i.customRate || initial?.rateType === "custom" ? Number(i.rate) || undefined : undefined,
           customRate: !!i.customRate || initial?.rateType === "custom",
           ptrToNet: !!i.ptrToNet,
@@ -867,13 +912,23 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   );
   const [remarks, setRemarks] = useState<string>(initial?.remarks ?? startDraft?.remarks ?? "");
   const [picker, setPicker] = useState("");
+  const [prodFilter, setProdFilter] = useState("all");
+  const [extraProds, setExtraProds] = useState<Doc[]>([]);
+  const [newProdOpen, setNewProdOpen] = useState(false);
+  const [histOpen, setHistOpen] = useState(true);
+  const [draftsOpen, setDraftsOpen] = useState(false);
+  const [openLineHist, setOpenLineHist] = useState<Record<string, boolean>>({});
   const [past, setPast] = useState<Doc[] | null>(null);
   const [drPast, setDrPast] = useState<Doc[]>([]);
   const [extraHist, setExtraHist] = useState<Record<string, Doc>>({});
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const party = m.parties.find((p) => p.id === partyId);
-  const prodMap = useMemo(() => new Map(m.products.map((p) => [p.id, p])), [m.products]);
+  const allProducts = useMemo(() => {
+    const ids = new Set(m.products.map((p) => p.id));
+    return [...m.products, ...extraProds.filter((p) => !ids.has(p.id))];
+  }, [m.products, extraProds]);
+  const prodMap = useMemo(() => new Map(allProducts.map((p) => [p.id, p])), [allProducts]);
   const batchExpiryMs = (b: Doc): number => {
     const lbl = fmtExpiry(b.expiryLabel, b.expiry);
     const mt = /^(\d{2})\/(\d{2})$/.exec(lbl);
@@ -1020,12 +1075,20 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     return base;
   };
   const saleProducts = useMemo(
-    () => m.products.filter((p) => isProductSaleAllowed(p, saleControls, mrId || undefined)),
-    [m.products, saleControls, mrId],
+    () => allProducts.filter((p) => isProductSaleAllowed(p, saleControls, mrId || undefined)),
+    [allProducts, saleControls, mrId],
+  );
+  const prodCompanies = useMemo(
+    () => [...new Set(saleProducts.map((p) => String(p.company ?? "").trim()).filter(Boolean))].sort(),
+    [saleProducts],
+  );
+  const filteredSaleProducts = useMemo(
+    () => (prodFilter === "all" ? saleProducts : saleProducts.filter((p) => String(p.company ?? "").trim() === prodFilter)),
+    [saleProducts, prodFilter],
   );
   const productOpts = useMemo<Opt[]>(
     () =>
-      saleProducts.map((p) => {
+      filteredSaleProducts.map((p) => {
         const lr = lastRateInfo(p.id);
         const mrpVal = Number(p.mrp) || 0;
         const rateTag = lr.from === "last" && lr.rate > 0
@@ -1038,14 +1101,18 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
         };
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  [saleProducts, batchesByProd, rateType, ptrToNet, past, drPast, extraHist, party?.scheme]);
+  [filteredSaleProducts, batchesByProd, rateType, ptrToNet, past, drPast, extraHist, party?.scheme]);
 
   const blocked = party?.approval === "pending" ? "This party is awaiting admin approval — approve it from Parties first." : party?.approval === "rejected" ? "This party was rejected." : null;
-  const calc = (l: Line) => {
+  const lineGstOf = (l: Line) => {
+    if (l.gstPct != null) return l.gstPct;
     const p = prodMap.get(l.productId);
+    return p?.gstPct != null ? Number(p.gstPct) : 5;
+  };
+  const calc = (l: Line) => {
     const gross = l.qty * lineRateOf(l);
     const taxable = gross - (gross * l.discPct) / 100;
-    return { taxable, gst: (taxable * (Number(p?.gstPct) || 0)) / 100 };
+    return { taxable, gst: (taxable * lineGstOf(l)) / 100 };
   };
   const totals = lines.reduce((a, l) => { const c = calc(l); return { taxable: a.taxable + c.taxable, gst: a.gst + c.gst }; }, { taxable: 0, gst: 0 });
 
@@ -1088,7 +1155,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
       const idx = ls.findIndex((l) => l.productId === productId);
       const nextLine: Line = idx >= 0
         ? { ...ls[idx], qty, free: usePtrToNet ? 0 : free, ...(hasPrev && !ls[idx].customRate ? { customRate: true, rate: prev.rate, ptrToNet: false } : {}) }
-        : { productId, qty, free: effFree, discPct: Number(party?.discountPct) || 0, customRate: isCustom, rate: nr, ptrToNet: usePtrToNet };
+        : { productId, qty, free: effFree, discPct: Number(party?.discountPct) || 0, gstPct: prod.gstPct != null ? Number(prod.gstPct) : 5, customRate: isCustom, rate: nr, ptrToNet: usePtrToNet };
       return [nextLine, ...ls.filter((l) => l.productId !== productId)];
     });
     setPicker("");
@@ -1164,6 +1231,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           qty: Math.max(1, Number(l.qty) || 1),
           free: l.freeStr === "" ? 0 : Math.max(0, Number(l.free) || 0),
           discPct: l.discStr === "" ? 0 : Math.min(100, Math.max(0, Number(l.discPct) || 0)),
+          gstPct: lineGstOf(l),
           ...(useCustom ? { customRate: true, rate: lineRateOf(l) } : {}),
           ...(!useCustom && (ptrToNet || l.ptrToNet) ? { ptrToNet: true } : {}),
           ...(l.batchId ? { batchId: l.batchId } : {}),
@@ -1185,7 +1253,27 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     } catch (e: any) { setErr(e.message); setBusy(false); }
   };
 
+  const handleNewProductSaved = async (pid: string) => {
+    setNewProdOpen(false);
+    const snap = await getDoc(doc(db, "products", pid));
+    const p = snap.exists() ? ({ id: snap.id, ...snap.data() } as Doc) : null;
+    if (p) {
+      setExtraProds((cur) => [...cur.filter((x) => x.id !== p.id), p]);
+      if (prodFilter !== "all" && String(p.company ?? "").trim() !== prodFilter) setProdFilter("all");
+      if (partyId && isProductSaleAllowed(p, saleControls, mrId || undefined)) {
+        const r = ptrToNet
+          ? (ptrAdjustedNet(p) || Number(p.netRate) || 0)
+          : (rateType === "pts" ? Number(p.pts) || 0 : rateType === "retail" ? Number(p.ptr) || 0 : Number(p.netRate) || 0);
+        setLines((ls) => [
+          { productId: pid, qty: 1, free: schemeFree(1), discPct: Number(party?.discountPct) || 0, gstPct: p.gstPct != null ? Number(p.gstPct) : 5, customRate: rateType === "custom", rate: rateType === "custom" ? (Number(p.mrp) || 0) : (r || undefined), ptrToNet },
+          ...ls.filter((l) => l.productId !== pid),
+        ]);
+      }
+    }
+  };
+
   return (
+    <>
     <form
       onSubmit={(e) => { e.preventDefault(); submit(); }}
       onKeyDown={(e) => {
@@ -1196,29 +1284,28 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           if (idx >= 0 && idx + 1 < els.length) els[idx + 1].focus();
         }
       }}
-      className="space-y-3.5"
+      className="space-y-2.5"
     >
-      <div className="grid gap-2.5 sm:grid-cols-2">
-        <Field label="Party *" span={2}><SearchSelect options={m.partyOpts} value={partyId} onChange={(v) => { setPartyId(v); const np = m.parties.find((x) => x.id === v); if (!initial) { setLines([]); setMrId(np?.mrId || ""); } }} placeholder="Search party / chemist…" /></Field>
-        {party && (
-          <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="grid grid-cols-3 gap-2 sm:col-span-2">
-            <div className="rounded-lg bg-rose-50 px-2.5 py-2"><div className="text-[11px] text-rose-700">Outstanding</div><div className="text-sm font-extrabold">{inr(party.outstanding)}</div></div>
-            <div className="rounded-lg bg-slate-50 px-2.5 py-2"><div className="text-[11px] text-muted">Last bill</div><div className="text-sm font-extrabold">{fmtDate(party.lastOrderAt)}</div></div>
-            <div className="rounded-lg bg-slate-50 px-2.5 py-2"><div className="text-[11px] text-muted">Discount · Scheme</div><div className="text-sm font-extrabold">{party.discountPct || 0}% · {party.scheme || "—"}</div></div>
-          </motion.div>
-        )}
-        {blocked && <div className="rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800 sm:col-span-2">{blocked}</div>}
-        <Field label={party?.mrId ? `Salesman (Party default: ${party.mrName || "Assigned"})` : "Salesman"}>
-          <select className="input" value={mrId} onChange={(e) => setMrId(e.target.value)}>
+      {/* Compact Header Row: Party + Salesman + Date + Rate */}
+      <div className="grid gap-2 md:grid-cols-12 md:items-end">
+        <div className="md:col-span-5">
+          <span className="label">Party *</span>
+          <SearchSelect options={m.partyOpts} value={partyId} onChange={(v) => { setPartyId(v); const np = m.parties.find((x) => x.id === v); if (!initial) { setLines([]); setMrId(np?.mrId || ""); } }} placeholder="Search party / chemist…" />
+        </div>
+        <label className="md:col-span-3">
+          <span className="label truncate">{party?.mrId ? `Salesman (${party.mrName || "Default"})` : "Salesman"}</span>
+          <select className="input h-10 py-1.5 text-sm" value={mrId} onChange={(e) => setMrId(e.target.value)}>
             <option value="">{party?.mrId ? `Party salesman (${party.mrName || "Assigned"})` : "— Admin (me) —"}</option>
             {m.salesmen.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select>
-        </Field>
-        <Field label="Bill date">
+        </label>
+        <label className="md:col-span-2">
+          <span className="label">Bill date</span>
           <DateInput value={billDate} onChange={(v) => v && setBillDate(v)} required />
-        </Field>
-        <Field label="Rate" span={2}>
-          <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1" role="radiogroup" aria-label="Rate type">
+        </label>
+        <div className="md:col-span-2">
+          <span className="label">Rate</span>
+          <div className="grid h-10 grid-cols-3 gap-0.5 rounded-xl bg-slate-100 p-1" role="radiogroup" aria-label="Rate type">
             {RATE_TYPES.map(([v, l], idx) => (
               <button
                 type="button"
@@ -1235,55 +1322,96 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                     (e.currentTarget.parentElement?.children[nextIdx] as HTMLElement | undefined)?.focus();
                   }
                 }}
-                className={clsx("rounded-lg py-2 text-sm font-bold transition", !ptrToNet && rateType === v ? "bg-white text-brand-700 shadow" : "text-muted")}
+                className={clsx("rounded-lg text-xs font-bold transition", !ptrToNet && rateType === v ? "bg-white text-brand-700 shadow-sm" : "text-muted hover:text-ink")}
               >
                 {l}
               </button>
             ))}
           </div>
-          {party?.rateType === "retail" && sch && (
-            <button
-              type="button"
-              onClick={() => togglePtrToNet(!ptrToNet)}
-              className={clsx(
-                "mt-2 flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold transition",
-                ptrToNet ? "border-brand-400 bg-brand-50 text-brand-700 shadow-sm" : "border-line bg-white text-muted hover:border-brand-200 hover:text-ink",
-              )}
-            >
-              <span>Convert PTR + scheme ({party.scheme}) → Net</span>
-              <span className={clsx("rounded-full px-2 py-0.5 text-[10px]", ptrToNet ? "bg-brand-600 text-white" : "bg-slate-100 text-muted")}>{ptrToNet ? "Active · Free 0" : "Off"}</span>
-            </button>
-          )}
-        </Field>
+        </div>
       </div>
 
-      {partyId && (
-        <div>
-          <div className="mb-2 flex items-center gap-2 text-[11px] font-extrabold tracking-[0.14em] text-brand-700 uppercase"><History className="size-3.5" /> Product last history · click to add</div>
-          {past === null ? <div className="shimmer h-10 rounded-xl" /> : past.length ? (
-            <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-              {past.filter((h) => {
-                const p = prodMap.get(h.productId);
-                return !!p && isProductSaleAllowed(p, saleControls, mrId || undefined);
-              }).map((h) => {
-                const e = h.entries?.[0];
-                const inOrder = lines.some((l) => l.productId === h.productId);
-                return (
-                  <button type="button" tabIndex={-1} key={h.id} onClick={() => add(h.productId, e?.qty ?? 1, e?.free ?? 0)}
-                    className={clsx("rounded-full border px-3 py-1 text-xs font-semibold transition", inOrder ? "border-brand-300 bg-brand-50 text-brand-700" : "border-line bg-white hover:border-brand-300 hover:bg-brand-50")}>
-                    {h.productName} <span className="text-muted">· {e ? `${e.qty}${e.free ? "+" + e.free : ""} @ ${inr(e.rate)} on ${fmtDate(e.date)}` : ""}</span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : <div className="text-sm text-muted">No previous purchases for this party.</div>}
+      {/* Slim Party Strip (replaces 3-card block) */}
+      {(party || blocked) && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-line bg-slate-50/80 px-3 py-1.5 text-xs">
+          {party && (
+            <>
+              <span><span className="text-muted">Outstanding:</span> <b className={Number(party.outstanding) < 0 ? "text-red-600" : Number(party.outstanding) > 0 ? "text-rose-700" : "text-emerald-700"}>{inr(party.outstanding)}</b></span>
+              <span><span className="text-muted">Last bill:</span> <b className="text-ink">{fmtDate(party.lastOrderAt)}</b></span>
+              <span><span className="text-muted">Disc · Scheme:</span> <b className="text-ink">{party.discountPct || 0}% · {party.scheme || "—"}</b></span>
+              {party.rateType === "retail" && sch && (
+                <button
+                  type="button"
+                  onClick={() => togglePtrToNet(!ptrToNet)}
+                  className={clsx(
+                    "ml-auto inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-0.5 text-[11px] font-bold transition",
+                    ptrToNet ? "border-brand-400 bg-brand-50 text-brand-700" : "border-line bg-white text-muted hover:text-ink",
+                  )}
+                >
+                  <span>PTR + {party.scheme} → Net</span>
+                  <span className={clsx("rounded-full px-1.5 py-0.2 text-[10px]", ptrToNet ? "bg-brand-600 text-white" : "bg-slate-100 text-muted")}>{ptrToNet ? "On" : "Off"}</span>
+                </button>
+              )}
+            </>
+          )}
+          {blocked && <span className="font-semibold text-amber-800">{blocked}</span>}
         </div>
       )}
 
+      {partyId && (() => {
+        const visiblePast = (past ?? []).filter((h) => {
+          const p = prodMap.get(h.productId);
+          return !!p && isProductSaleAllowed(p, saleControls, mrId || undefined);
+        });
+        return (
+          <div className="rounded-xl border border-line/80 bg-white px-2.5 py-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <button type="button" tabIndex={-1} onClick={() => setHistOpen((v) => !v)} className="flex items-center gap-1.5 text-[11px] font-extrabold tracking-wide text-brand-700 uppercase">
+                <History className="size-3.5" />
+                Product last history {past !== null ? `(${visiblePast.length})` : ""} · click to add
+                <span className="text-muted">{histOpen ? "▾" : "▸"}</span>
+              </button>
+            </div>
+            {histOpen && (
+              past === null ? <div className="shimmer mt-1.5 h-7 rounded-lg" /> : visiblePast.length ? (
+                <div className="mt-1.5 flex max-h-20 flex-wrap gap-1 overflow-y-auto">
+                  {visiblePast.map((h) => {
+                    const e = h.entries?.[0];
+                    const inOrder = lines.some((l) => l.productId === h.productId);
+                    return (
+                      <button type="button" tabIndex={-1} key={h.id} onClick={() => add(h.productId, e?.qty ?? 1, e?.free ?? 0)}
+                        className={clsx("rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition", inOrder ? "border-brand-300 bg-brand-50 text-brand-700" : "border-line bg-slate-50/70 hover:border-brand-300 hover:bg-brand-50")}>
+                        {h.productName} <span className="text-muted">· {e ? `${e.qty}${e.free ? "+" + e.free : ""} @ ${inr(e.rate)} · ${fmtDate(e.date)}` : ""}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : <div className="mt-1 text-xs text-muted">No previous purchases for this party.</div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Single Compact Products Filter + Search + New Product Bar */}
       <div>
-        <div className="mb-2 text-[11px] font-extrabold tracking-[0.14em] text-brand-700 uppercase">Products</div>
-        <SearchSelect options={productOpts} value={picker} onChange={(v) => add(v)} placeholder="Search product to add…" clearable={false} disabled={!partyId} />
-        <div className="mt-2 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-brand-200 bg-brand-50/30 p-2">
+          <select
+            className="input h-9 w-full py-1 text-xs font-semibold sm:w-44"
+            value={prodFilter}
+            onChange={(e) => setProdFilter(e.target.value)}
+            aria-label="Filter product by company"
+          >
+            <option value="all">All companies</option>
+            {prodCompanies.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+          <div className="min-w-60 flex-1">
+            <SearchSelect options={productOpts} value={picker} onChange={(v) => add(v)} placeholder="Search product to add…" clearable={false} disabled={!partyId} />
+          </div>
+          <button type="button" className="btn-primary h-9 shrink-0 px-3 text-xs" onClick={() => setNewProdOpen(true)}>
+            <PackagePlus className="size-3.5" /> New product
+          </button>
+        </div>
+        <div className="mt-1.5 space-y-1">
           <AnimatePresence initial={false}>
             {lines.map((l, i) => {
               const p = prodMap.get(l.productId);
@@ -1291,17 +1419,43 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
               const c = calc(l);
               const stockShown = totalStockOf(p);
               const mrpShown = Number(p?.mrp) || 0;
+              const infoText = [
+                p?.packing,
+                `${l.customRate || rateType === "custom" ? "Prev" : ptrToNet || l.ptrToNet ? `Net (${party?.scheme})` : (RATE_LABEL[rateType] ?? "Net")} ${inr(lineRateOf(l))}`,
+                mrpShown ? `MRP ${inr(mrpShown)}` : "",
+                `GST ${lineGstOf(l)}%`,
+                `Stk ${stockShown}`,
+              ].filter(Boolean).join(" · ");
+              const lineHistOpen = !!openLineHist[l.productId];
               return (
-                <motion.div key={`${l.productId}-${i}`} layout initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -16, height: 0 }} className="rounded-lg border border-line bg-white px-2.5 py-2">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <div className="min-w-[190px] flex-1">
-                      <div className="truncate text-[13px] font-bold text-ink">{p?.name ?? l.productId}</div>
-                      <div className="truncate text-[11px] text-muted">
-                        {[p?.packing, `${l.customRate || rateType === "custom" ? "Prev" : ptrToNet || l.ptrToNet ? `Net (${party?.scheme})` : (RATE_LABEL[rateType] ?? "Net")} ${inr(lineRateOf(l))}`, mrpShown ? `MRP ${inr(mrpShown)}` : "", `GST ${p?.gstPct ?? 0}%`, `Stk ${stockShown}`].filter(Boolean).join(" · ")}
+                <motion.div key={`${l.productId}-${i}`} layout initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -16, height: 0 }} className="rounded-lg border border-line bg-white px-2.5 py-1.5 transition-colors focus-within:border-emerald-600 focus-within:bg-emerald-100/90">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="min-w-[220px] flex-1">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <span className="text-[13px] font-bold text-ink">{p?.name ?? l.productId}</span>
+                        {infoText && <span className="text-[11px] text-muted">({infoText})</span>}
+                        {!!h?.entries?.length && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => setOpenLineHist((prev) => ({ ...prev, [l.productId]: !prev[l.productId] }))}
+                            title="View last history"
+                            className={clsx(
+                              "inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10.5px] font-bold transition",
+                              lineHistOpen
+                                ? "border-brand-300 bg-brand-50 text-brand-700"
+                                : "border-line bg-slate-50 text-muted hover:border-brand-200 hover:text-brand-700",
+                            )}
+                          >
+                            <History className="size-3" />
+                            Last {h.entries.length}
+                            <ChevronDown className={clsx("size-3 transition-transform", lineHistOpen && "rotate-180")} />
+                          </button>
+                        )}
+                        {l.qty + l.free > stockShown && (
+                          <span className="text-[10.5px] font-bold text-amber-700">· Exceeds stk ({stockShown})</span>
+                        )}
                       </div>
-                      {l.qty + l.free > stockShown && (
-                        <div className="text-[10.5px] font-bold text-amber-700">Exceeds batch stock ({stockShown})</div>
-                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1341,6 +1495,16 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                           className="w-12 rounded-md border border-line px-1.5 py-1 text-xs font-semibold text-ink tabular-nums"
                         />
                       </label>
+                      <label className="flex items-center gap-1 text-[11px] text-muted">
+                        GST
+                        <select
+                          value={lineGstOf(l)}
+                          onChange={(e) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, gstPct: Number(e.target.value) } : x)))}
+                          className="rounded-md border border-line bg-white px-1 py-1 text-xs font-semibold text-ink"
+                        >
+                          {GST_SLABS.map((g) => <option key={g} value={g}>{g}%</option>)}
+                        </select>
+                      </label>
                       {l.customRate || rateType === "custom" ? (
                         <div className="flex items-center gap-1">
                           <label className="flex items-center gap-1 text-[11px] font-semibold text-brand-700" title={lastRateInfo(l.productId).from === "last" ? "Last party rate" : "MRP"}>
@@ -1352,7 +1516,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                               value={l.rateStr !== undefined ? l.rateStr : String(l.rate ?? defaultNewRate(l.productId))}
                               onChange={(e) => setRaw(i, "rateStr", e.target.value)}
                               onBlur={() => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, rateStr: undefined } : x)))}
-                              className="w-16 rounded-md border border-brand-300 bg-brand-50/40 px-1.5 py-1 text-xs font-bold text-ink tabular-nums"
+                              className="w-20 rounded-md border border-brand-300 bg-brand-50/40 px-1.5 py-1 text-xs font-bold text-ink tabular-nums"
                             />
                           </label>
                           <span className="text-[10px] text-muted">({lastRateInfo(l.productId).from === "last" ? "last" : "MRP"})</span>
@@ -1446,7 +1610,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                               const expiredBatch = b._expMs < now;
                               const outBatch = b._avail <= 0;
                               return (
-                                <div key={b.id} className={clsx("flex items-center justify-between gap-2 rounded px-2 py-1 text-xs", expiredBatch || outBatch ? "bg-rose-50/70 text-rose-700" : "bg-white")}>
+                                <div key={b.id} className={clsx("flex items-center justify-between gap-2 rounded px-2 py-1 text-xs transition-colors focus-within:bg-emerald-100/90", expiredBatch || outBatch ? "bg-rose-50/70 text-rose-700" : "bg-white")}>
                                   <span className="truncate font-semibold">
                                     {b.batchNo} · Exp {fmtExpiry(b.expiryLabel, b.expiry)} · <span className={expiredBatch || outBatch ? "text-rose-700" : "text-emerald-700"}>Avail {b._avail}{outBatch && !expiredBatch ? " (goes negative)" : ""}</span>
                                   </span>
@@ -1477,7 +1641,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                       </div>
                     );
                   })()}
-                  {!!h?.entries?.length && (
+                  {lineHistOpen && !!h?.entries?.length && (
                     <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-dashed border-line pt-1.5">
                       <span className="text-[10.5px] font-bold text-muted">Last {h.entries.length}:</span>
                       {h.entries.map((e: Doc, k: number) => (
@@ -1491,46 +1655,60 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
               );
             })}
           </AnimatePresence>
-          {!lines.length && <div className="rounded-xl border border-dashed border-line py-8 text-center text-sm text-muted"><ShoppingCart className="mx-auto mb-2 size-6 text-slate-300" />{partyId ? "Search a product or tap a past purchase above" : "Select a party first"}</div>}
+          {!lines.length && <div className="rounded-xl border border-dashed border-line py-5 text-center text-xs text-muted"><ShoppingCart className="mx-auto mb-1.5 size-5 text-slate-300" />{partyId ? "Search a product or tap a past purchase above" : "Select a party first"}</div>}
         </div>
       </div>
 
-      <Field label="Remarks"><textarea rows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} className="input" maxLength={500} /></Field>
+      {/* Compact Remarks + Totals on one row */}
+      <div className="grid gap-2 lg:grid-cols-12 lg:items-end">
+        <label className={lines.length ? "lg:col-span-5" : "lg:col-span-12"}>
+          <span className="label">Remarks</span>
+          <input value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Optional order note…" className="input h-10 py-1.5 text-sm" maxLength={500} />
+        </label>
+        {!!lines.length && (
+          <div className="grid grid-cols-3 gap-2 lg:col-span-7">
+            <div className="rounded-xl bg-slate-50 px-3 py-1.5"><div className="text-[10.5px] text-muted">Taxable</div><div className="text-sm font-extrabold tabular-nums">{inr(totals.taxable)}</div></div>
+            <div className="rounded-xl bg-slate-50 px-3 py-1.5"><div className="text-[10.5px] text-muted">GST</div><div className="text-sm font-extrabold tabular-nums">{inr(totals.gst)}</div></div>
+            <div className="rounded-xl bg-gradient-to-br from-emerald-500 to-sky-500 px-3 py-1.5 text-white"><div className="text-[10.5px] text-white/80">Total · {lines.length} items</div><div className="text-sm font-extrabold tabular-nums">{inr(totals.taxable + totals.gst)}</div></div>
+          </div>
+        )}
+      </div>
 
-      {!!lines.length && (
-        <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-lg bg-slate-50 px-3 py-2"><div className="text-[11px] text-muted">Taxable</div><div className="text-sm font-extrabold">{inr(totals.taxable)}</div></div>
-          <div className="rounded-lg bg-slate-50 px-3 py-2"><div className="text-[11px] text-muted">GST</div><div className="text-sm font-extrabold">{inr(totals.gst)}</div></div>
-          <div className="rounded-lg bg-gradient-to-br from-emerald-500 to-sky-500 px-3 py-2 text-white"><div className="text-[11px] text-white/80">Estimated total · {lines.length} items</div><div className="text-sm font-extrabold">{inr(totals.taxable + totals.gst)}</div></div>
-        </div>
-      )}
+      {/* Collapsible 1-line Drafts bar */}
       {!initial && drafts.length > 0 && (
-        <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-3">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-amber-800 uppercase">
+        <div className="rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <button type="button" onClick={() => setDraftsOpen((v) => !v)} className="flex items-center gap-1.5 text-xs font-extrabold text-amber-800">
               <FileText className="size-3.5" /> Saved Drafts ({drafts.length})
-            </span>
+              <span className="text-muted">{draftsOpen ? "▾" : "▸"}</span>
+            </button>
             {lines.length > 0 && (
               <button type="button" onClick={() => { deleteOrderDraft(draftIdRef.current); setLines([]); setRemarks(""); }} className="text-xs font-semibold text-rose-700 hover:underline">
                 Discard current
               </button>
             )}
           </div>
-          <div className="flex flex-wrap gap-2">
-            {drafts.map((d) => (
-              <div key={d.id} className={clsx("flex items-center gap-2 rounded-xl border bg-white px-3 py-1.5 text-xs", d.id === draftIdRef.current && lines.length > 0 ? "border-amber-400 ring-1 ring-amber-300" : "border-line")}>
-                <button type="button" onClick={() => resumeDraft(d)} className="text-left hover:text-brand-700">
-                  <span className="font-bold">{d.partyName}</span>
-                  <span className="ml-1.5 text-muted">· {d.lines.length} items · {inr(d.estimatedTotal)}</span>
-                </button>
-                <button type="button" title="Delete draft" onClick={() => deleteOrderDraft(d.id)} className="rounded p-0.5 text-slate-400 hover:text-rose-600"><X className="size-3.5" /></button>
-              </div>
-            ))}
-          </div>
+          {draftsOpen && (
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {drafts.map((d) => (
+                <div key={d.id} className={clsx("flex items-center gap-1.5 rounded-lg border bg-white px-2.5 py-1 text-xs", d.id === draftIdRef.current && lines.length > 0 ? "border-amber-400 ring-1 ring-amber-300" : "border-line")}>
+                  <button type="button" onClick={() => resumeDraft(d)} className="text-left hover:text-brand-700">
+                    <span className="font-bold">{d.partyName}</span>
+                    <span className="ml-1 text-muted">· {d.lines.length} · {inr(d.estimatedTotal)}</span>
+                  </button>
+                  <button type="button" title="Delete draft" onClick={() => deleteOrderDraft(d.id)} className="rounded p-0.5 text-slate-400 hover:text-rose-600"><X className="size-3" /></button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
       <Footer busy={busy} label={initial ? "Update order" : "Place order"} onClose={onClose} error={err} />
     </form>
+    <Modal open={newProdOpen} onClose={() => setNewProdOpen(false)} width={720} title="New product">
+      {newProdOpen && <ProductForm initial={null} preset={{}} onClose={() => setNewProdOpen(false)} onDone={() => {}} onSaved={handleNewProductSaved} />}
+    </Modal>
+    </>
   );
 }
 

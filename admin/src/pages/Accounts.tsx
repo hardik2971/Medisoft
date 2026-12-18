@@ -1288,7 +1288,7 @@ export function PendingPaymentApprovals({
                           const remaining = Math.max(0, Math.round((due - picked) * 100) / 100);
                           const isNewBill = !String(b.source ?? "").startsWith("NeoSoft");
                           return (
-                            <tr key={b.id}>
+                            <tr key={b.id} className="transition-colors focus-within:bg-emerald-100/90">
                               <td className="px-2 py-1.5"><input type="checkbox" checked={picked > 0} onChange={() => setReviewAllocs((p) => { const n = { ...p }; if (picked > 0) delete n[b.id]; else n[b.id] = due; return n; })} className="size-3.5 accent-emerald-600" /></td>
                               <td className="px-2 py-1.5 font-bold text-brand-700">
                                 <div className="flex items-center gap-1.5">
@@ -1322,7 +1322,7 @@ export function PendingPaymentApprovals({
                         const { avail } = cnAvailOf(c);
                         const picked = reviewCnAllocs[c.id] ?? 0;
                         return (
-                          <tr key={c.id} className="bg-white">
+                          <tr key={c.id} className="bg-white transition-colors focus-within:bg-emerald-100/90">
                             <td className="px-2 py-1.5"><input type="checkbox" checked={picked > 0} onChange={() => setReviewCnAllocs((p) => { const n = { ...p }; if (picked > 0) delete n[c.id]; else n[c.id] = avail; return n; })} className="size-3.5 accent-violet-600" /></td>
                             <td className="px-2 py-1.5 font-bold text-violet-700">{c.billNo || `#${c.orderNo}`}</td>
                             <td className="px-2 py-1.5 text-muted">{fmtDate(c.billedAt ?? c.billDate ?? c.createdAt)}</td>
@@ -2098,7 +2098,7 @@ function ExpenseEntryForm({
                         const picked = billAllocs[b.id] ?? 0;
                         const remaining = Math.max(0, Math.round((due - picked) * 100) / 100);
                         return (
-                          <tr key={b.id} className={clsx(picked > 0 && "bg-brand-50/40")}>
+                          <tr key={b.id} className={clsx("transition-colors focus-within:bg-emerald-100/90", picked > 0 && "bg-brand-50/40")}>
                             <td className="px-2 py-1.5">
                               <input type="checkbox" checked={picked > 0} onChange={() => toggleBill(b)} className="size-3.5 accent-emerald-600" />
                             </td>
@@ -2196,7 +2196,7 @@ function ExpenseEntryForm({
                           const { avail } = cnAvailOf(c, prevCnAllocMap);
                           const picked = cnAllocs[c.id] ?? 0;
                           return (
-                            <tr key={c.id} className={clsx(picked > 0 && "bg-violet-50/50")}>
+                            <tr key={c.id} className={clsx("transition-colors focus-within:bg-emerald-100/90", picked > 0 && "bg-violet-50/50")}>
                               <td className="px-2 py-1"><input type="checkbox" checked={picked > 0} onChange={() => toggleCn(c)} className="size-3.5 accent-violet-600" /></td>
                               <td className="px-2 py-1 font-bold text-violet-700">{c.billNo || `#${c.orderNo}`}</td>
                               <td className="px-2 py-1 text-muted">{fmtDate(c.billedAt ?? c.billDate ?? c.createdAt)}</td>
@@ -2355,6 +2355,7 @@ export function Targets() {
 interface PurchaseCompany {
   id: string;
   name: string;
+  poFormat?: "simple" | "detailed";
   gstNo?: string;
   dlNo?: string;
   phone?: string;
@@ -2362,11 +2363,15 @@ interface PurchaseCompany {
   address?: string;
   active?: boolean;
 }
+const defaultPoFormatOf = (name: string, fmt?: string): "simple" | "detailed" =>
+  fmt === "simple" || fmt === "detailed" ? fmt : (/effi/i.test(name) ? "simple" : "detailed");
 
 export function Settings() {
   const [s, setS] = useState<Record<string, string | number | undefined> | null>(null);
   const [companies, setCompanies] = useState<PurchaseCompany[] | null>(null);
   const [coModal, setCoModal] = useState<PurchaseCompany | null | undefined>(undefined);
+  const [coFormat, setCoFormat] = useState<"simple" | "detailed">("detailed");
+  const [coFormatManual, setCoFormatManual] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -2396,6 +2401,7 @@ export function Settings() {
     const item: PurchaseCompany = {
       id: coModal?.id || `pc_${Date.now().toString(36)}`,
       name,
+      poFormat: defaultPoFormatOf(name, String(f.get("poFormat") ?? coFormat)),
       gstNo: String(f.get("gstNo") ?? "").trim().toUpperCase(),
       dlNo: String(f.get("dlNo") ?? "").trim(),
       phone: String(f.get("phone") ?? "").trim(),
@@ -2432,7 +2438,7 @@ export function Settings() {
               <h2 className="text-sm font-extrabold tracking-wide text-ink uppercase">Purchase Companies (for Purchase Orders)</h2>
               <p className="text-xs text-muted">Add multiple companies (e.g., Effia, Mediport) to select when creating Purchase Orders and printing PO PDFs.</p>
             </div>
-            <button type="button" className="btn-primary" onClick={() => setCoModal(null)}>
+            <button type="button" className="btn-primary" onClick={() => { setCoFormat("detailed"); setCoFormatManual(false); setCoModal(null); }}>
               <Plus className="size-4" /> Add purchase company
             </button>
           </div>
@@ -2450,6 +2456,9 @@ export function Settings() {
                     <div className="flex items-center gap-2">
                       <span className="truncate font-bold text-ink">{c.name}</span>
                       <Badge color={c.active === false ? "gray" : "green"}>{c.active === false ? "Inactive" : "Active"}</Badge>
+                      <Badge color={defaultPoFormatOf(c.name, c.poFormat) === "simple" ? "blue" : "violet"}>
+                        {defaultPoFormatOf(c.name, c.poFormat) === "simple" ? "Simple PO" : "Detailed PO"}
+                      </Badge>
                     </div>
                     {c.gstNo && <div className="mt-0.5 text-xs text-muted">GSTIN: {c.gstNo}{c.dlNo ? ` · DL: ${c.dlNo}` : ""}</div>}
                     {(c.phone || c.address) && <div className="mt-0.5 truncate text-xs text-muted">{[c.phone, c.address].filter(Boolean).join(" · ")}</div>}
@@ -2462,7 +2471,7 @@ export function Settings() {
                     >
                       {c.active === false ? "Enable" : "Disable"}
                     </button>
-                    <button type="button" className="rounded-lg p-1.5 text-muted hover:bg-brand-50 hover:text-brand-700" onClick={() => setCoModal(c)}><Pencil className="size-4" /></button>
+                    <button type="button" className="rounded-lg p-1.5 text-muted hover:bg-brand-50 hover:text-brand-700" onClick={() => { setCoFormat(defaultPoFormatOf(c.name, c.poFormat)); setCoFormatManual(true); setCoModal(c); }}><Pencil className="size-4" /></button>
                     <button
                       type="button"
                       className="rounded-lg p-1.5 text-muted hover:bg-rose-50 hover:text-rose-600"
@@ -2481,7 +2490,29 @@ export function Settings() {
       <Modal open={coModal !== undefined} onClose={() => setCoModal(undefined)} title={coModal ? "Edit purchase company" : "Add purchase company"}>
         {coModal !== undefined && (
           <form key={coModal?.id ?? "new-pc"} onSubmit={(e) => { e.preventDefault(); saveCompany(new FormData(e.currentTarget)); }} className="grid gap-3 sm:grid-cols-2">
-            <label className="sm:col-span-2"><span className="label">Company name *</span><input name="name" required defaultValue={coModal?.name ?? ""} placeholder="e.g., Effia / Mediport Pharma" className="input" /></label>
+            <label className="sm:col-span-2">
+              <span className="label">Company name *</span>
+              <input
+                name="name"
+                required
+                defaultValue={coModal?.name ?? ""}
+                placeholder="e.g., Effia / Mediport Pharma"
+                onChange={(e) => { if (!coFormatManual) setCoFormat(defaultPoFormatOf(e.target.value)); }}
+                className="input"
+              />
+            </label>
+            <label className="sm:col-span-2">
+              <span className="label">PO Format</span>
+              <select
+                name="poFormat"
+                value={coFormat}
+                onChange={(e) => { setCoFormat(e.target.value === "simple" ? "simple" : "detailed"); setCoFormatManual(true); }}
+                className="input font-semibold"
+              >
+                <option value="simple">Simple — Product Name + Quantity (Effia default)</option>
+                <option value="detailed">Detailed — Product + Combination + Pack + MRP + Rate + Quantity</option>
+              </select>
+            </label>
             <label><span className="label">GSTIN</span><input name="gstNo" defaultValue={coModal?.gstNo ?? ""} className="input uppercase" /></label>
             <label><span className="label">Drug licence no.</span><input name="dlNo" defaultValue={coModal?.dlNo ?? ""} className="input" /></label>
             <label><span className="label">Phone</span><input name="phone" defaultValue={coModal?.phone ?? ""} className="input" /></label>

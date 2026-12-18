@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { collection, getDocs, query, where } from "firebase/firestore";
 import { motion } from "framer-motion";
-import { CheckCircle2, ChevronDown, ChevronRight, FileText, HandCoins, MessageCircle, Pencil, Plus, Receipt, ReceiptText, RotateCcw, ShoppingCart, Trash2, Wallet, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, FileText, HandCoins, MessageCircle, Pencil, Plus, Printer, Receipt, ReceiptText, RotateCcw, ShoppingCart, Trash2, Wallet } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
@@ -9,12 +9,13 @@ import { BillPaymentModal, cnAvailOf, computeEffectiveBillDues, fetchAccountBill
 
 import { DataTable, DateRange, type Column } from "../components/DataTable";
 import { DateInput } from "../components/DateInput";
-import { RATE_LABEL, SearchSelect, useForms } from "../components/Forms";
+import { GST_SLABS, RATE_LABEL, SearchSelect, useForms } from "../components/Forms";
 import { OrderFlow } from "../components/OrderFlow";
 import { Avatar, Badge, Card, Drawer, ErrorBox, FLOW_LABEL, KV, Modal, ORDER_FLOW, PageHeader, StatCard, statusColor, Toast } from "../components/ui";
 import { api, db } from "../firebase";
 import { byId, notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
 import { buildPaymentWhatsAppText, fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, num, toDate, whatsappUrl } from "../lib/format";
+import { printInvoice } from "../lib/invoice";
 import { deleteOrderDraft, loadOrderDrafts, type OrderDraft } from "../lib/orderDrafts";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -36,7 +37,6 @@ export function Invoices() {
   const [to, setTo] = useState(iso(new Date()));
   const [status, setStatus] = useState<string>("all");
   const [open, setOpen] = useState<Doc | null>(null);
-  const [returnOpen, setReturnOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<OrderDraft[]>(() => loadOrderDrafts());
   useEffect(() => {
@@ -47,46 +47,35 @@ export function Invoices() {
   const { data, error, refresh } = useRange("orders", "createdAt", from, to);
   const { open: openForm } = useForms();
 
-  const rows = useMemo(() => (data ?? []).filter((o) => status === "all" || (status === "return" ? o.isReturn : o.status === status && !o.isReturn)), [data, status]);
-  const sum = (f: (o: Doc) => boolean) => (data ?? []).filter(f).reduce((s, o) => s + (Number(o.total) || 0), 0);
+  const salesOnly = useMemo(() => (data ?? []).filter((o) => !o.isReturn), [data]);
+  const rows = useMemo(() => salesOnly.filter((o) => status === "all" || o.status === status), [salesOnly, status]);
+  const sum = (f: (o: Doc) => boolean) => salesOnly.filter(f).reduce((s, o) => s + (Number(o.total) || 0), 0);
 
   const cols: Column<Doc>[] = [
     { key: "billNo", label: "Bill / Order", value: (o) => o.billNo || `#${o.orderNo}`, render: (o) => <span className="font-bold text-brand-700">{o.billNo || `#${o.orderNo}`}</span> },
     { key: "createdAt", label: "Date", value: (o) => toDate(o.createdAt)?.getTime() ?? 0, render: (o) => fmtDateTime(o.createdAt) },
-    { key: "partyName", label: "Party", render: (o) => <div><div className="font-semibold">{o.partyName}</div><div className="text-xs text-muted">{o.areaName}</div></div> },
+    { key: "partyName", label: "Party", render: (o) => <span><span className="font-semibold">{o.partyName}</span>{o.areaName ? <span className="ml-1 text-xs text-muted">({o.areaName})</span> : null}</span> },
     { key: "mrName", label: "Salesman" },
     { key: "items", label: "Items", align: "center", value: (o) => o.items?.length ?? 0 },
     {
       key: "status",
       label: "Status",
-      value: (o) => (o.isReturn ? `return ${o.returnType ?? ""}` : o.status),
-      render: (o) => {
-        if (!o.isReturn) return <Badge color={statusColor(o.status)}>{o.status}</Badge>;
-        const rem = o.cnMode === "manual" ? Math.max(0, Math.round(((Number(o.cnAmount) || Math.abs(Number(o.total) || 0)) - (Number(o.cnUsedAmount) || 0)) * 100) / 100) : 0;
-        return (
-          <div className="flex flex-wrap items-center gap-1">
-            <Badge color={o.returnType === "normal" ? "blue" : "violet"}>{o.returnType ? `${o.returnType} return` : "return"}</Badge>
-            {o.cnMode === "manual" && <Badge color={rem > 0.01 ? "amber" : "green"}>{rem > 0.01 ? `CN Open ${inr(rem)}` : "CN Adjusted"}</Badge>}
-          </div>
-        );
-      },
+      value: (o) => o.status,
+      render: (o) => <Badge color={statusColor(o.status)}>{o.status}</Badge>,
     },
     { key: "source", label: "Source", render: (o) => <Badge color={o.source ? "blue" : "green"}>{o.source ? "Imported" : "MR App"}</Badge>, value: (o) => (o.source ? "Imported" : "MR App") },
-    { key: "total", label: "Amount", align: "right", value: (o) => Number(o.total) || 0, render: (o) => <span className={clsx("font-bold", o.total < 0 && "text-violet-600")}>{inr(o.total)}</span> },
+    { key: "total", label: "Amount", align: "right", value: (o) => Number(o.total) || 0, render: (o) => <span className="font-bold">{inr(o.total)}</span> },
   ];
 
   return (
     <>
-      <PageHeader title="Invoices & Orders" icon={Receipt} subtitle="Sales bills, returns and orders placed from the MR app"
-        actions={<div className="flex gap-2">
-          <button className="btn-ghost" onClick={() => setReturnOpen(true)}><RotateCcw className="size-4" /> Sale return</button>
-          <button className="btn-primary" onClick={() => openForm("order")}><ShoppingCart className="size-4" /> Place order</button>
-        </div>} />
+      <PageHeader title="Invoices & Orders" icon={Receipt} subtitle="Sales bills and orders placed from the MR app"
+        actions={<button className="btn-primary" onClick={() => openForm("order")}><ShoppingCart className="size-4" /> Place order</button>} />
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        <StatCard label="Net sales" value={sum(() => true)} money icon={Receipt} tone="emerald" />
-        <StatCard label="Bills" value={(data ?? []).filter((o) => !o.isReturn).length} icon={CheckCircle2} tone="sky" delay={0.05} />
-        <StatCard label="Returns" value={-sum((o) => !!o.isReturn)} money icon={XCircle} tone="violet" delay={0.1} />
-        <StatCard label="Pending app orders" value={(data ?? []).filter((o) => o.status === "pending").length} icon={Wallet} tone="amber" delay={0.15} />
+        <StatCard label="Gross sales" value={sum((o) => o.status !== "cancelled")} money icon={Receipt} tone="emerald" />
+        <StatCard label="Bills" value={salesOnly.length} icon={CheckCircle2} tone="sky" delay={0.05} />
+        <StatCard label="Delivered" value={sum((o) => o.status === "delivered")} money icon={CheckCircle2} tone="violet" delay={0.1} />
+        <StatCard label="Pending app orders" value={salesOnly.filter((o) => o.status === "pending").length} icon={Wallet} tone="amber" delay={0.15} />
       </div>
       {error && <ErrorBox error={error} />}
       <DataTable rows={data ? rows : null} columns={cols} onRowClick={setOpen} exportName={`invoices_${from}_${to}`} searchPlaceholder="Search bill no, party, salesman…"
@@ -97,106 +86,17 @@ export function Invoices() {
             <select className="input w-auto py-2" value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="all">All statuses</option>
               {[...ORDER_FLOW, "cancelled"].map((s) => <option key={s} value={s}>{FLOW_LABEL[s]}</option>)}
-              <option value="return">Returns</option>
             </select>
           </div>
         }
         footer={(r) => <span className="font-semibold text-ink">Total {inr(r.reduce((s, o) => s + (Number(o.total) || 0), 0))}</span>} />
 
-      <Drawer open={!!open} onClose={() => setOpen(null)} width={880} title={open ? `${open.isReturn ? "Sales return" : "Invoice"} ${open.billNo || "#" + open.orderNo}` : ""} subtitle={open && `${open.partyName} · ${fmtDateTime(open.createdAt)}`}>
-        {open && (
-          <div className="space-y-5">
-            <div className="grid grid-cols-3 gap-3">
-              <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Taxable</div><div className="font-extrabold">{inr(open.subTotal)}</div></div>
-              <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">GST</div><div className="font-extrabold">{inr(open.gst)}</div></div>
-              <div className="rounded-xl bg-gradient-to-br from-emerald-500 to-sky-500 p-3 text-white"><div className="text-xs text-white/80">Grand total</div><div className="font-extrabold">{inr(open.total)}</div></div>
-            </div>
-            <div>
-              <KV label="Party" value={open.partyName} />
-              <KV label="Area" value={open.areaName} />
-              <KV label="Salesman" value={open.mrName} />
-              <KV label="Rate type" value={RATE_LABEL[open.rateType] ?? "Net"} />
-              <KV label="Scheme" value={open.scheme} />
-              <KV label="Status" value={<Badge color={statusColor(open.status)}>{FLOW_LABEL[open.status] ?? open.status}</Badge>} />
-              {Number(open.paidAmount) > 0 && (
-                <KV label="Payment" value={<span className="font-semibold">Paid {inr(open.paidAmount)} · Due {inr(Math.max(0, Number(open.total) - Number(open.paidAmount)))}</span>} />
-              )}
-              <KV label="Remarks" value={open.remarks} />
-            </div>
-            <div className="overflow-x-auto rounded-xl border border-line">
-              <table className="w-full text-sm">
-                <thead><tr>{["#", "Product", "Batch / Exp", "MRP", "Qty", "Free", "Rate", "Disc %", "GST %", "Amount"].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
-                <tbody>
-                  {(open.items ?? []).map((it: Doc, i: number) => (
-                    <tr key={i}>
-                      <td className="td text-muted">{i + 1}</td>
-                      <td className="td">
-                        <div className="font-semibold">{it.productName}</div>
-                        <div className="flex items-center gap-1.5 text-xs text-muted">
-                          <span>{it.packing}</span>
-                          {it.returnType && <Badge color={it.returnType === "normal" ? "green" : it.returnType === "expired" ? "amber" : "red"}>{it.returnType}</Badge>}
-                        </div>
-                      </td>
-                      <td className="td text-xs">
-                        {Array.isArray(it.alloc) && it.alloc.length > 1 ? (
-                          <div className="space-y-0.5">
-                            {it.alloc.map((a: Doc, j: number) => (
-                              <div key={j}>
-                                <span className="font-semibold">{a.batchNo}</span> ({num(a.qty)} pcs)
-                                {a.expiry ? <span className="text-muted"> · Exp {fmtExpiry(a.expiry)}</span> : null}
-                              </div>
-                            ))}
-                          </div>
-                        ) : (
-                          <>
-                            {it.batchNo || "—"}
-                            {it.expiry && <div className="text-muted">Exp {fmtExpiry(it.expiry)}</div>}
-                          </>
-                        )}
-                        {it.shortQty > 0 && <div className="font-bold text-rose-600">Short {it.shortQty}</div>}
-                      </td>
-                      <td className="td tabular-nums">{it.mrp ? inr(it.mrp) : "—"}</td>
-                      <td className="td tabular-nums">{num(it.qty)}</td>
-                      <td className="td tabular-nums">{num(it.free)}</td>
-                      <td className="td tabular-nums">{inr(it.rate)}</td>
-                      <td className="td tabular-nums">{it.discPct || 0}</td>
-                      <td className="td tabular-nums">{it.gstPct}</td>
-                      <td className="td text-right font-bold tabular-nums">{inr(it.amount)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {!open.isReturn ? (
-              <OrderFlow order={open} onMessage={setToast} onChanged={() => { setOpen(null); refresh(); }}
-                onEdit={() => { const o = open; setOpen(null); openForm("order", o); }} />
-            ) : (
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  className="btn-danger"
-                  onClick={async () => {
-                    if (!confirm(`Delete sale return ${open.billNo || "#" + open.orderNo}? Stock and party balance will be reversed.`)) return;
-                    try {
-                      await api("deleteOrder", { orderId: open.id });
-                      notifyChanged("orders", "parties", "products", "batches");
-                      setOpen(null);
-                      setToast("Sale return deleted ✓");
-                      refresh();
-                    } catch (e: unknown) { setToast(e instanceof Error ? e.message : String(e)); }
-                  }}
-                >
-                  <Trash2 className="size-4" /> Delete sale return
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </Drawer>
-      <SaleReturnModal
-        open={returnOpen}
-        onClose={() => setReturnOpen(false)}
-        onDone={(m) => { setReturnOpen(false); setToast(m); refresh(); }}
+      <OrderDetailDrawer
+        order={open}
+        onClose={() => setOpen(null)}
+        onMessage={setToast}
+        onChanged={() => { setOpen(null); refresh(); }}
+        onEdit={() => { const o = open!; setOpen(null); openForm("order", o); }}
       />
       <Toast message={toast} onDone={() => setToast(null)} />
       {drafts.length > 0 && (
@@ -222,6 +122,217 @@ export function Invoices() {
         </Card>
       )}
     </>
+  );
+}
+
+// =========================================================== Sale Returns (separate page)
+export function SaleReturns() {
+  const [from, setFrom] = useState(monthStart());
+  const [to, setTo] = useState(iso(new Date()));
+  const [retFilter, setRetFilter] = useState<"all" | "normal" | "expired" | "damaged">("all");
+  const [open, setOpen] = useState<Doc | null>(null);
+  const [returnOpen, setReturnOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const { data, error, refresh } = useRange("orders", "createdAt", from, to);
+
+  const returnRows = useMemo(() => (data ?? []).filter((o) => !!o.isReturn), [data]);
+  const rows = useMemo(
+    () => returnRows.filter((o) => retFilter === "all" || String(o.returnType || "normal") === retFilter),
+    [returnRows, retFilter],
+  );
+  const absSum = (list: Doc[], key: "total" | "subTotal" | "gst") =>
+    list.reduce((s, o) => s + Math.abs(Number(o[key]) || 0), 0);
+
+  const cols: Column<Doc>[] = [
+    { key: "billNo", label: "Credit note / Bill", value: (o) => o.billNo || `#${o.orderNo}`, render: (o) => <span className="font-bold text-brand-700">{o.billNo || `#${o.orderNo}`}</span> },
+    { key: "createdAt", label: "Date", value: (o) => toDate(o.createdAt)?.getTime() ?? 0, render: (o) => fmtDateTime(o.createdAt) },
+    { key: "partyName", label: "Party", render: (o) => <span><span className="font-semibold">{o.partyName}</span>{o.areaName ? <span className="ml-1 text-xs text-muted">({o.areaName})</span> : null}</span> },
+    { key: "mrName", label: "Salesman" },
+    { key: "items", label: "Items", align: "center", value: (o) => o.items?.length ?? 0 },
+    {
+      key: "returnType",
+      label: "Return / CN",
+      value: (o) => `${o.returnType ?? "normal"} ${o.cnMode ?? ""}`,
+      render: (o) => {
+        const rem = o.cnMode === "manual" ? Math.max(0, Math.round(((Number(o.cnAmount) || Math.abs(Number(o.total) || 0)) - (Number(o.cnUsedAmount) || 0)) * 100) / 100) : 0;
+        return (
+          <div className="flex flex-wrap items-center gap-1">
+            <Badge color={o.returnType === "normal" ? "blue" : o.returnType === "expired" ? "amber" : "red"}>{o.returnType || "normal"} return</Badge>
+            {o.cnMode === "manual" && <Badge color={rem > 0.01 ? "amber" : "green"}>{rem > 0.01 ? `CN Open ${inr(rem)}` : "CN Adjusted"}</Badge>}
+          </div>
+        );
+      },
+    },
+    { key: "subTotal", label: "Without GST", align: "right", value: (o) => Math.abs(Number(o.subTotal) || 0), render: (o) => <span className="tabular-nums">{inr(Math.abs(Number(o.subTotal) || 0))}</span> },
+    { key: "gst", label: "GST", align: "right", value: (o) => Math.abs(Number(o.gst) || 0), render: (o) => <span className="tabular-nums">{inr(Math.abs(Number(o.gst) || 0))}</span> },
+    { key: "total", label: "With GST (Net)", align: "right", value: (o) => Math.abs(Number(o.total) || 0), render: (o) => <span className="font-bold text-violet-700 tabular-nums">{inr(Math.abs(Number(o.total) || 0))}</span> },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title="Sale Returns"
+        icon={RotateCcw}
+        tone="violet"
+        subtitle="Customer credit notes, stock returns & manual CN adjustments"
+        actions={<button className="btn-primary" onClick={() => setReturnOpen(true)}><RotateCcw className="size-4" /> New sale return</button>}
+      />
+      <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+        <StatCard label="Returns (With GST)" value={absSum(rows, "total")} money icon={RotateCcw} tone="violet" />
+        <StatCard label="Without GST (Taxable)" value={absSum(rows, "subTotal")} money icon={FileText} tone="emerald" delay={0.05} />
+        <StatCard label="Return GST" value={absSum(rows, "gst")} money icon={Receipt} tone="sky" delay={0.1} />
+        <StatCard label="Return bills" value={rows.length} icon={CheckCircle2} tone="amber" delay={0.15} />
+      </div>
+      {error && <ErrorBox error={error} />}
+      <DataTable
+        rows={data ? rows : null}
+        columns={cols}
+        onRowClick={setOpen}
+        exportName={`sale_returns_${from}_${to}`}
+        initialSort={{ key: "createdAt", dir: "desc" }}
+        searchPlaceholder="Search CN no, party, salesman…"
+        toolbar={
+          <div className="flex flex-wrap items-center gap-2">
+            <DateRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
+            <select className="input w-auto py-2" value={retFilter} onChange={(e) => setRetFilter(e.target.value as "all" | "normal" | "expired" | "damaged")}>
+              <option value="all">All return types</option>
+              <option value="normal">Normal (restocked)</option>
+              <option value="expired">Expired</option>
+              <option value="damaged">Damaged</option>
+            </select>
+          </div>
+        }
+        footer={(r) => (
+          <span className="font-semibold text-ink">
+            Without GST {inr(absSum(r, "subTotal"))} · With GST {inr(absSum(r, "total"))}
+          </span>
+        )}
+      />
+      <OrderDetailDrawer
+        order={open}
+        onClose={() => setOpen(null)}
+        onMessage={setToast}
+        onChanged={() => { setOpen(null); refresh(); }}
+      />
+      <SaleReturnModal
+        open={returnOpen}
+        onClose={() => setReturnOpen(false)}
+        onDone={(m) => { setReturnOpen(false); setToast(m); refresh(); }}
+      />
+      <Toast message={toast} onDone={() => setToast(null)} />
+    </>
+  );
+}
+
+function OrderDetailDrawer({
+  order: open,
+  onClose,
+  onMessage,
+  onChanged,
+  onEdit,
+}: {
+  order: Doc | null;
+  onClose: () => void;
+  onMessage: (m: string) => void;
+  onChanged: () => void;
+  onEdit?: () => void;
+}) {
+  return (
+    <Drawer open={!!open} onClose={onClose} width={880} title={open ? `${open.isReturn ? "Sales return" : "Invoice"} ${open.billNo || "#" + open.orderNo}` : ""} subtitle={open && `${open.partyName} · ${fmtDateTime(open.createdAt)}`}>
+      {open && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-3 gap-3">
+            <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Taxable</div><div className="font-extrabold">{inr(open.isReturn ? Math.abs(Number(open.subTotal) || 0) : open.subTotal)}</div></div>
+            <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">GST</div><div className="font-extrabold">{inr(open.isReturn ? Math.abs(Number(open.gst) || 0) : open.gst)}</div></div>
+            <div className={clsx("rounded-xl p-3 text-white", open.isReturn ? "bg-gradient-to-br from-violet-500 to-purple-600" : "bg-gradient-to-br from-emerald-500 to-sky-500")}><div className="text-xs text-white/80">{open.isReturn ? "Return amount" : "Grand total"}</div><div className="font-extrabold">{inr(open.isReturn ? Math.abs(Number(open.total) || 0) : open.total)}</div></div>
+          </div>
+          <div>
+            <KV label="Party" value={open.partyName} />
+            <KV label="Area" value={open.areaName} />
+            <KV label="Salesman" value={open.mrName} />
+            <KV label="Rate type" value={RATE_LABEL[open.rateType] ?? "Net"} />
+            <KV label="Scheme" value={open.scheme} />
+            <KV label="Status" value={<Badge color={statusColor(open.status)}>{FLOW_LABEL[open.status] ?? open.status}</Badge>} />
+            {Number(open.paidAmount) > 0 && (
+              <KV label="Payment" value={<span className="font-semibold">Paid {inr(open.paidAmount)} · Due {inr(Math.max(0, Number(open.total) - Number(open.paidAmount)))}</span>} />
+            )}
+            <KV label="Remarks" value={open.remarks} />
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-line">
+            <table className="w-full text-sm">
+              <thead><tr>{["#", "Product", "Batch / Exp", "MRP", "Qty", "Free", "Rate", "Disc %", "GST %", "Amount"].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
+              <tbody>
+                {(open.items ?? []).map((it: Doc, i: number) => (
+                  <tr key={i}>
+                    <td className="td text-muted">{i + 1}</td>
+                    <td className="td">
+                      <div className="font-semibold">{it.productName}</div>
+                      <div className="flex items-center gap-1.5 text-xs text-muted">
+                        <span>{it.packing}</span>
+                        {it.returnType && <Badge color={it.returnType === "normal" ? "green" : it.returnType === "expired" ? "amber" : "red"}>{it.returnType}</Badge>}
+                      </div>
+                    </td>
+                    <td className="td text-xs">
+                      {Array.isArray(it.alloc) && it.alloc.length > 1 ? (
+                        <div className="space-y-0.5">
+                          {it.alloc.map((a: Doc, j: number) => (
+                            <div key={j}>
+                              <span className="font-semibold">{a.batchNo}</span> ({num(a.qty)} pcs)
+                              {a.expiry ? <span className="text-muted"> · Exp {fmtExpiry(a.expiry)}</span> : null}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <>
+                          {it.batchNo || "—"}
+                          {it.expiry && <div className="text-muted">Exp {fmtExpiry(it.expiry)}</div>}
+                        </>
+                      )}
+                      {it.shortQty > 0 && <div className="font-bold text-rose-600">Short {it.shortQty}</div>}
+                    </td>
+                    <td className="td tabular-nums">{it.mrp ? inr(it.mrp) : "—"}</td>
+                    <td className="td tabular-nums">{num(open.isReturn ? Math.abs(Number(it.qty) || 0) : it.qty)}</td>
+                    <td className="td tabular-nums">{num(it.free)}</td>
+                    <td className="td tabular-nums">{inr(it.rate)}</td>
+                    <td className="td tabular-nums">{it.discPct || 0}</td>
+                    <td className="td tabular-nums">{it.gstPct}</td>
+                    <td className="td text-right font-bold tabular-nums">{inr(open.isReturn ? Math.abs(Number(it.amount) || 0) : it.amount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {!open.isReturn ? (
+            <OrderFlow order={open} onMessage={onMessage} onChanged={onChanged} onEdit={onEdit} />
+          ) : (
+            <div className="flex flex-wrap justify-between gap-2">
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => printInvoice(open).catch((e) => onMessage(e instanceof Error ? e.message : String(e)))}
+              >
+                <Printer className="size-4" /> Print credit note
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                onClick={async () => {
+                  if (!confirm(`Delete sale return ${open.billNo || "#" + open.orderNo}? Stock and party balance will be reversed.`)) return;
+                  try {
+                    await api("deleteOrder", { orderId: open.id });
+                    notifyChanged("orders", "parties", "products", "batches");
+                    onMessage("Sale return deleted ✓");
+                    onChanged();
+                  } catch (e: unknown) { onMessage(e instanceof Error ? e.message : String(e)); }
+                }}
+              >
+                <Trash2 className="size-4" /> Delete sale return
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </Drawer>
   );
 }
 
@@ -256,6 +367,7 @@ function SaleReturnModal({ open, onClose, onDone }: { open: boolean; onClose: ()
   const [expandedProds, setExpandedProds] = useState<Record<string, boolean>>({});
   const [retQtys, setRetQtys] = useState<Record<string, string>>({});
   const [retRates, setRetRates] = useState<Record<string, string>>({});
+  const [retGsts, setRetGsts] = useState<Record<string, string>>({});
   const [retTypes, setRetTypes] = useState<Record<string, "normal" | "expired" | "damaged">>({});
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -273,6 +385,7 @@ function SaleReturnModal({ open, onClose, onDone }: { open: boolean; onClose: ()
       setExpandedProds({});
       setRetQtys({});
       setRetRates({});
+      setRetGsts({});
       setRetTypes({});
       return;
     }
@@ -311,7 +424,7 @@ function SaleReturnModal({ open, onClose, onDone }: { open: boolean; onClose: ()
                   soldQty: Number(a.qty) || Number(it.qty) || 0,
                   rate: Number(it.rate) || 0,
                   discPct: Number(it.discPct) || 0,
-                  gstPct: Number(it.gstPct) || 0,
+                  gstPct: it.gstPct != null ? Number(it.gstPct) : 5,
                   billNo,
                   billDate: billDt,
                 });
@@ -368,7 +481,7 @@ function SaleReturnModal({ open, onClose, onDone }: { open: boolean; onClose: ()
 
   const addProductToReturn = (pid: string) => {
     if (!pid) return;
-    setSelectedProdIds((cur) => (cur.includes(pid) ? cur : [...cur, pid]));
+    setSelectedProdIds((cur) => [pid, ...cur.filter((x) => x !== pid)]);
     setExpandedProds((cur) => ({ ...cur, [pid]: true }));
   };
 
@@ -390,16 +503,17 @@ function SaleReturnModal({ open, onClose, onDone }: { open: boolean; onClose: ()
       .map((s) => {
         const q = Math.max(0, Math.floor(Number(retQtys[s.key]) || 0));
         const rate = retRates[s.key] !== undefined ? (Number(retRates[s.key]) || 0) : s.rate;
+        const gstPct = retGsts[s.key] !== undefined ? (Number(retGsts[s.key]) || 0) : s.gstPct;
         const rType = retTypes[s.key] ?? defaultType;
-        return { ...s, retQty: q, effRate: rate, rType };
+        return { ...s, retQty: q, effRate: rate, effGst: gstPct, rType };
       })
       .filter((x) => x.retQty > 0);
-  }, [soldList, retQtys, retRates, retTypes, defaultType]);
+  }, [soldList, retQtys, retRates, retGsts, retTypes, defaultType]);
 
   const estTotal = useMemo(
     () => pickedItems.reduce((sum, x) => {
       const taxable = x.retQty * x.effRate * (1 - x.discPct / 100);
-      return sum + taxable * (1 + x.gstPct / 100);
+      return sum + taxable * (1 + x.effGst / 100);
     }, 0),
     [pickedItems],
   );
@@ -424,7 +538,7 @@ function SaleReturnModal({ open, onClose, onDone }: { open: boolean; onClose: ()
           qty: x.retQty,
           rate: x.effRate,
           discPct: x.discPct,
-          gstPct: x.gstPct,
+          gstPct: x.effGst,
         })),
       });
       notifyChanged("orders", "parties", "products", "batches", "priceAlerts");
@@ -555,6 +669,7 @@ function SaleReturnModal({ open, onClose, onDone }: { open: boolean; onClose: ()
                             <th className="px-3 py-2 text-right">Sold</th>
                             <th className="px-3 py-2 text-left">Return Type</th>
                             <th className="px-3 py-2 text-right">Rate ₹</th>
+                            <th className="px-3 py-2 text-right">GST %</th>
                             <th className="px-3 py-2 text-right">Return Qty</th>
                           </tr>
                         </thead>
@@ -562,7 +677,7 @@ function SaleReturnModal({ open, onClose, onDone }: { open: boolean; onClose: ()
                           {info.bills.map((s) => {
                             const rowType = retTypes[s.key] ?? defaultType;
                             return (
-                              <tr key={s.key} className={Number(retQtys[s.key]) > 0 ? "bg-emerald-50/50" : ""}>
+                              <tr key={s.key} className={clsx("transition-colors focus-within:bg-emerald-100/90", Number(retQtys[s.key]) > 0 && "bg-emerald-50/50")}>
                                 <td className="px-3 py-2 font-bold text-brand-700">
                                   {s.billNo}
                                   <div className="text-[11px] font-normal text-muted">{fmtDate(s.billDate)}</div>
@@ -595,6 +710,15 @@ function SaleReturnModal({ open, onClose, onDone }: { open: boolean; onClose: ()
                                     onChange={(e) => setRetRates((p) => ({ ...p, [s.key]: e.target.value }))}
                                     className="w-20 rounded border border-line px-1.5 py-1 text-right font-semibold tabular-nums"
                                   />
+                                </td>
+                                <td className="px-3 py-2 text-right">
+                                  <select
+                                    value={retGsts[s.key] ?? String(s.gstPct)}
+                                    onChange={(e) => setRetGsts((p) => ({ ...p, [s.key]: e.target.value }))}
+                                    className="rounded border border-line bg-white px-1.5 py-1 text-xs font-semibold"
+                                  >
+                                    {GST_SLABS.map((g) => <option key={g} value={String(g)}>{g}%</option>)}
+                                  </select>
                                 </td>
                                 <td className="px-3 py-2 text-right">
                                   <input
@@ -1133,7 +1257,7 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
                       const remaining = Math.max(0, Math.round((due - picked) * 100) / 100);
                       const wasOriginal = (prevAllocMap.get(b.id) ?? 0) > 0;
                       return (
-                        <tr key={b.id} className={clsx(picked > 0 ? "bg-emerald-50/50" : "hover:bg-slate-50")}>
+                        <tr key={b.id} className={clsx("transition-colors focus-within:bg-emerald-100/90", picked > 0 ? "bg-emerald-50/50" : "hover:bg-slate-50")}>
                           <td className="px-2 py-1.5">
                             <input type="checkbox" checked={picked > 0} onChange={() => toggleBill(b)} className="size-3.5 accent-emerald-600" />
                           </td>
@@ -1212,7 +1336,7 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
                         const { avail } = cnAvailOf(c, prevCnMap);
                         const picked = cnAllocs[c.id] ?? 0;
                         return (
-                          <tr key={c.id} className={clsx(picked > 0 && "bg-violet-50/50")}>
+                          <tr key={c.id} className={clsx("transition-colors focus-within:bg-emerald-100/90", picked > 0 && "bg-violet-50/50")}>
                             <td className="px-2 py-1"><input type="checkbox" checked={picked > 0} onChange={() => toggleCn(c)} className="size-3.5 accent-violet-600" /></td>
                             <td className="px-2 py-1 font-bold text-violet-700">{c.billNo || `#${c.orderNo}`}</td>
                             <td className="px-2 py-1 text-muted">{fmtDate(c.billedAt ?? c.billDate ?? c.createdAt)}</td>

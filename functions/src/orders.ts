@@ -4,7 +4,7 @@ import { onCall } from "firebase-functions/v2/https";
 import { caller, db, HttpsError, istDayKey, istMonthKey, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
 import { billBelongsToAccount, bookAccount, entryBase } from "./books";
 
-interface InItem { productId: string; batchId?: string; qty: number; free: number; discPct: number; rate?: number; customRate?: boolean; ptrToNet?: boolean; alloc?: Array<{ batchId: string; qty: number }> }
+interface InItem { productId: string; batchId?: string; qty: number; free: number; discPct: number; gstPct?: number; rate?: number; customRate?: boolean; ptrToNet?: boolean; alloc?: Array<{ batchId: string; qty: number }> }
 
 /**
  * placeOrder — create or update (pending only) a sales order.
@@ -269,7 +269,8 @@ export const placeOrder = onCall(async (req) => {
       if (useCustom && baseStandardRate > 0 && Math.abs(rate - baseStandardRate) > 0.01) {
         salePriceChanges.push({ productId: pid, productName: str(p.name), oldRate: baseStandardRate, newRate: rate });
       }
-      const gstPct = num(p.gstPct);
+      const defaultProdGst = p.gstPct != null ? num(p.gstPct) : 5;
+      const gstPct = me.isAdmin && it.gstPct != null ? Math.max(0, Math.min(28, num(it.gstPct))) : defaultProdGst;
       const gross = qty * rate;
       const disc = (gross * discPct) / 100;
       const taxable = gross - disc;

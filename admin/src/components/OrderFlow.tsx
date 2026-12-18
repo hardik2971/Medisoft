@@ -350,7 +350,7 @@ function BillBatchModal({ order, busy, onClose, onConfirm }: {
                           const goesNegative = q > 0 && q > maxBatchAvail;
                           const afterStock = maxBatchAvail - q;
                           return (
-                            <div key={b.id} className={clsx("flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-2 text-xs", q > 0 ? (goesNegative ? "border-amber-300 bg-amber-50/40" : "border-brand-300 bg-brand-50/30") : "border-line bg-slate-50/50")}>
+                            <div key={b.id} className={clsx("flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors focus-within:border-emerald-600 focus-within:bg-emerald-100/90", q > 0 ? (goesNegative ? "border-amber-300 bg-amber-50/40" : "border-brand-300 bg-brand-50/30") : "border-line bg-slate-50/50")}>
                               <div className="min-w-0 flex-1">
                                 <div className="font-bold text-ink">
                                   {b.batchNo}
@@ -380,8 +380,9 @@ function BillBatchModal({ order, busy, onClose, onConfirm }: {
                                 <input
                                   type="number"
                                   min={0}
-                                  value={q}
-                                  onChange={(e) => setBatchQty(i, b.id, Number(e.target.value))}
+                                  placeholder="0"
+                                  value={q || ""}
+                                  onChange={(e) => setBatchQty(i, b.id, Number(e.target.value) || 0)}
                                   className={clsx("w-20 rounded-lg border px-2 py-1 text-right text-sm font-bold tabular-nums", goesNegative ? "border-amber-400 bg-amber-50 text-amber-800" : "border-line bg-white")}
                                 />
                               </div>

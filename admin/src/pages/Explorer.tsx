@@ -139,6 +139,7 @@ export function TableView() {
   const [draft, setDraft] = useState({ col: "", value: "" });
   const [filterCount, setFilterCount] = useState<number | null>(null);
   const [local, setLocal] = useState("");
+  const [pageStr, setPageStr] = useState<string | null>(null);
   const [open, setOpen] = useState<Doc | null>(null);
   const [exporting, setExporting] = useState(false);
 
@@ -298,7 +299,22 @@ export function TableView() {
               <button className="btn-ghost px-2 py-1.5" disabled={page === 0} onClick={() => setPage(0)}><ChevronsLeft className="size-4" /></button>
               <button className="btn-ghost px-2 py-1.5" disabled={page === 0} onClick={() => setPage(page - 1)}><ChevronLeft className="size-4" /></button>
               <span className="px-2">Page</span>
-              <input className="input w-20 py-1.5 text-center" type="number" min={1} max={pages} value={page + 1} onChange={(e) => setPage(Math.min(pages, Math.max(1, Number(e.target.value) || 1)) - 1)} />
+              <input
+                className="input w-20 py-1.5 text-center"
+                type="number"
+                min={1}
+                max={pages}
+                value={pageStr ?? String(page + 1)}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setPageStr(raw);
+                  const n = Number(raw);
+                  if (raw.trim() !== "" && Number.isFinite(n) && n >= 1) {
+                    setPage(Math.min(pages, Math.floor(n)) - 1);
+                  }
+                }}
+                onBlur={() => setPageStr(null)}
+              />
               <span className="px-1">of {num(pages)}</span>
               <button className="btn-ghost px-2 py-1.5" disabled={page >= pages - 1} onClick={() => setPage(page + 1)}><ChevronRight className="size-4" /></button>
               <button className="btn-ghost px-2 py-1.5" disabled={page >= pages - 1} onClick={() => setPage(pages - 1)}><ChevronsRight className="size-4" /></button>

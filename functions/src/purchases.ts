@@ -251,13 +251,7 @@ export const savePurchase = onCall(async (req) => {
 
     for (const u of advUpdates) tx.update(u.ref, u.data);
     if (poSnap?.exists) {
-      tx.update(poSnap.ref, {
-        convertedPurchaseId: purRef.id,
-        convertedBillNo: billNo,
-        convertedAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-        updatedBy: me.name,
-      });
+      tx.delete(poSnap.ref);
     }
 
     tx.set(purRef, {
@@ -603,6 +597,7 @@ export const savePurchaseOrder = onCall(async (req) => {
   const fromDateMs = num(d.fromDate, Date.now());
   const toDateMs = num(d.toDate, Date.now());
   const status = str(d.status) === "confirmed" ? "confirmed" : "draft";
+  const poFormat = str(d.poFormat) === "simple" ? "simple" : str(d.poFormat) === "detailed" ? "detailed" : (/effi/i.test(companyName) ? "simple" : "detailed");
   const remarks = str(d.remarks).slice(0, 300);
   const rawItems = (Array.isArray(d.items) ? d.items : []) as Array<Record<string, unknown>>;
 
@@ -611,8 +606,12 @@ export const savePurchaseOrder = onCall(async (req) => {
     .map((it) => ({
       productId: str(it?.productId),
       productName: str(it?.productName),
+      composition: str(it?.composition),
       packing: str(it?.packing),
       manufacturer: str(it?.manufacturer),
+      mrp: round2(num(it?.mrp)),
+      purchaseRate: round2(num(it?.purchaseRate)),
+      expiry: str(it?.expiry),
       recentStock: Math.floor(num(it?.recentStock)),
       soldQty: Math.max(0, Math.floor(num(it?.soldQty))),
       soldFree: Math.max(0, Math.floor(num(it?.soldFree))),
@@ -650,6 +649,7 @@ export const savePurchaseOrder = onCall(async (req) => {
       fromDate: Timestamp.fromDate(new Date(fromDateMs)),
       toDate: Timestamp.fromDate(new Date(toDateMs)),
       status,
+      poFormat,
       items,
       itemCount: items.length,
       totalQty,

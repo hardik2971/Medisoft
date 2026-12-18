@@ -124,6 +124,8 @@ const dialogStack: string[] = [];
 
 function useDialogKeys(open: boolean, onClose: () => void, panelRef: React.RefObject<HTMLElement | null>) {
   const id = useId();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     if (!open) return;
     dialogStack.push(id);
@@ -137,7 +139,7 @@ function useDialogKeys(open: boolean, onClose: () => void, panelRef: React.RefOb
     }, 40);
     const k = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented && dialogStack[dialogStack.length - 1] === id) {
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener("keydown", k);
@@ -148,7 +150,7 @@ function useDialogKeys(open: boolean, onClose: () => void, panelRef: React.RefOb
       if (idx >= 0) dialogStack.splice(idx, 1);
       prevFocused?.focus?.();
     };
-  }, [open, onClose, id, panelRef]);
+  }, [open, id, panelRef]);
 }
 
 /** Right-side slide-over panel for record details. */
