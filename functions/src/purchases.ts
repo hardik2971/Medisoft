@@ -399,6 +399,7 @@ export const savePurchaseReturn = onCall(async (req) => {
   const me = await caller(req);
   requireAdmin(me);
   const d = (req.data ?? {}) as Record<string, unknown>;
+  const purchaseId = str(d.purchaseId);
   const supplierId = str(d.supplierId);
   const returnType = d.returnType === "expired" ? "expired" : "damaged";
   const billNoIn = str(d.billNo).slice(0, 40);
@@ -408,22 +409,37 @@ export const savePurchaseReturn = onCall(async (req) => {
   if (!supplierId) throw new HttpsError("invalid-argument", "Select purchase party.");
   if (!rawItems.length) throw new HttpsError("invalid-argument", "Add at least one item or charge.");
 
+  const purRef = purchaseId ? db.doc(`purchases/${purchaseId}`) : db.collection("purchases").doc();
   const result = await db.runTransaction(async (tx) => {
+    const oldSnap = purchaseId ? await tx.get(purRef) : null;
+    if (purchaseId && !oldSnap!.exists) throw new HttpsError("not-found", "Purchase return not found.");
+    const old = oldSnap?.data();
+    if (old && !old.isReturn) throw new HttpsError("failed-precondition", "Regular purchase bills must be edited via Edit purchase bill.");
+    const oldItems = (old?.items ?? []) as Array<Record<string, any>>;
+    const oldSupplierId = str(old?.supplierId);
+
     const supRef = db.doc(`suppliers/${supplierId}`);
     const counterRef = db.doc("counters/purchaseReturns");
-    const [supSnap, counterSnap] = await Promise.all([
+    const [supSnap, oldSupSnap, counterSnap] = await Promise.all([
       tx.get(supRef),
-      billNoIn ? Promise.resolve(null) : tx.get(counterRef),
+      old && oldSupplierId && oldSupplierId !== supplierId ? tx.get(db.doc(`suppliers/${oldSupplierId}`)) : Promise.resolve(null),
+      !old && !billNoIn ? tx.get(counterRef) : Promise.resolve(null),
     ]);
     if (!supSnap.exists) throw new HttpsError("not-found", "Supplier not found.");
     const sup = supSnap.data()!;
     const retNo = num(counterSnap?.data()?.next, 1);
-    const billNo = billNoIn || `PR-${retNo}`;
+    const billNo = billNoIn || (old ? str(old.billNo) : `PR-${retNo}`);
 
-    const pids = [...new Set(rawItems.map((i) => str(i.productId)).filter(Boolean))];
+    const pids = [...new Set([...rawItems, ...oldItems].map((i) => str(i.productId)).filter(Boolean))];
     const prodSnaps = pids.length ? await tx.getAll(...pids.map((id) => db.doc(`products/${id}`))) : [];
     const prods = new Map(prodSnaps.filter((s) => s.exists).map((s) => [s.id, s.data()!]));
-    const bIds = [...new Set(rawItems.filter((i) => str(i.productId) && str(i.batchNo)).map((i) => batchDocId(str(i.productId), str(i.batchNo).toUpperCase())))];
+    const bIds = [
+      ...new Set(
+        [...rawItems, ...oldItems]
+          .filter((i) => !i.isCharge && str(i.productId) && str(i.batchNo))
+          .map((i) => batchDocId(str(i.productId), str(i.batchNo).toUpperCase())),
+      ),
+    ];
     const bSnaps = bIds.length ? await tx.getAll(...bIds.map((id) => db.doc(`batches/${id}`))) : [];
     const existingBatches = new Set(bSnaps.filter((s) => s.exists).map((s) => s.id));
 
@@ -459,18 +475,64 @@ export const savePurchaseReturn = onCall(async (req) => {
     });
 
     const total = round2(lines.reduce((s, l) => s + l.amount, 0));
-    const purRef = db.collection("purchases").doc();
+    const cnUsed = round2(num(old?.cnUsedAmount));
+    if (old && old.cnMode === "manual" && cnUsed > 0.01) {
+      if (oldSupplierId && oldSupplierId !== supplierId) {
+        throw new HttpsError("failed-precondition", "Cannot change supplier — part of this purchase return CN is already adjusted in a payment.");
+      }
+      if (Math.abs(total) + 0.01 < cnUsed) {
+        throw new HttpsError("failed-precondition", `Return total cannot be less than ₹${cnUsed} already adjusted in supplier payments.`);
+      }
+    }
+
     if (counterSnap) tx.set(counterRef, { next: retNo + 1 }, { merge: true });
 
+    const batchDelta = new Map<string, number>();
+    const prodDelta = new Map<string, number>();
+    const isImportedOld = String(old?.source ?? "").startsWith("NeoSoft");
+    if (old && !isImportedOld) {
+      for (const oit of oldItems) {
+        if (oit.isCharge || !str(oit.productId)) continue;
+        const pid = str(oit.productId);
+        const q = Math.abs(num(oit.qty)) + Math.abs(num(oit.free));
+        const bno = str(oit.batchNo).toUpperCase();
+        if (bno) {
+          const bid = batchDocId(pid, bno);
+          batchDelta.set(bid, (batchDelta.get(bid) ?? 0) + q);
+        }
+        prodDelta.set(pid, (prodDelta.get(pid) ?? 0) + q);
+      }
+    }
     for (const l of lines) {
       if (l.isCharge || !l.productId) continue;
       const q = Math.abs(l.qty);
-      tx.update(db.doc(`products/${l.productId}`), { stock: FieldValue.increment(-q) });
-      const bid = batchDocId(l.productId, l.batchNo);
-      if (l.batchNo && existingBatches.has(bid)) {
-        tx.update(db.doc(`batches/${bid}`), { stock: FieldValue.increment(-q), updatedAt: FieldValue.serverTimestamp() });
+      if (l.batchNo) {
+        const bid = batchDocId(l.productId, l.batchNo);
+        batchDelta.set(bid, (batchDelta.get(bid) ?? 0) - q);
+      }
+      prodDelta.set(l.productId, (prodDelta.get(l.productId) ?? 0) - q);
+    }
+    for (const [bid, delta] of batchDelta.entries()) {
+      if (delta !== 0 && existingBatches.has(bid)) {
+        tx.update(db.doc(`batches/${bid}`), { stock: FieldValue.increment(delta), updatedAt: FieldValue.serverTimestamp() });
       }
     }
+    for (const [pid, delta] of prodDelta.entries()) {
+      if (delta !== 0 && prods.has(pid)) {
+        tx.update(db.doc(`products/${pid}`), { stock: FieldValue.increment(delta) });
+      }
+    }
+
+    if (old && old.cnMode !== "manual") {
+      if (oldSupSnap?.exists) {
+        tx.update(oldSupSnap.ref, { outstanding: FieldValue.increment(-num(old.total)) });
+        tx.update(supSnap.ref, { outstanding: FieldValue.increment(total) });
+      } else {
+        const supDelta = round2(total - num(old.total));
+        if (supDelta !== 0) tx.update(supSnap.ref, { outstanding: FieldValue.increment(supDelta) });
+      }
+    }
+
     tx.set(purRef, {
       supplierId, supplierName: str(sup.name), billNo, billDate: Timestamp.fromDate(billDate),
       isReturn: true, returnType,
@@ -480,21 +542,23 @@ export const savePurchaseReturn = onCall(async (req) => {
       taxable: round2(lines.reduce((s, l) => s + l.taxable, 0)),
       gst: round2(lines.reduce((s, l) => s + l.gst, 0)),
       rawTotal: total, roundOff: false, total,
-      cnMode: "manual",
+      cnMode: old?.cnMode ?? "manual",
       cnAmount: Math.abs(total),
-      cnUsedAmount: 0,
-      remarks, source: "Purchase return",
-      createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp(),
+      cnUsedAmount: cnUsed,
+      remarks, source: old?.source ?? "Purchase return",
+      createdBy: old?.createdBy ?? me.uid, createdByName: old?.createdByName ?? me.name, createdAt: old?.createdAt ?? FieldValue.serverTimestamp(),
+      ...(old ? { updatedAt: FieldValue.serverTimestamp(), updatedBy: me.name } : {}),
     });
     writeAuditLog(tx, {
       vouchType: "PR",
       bookCode: "PURRET",
       invoiceNo: billNo,
       docId: purRef.id,
-      entryType: "Add",
+      entryType: old ? "Edit" : "Add",
       partyName: str(sup.name),
       amount: Math.abs(total),
-      note: `Purchase Return (${returnType})`,
+      ...(old ? { prevAmount: Math.abs(num(old.total)) } : {}),
+      note: `${old ? "Edited" : "Added"} purchase return (${returnType})`,
       invDate: billDate,
       userId: me.uid,
       userName: me.name,
