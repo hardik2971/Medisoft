@@ -2,7 +2,7 @@ import { collection, doc, getDoc, getDocs, limit, orderBy, query, where } from "
 
 import { db } from "../firebase";
 import type { Doc } from "./data";
-import { fmtDate, fmtExpiry, toDate } from "./format";
+import { buildInvoiceWhatsAppText, fmtDate, fmtExpiry, toDate, whatsappUrl } from "./format";
 
 const esc = (v: unknown) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 const m2 = (v: unknown) => (Number(v) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -24,23 +24,19 @@ function words(n: number): string {
   return parts.join(" ");
 }
 
-/** Opens a print-ready TAX INVOICE (A4 landscape) for an order — modelled on the Mediport bill format. */
-export async function printInvoice(o: Doc) {
-  const win = window.open("", "_blank");
-  if (!win) throw new Error("Allow pop-ups to print the invoice.");
-  win.document.write("<p style='font-family:sans-serif;padding:24px'>Preparing invoice…</p>");
-
+async function fetchInvoiceDetails(o: Doc, partyOverride?: Doc | null) {
   const [setS, partyS, billsS] = await Promise.all([
     getDoc(doc(db, "settings", "invoice")),
-    getDoc(doc(db, "parties", o.partyId)),
-    getDocs(query(collection(db, "orders"), where("partyId", "==", o.partyId), orderBy("createdAt", "desc"), limit(40))),
+    !partyOverride && o.partyId ? getDoc(doc(db, "parties", o.partyId)) : Promise.resolve(null),
+    o.partyId
+      ? getDocs(query(collection(db, "orders"), where("partyId", "==", o.partyId), orderBy("createdAt", "desc"), limit(40)))
+      : Promise.resolve(null),
   ]);
-  const c = (setS.data() ?? {}) as Record<string, any>;
-  const p = (partyS.data() ?? {}) as Record<string, any>;
-  // Outstanding bills: newest billed bills until their total covers the party balance.
+  const c = (setS.data() ?? {}) as Record<string, unknown>;
+  const p = (partyOverride ?? partyS?.data() ?? {}) as Record<string, unknown>;
   const out: { date: string; amount: number; no: string }[] = [];
   let left = Number(p.outstanding) || 0;
-  for (const d of billsS.docs) {
+  for (const d of billsS?.docs ?? []) {
     const b = d.data();
     if (left <= 0.5) break;
     if (!SOLD.includes(b.status) || b.isReturn || (Number(b.total) || 0) <= 0) continue;
@@ -48,6 +44,16 @@ export async function printInvoice(o: Doc) {
     out.push({ date: fmtDate(b.createdAt), amount: amt, no: b.billNo || `#${b.orderNo}` });
     left -= amt;
   }
+  return { c, p, out };
+}
+
+/** Opens a print-ready TAX INVOICE (A4 landscape) for an order — modelled on the Mediport bill format. */
+export async function printInvoice(o: Doc) {
+  const win = window.open("", "_blank");
+  if (!win) throw new Error("Allow pop-ups to print the invoice.");
+  win.document.write("<p style='font-family:sans-serif;padding:24px'>Preparing invoice…</p>");
+
+  const { c, p, out } = await fetchInvoiceDetails(o);
 
   const items = (o.items ?? []) as Doc[];
   const isRet = !!o.isReturn;
@@ -76,8 +82,10 @@ export async function printInvoice(o: Doc) {
     cur.gst += Math.abs(Number(it.gst) || 0);
     slabs.set(k, cur);
   });
-  const total = Math.abs(Number(o.total) || taxable + gst);
-  const roundOff = Math.round(total) - total;
+  const hasStoredRound = o.rawTotal != null;
+  const total = Math.abs(Number(hasStoredRound ? o.rawTotal : o.total) || taxable + gst);
+  const netRounded = hasStoredRound ? Math.abs(Number(o.total) || 0) : Math.round(total);
+  const roundOff = hasStoredRound ? (isRet ? -Number(o.roundOff || 0) : Number(o.roundOff || 0)) : Math.round((netRounded - total) * 100) / 100;
   const date = toDate(o.billedAt ?? o.createdAt);
   const terms = String(c.terms ?? "").split("\n").filter(Boolean);
 
@@ -106,7 +114,7 @@ td{padding:4px;border-bottom:1px solid #e2e8f0;text-align:center;font-size:10.5p
 <div class="pt"><div class="small">Bill to</div><h2>${esc(o.partyName)}</h2><div>${esc(p.address || "")}${p.areaName ? `, ${esc(p.areaName)}` : ""}</div>
 <div>${p.mobile ? `Ph: ${esc(p.mobile)}` : ""}</div><div><b>GSTIN:</b> ${esc(p.gstNo || "—")} &nbsp; <b>PAN:</b> ${esc(p.panNo || "—")}</div>
 <div><b>DL No.:</b> ${esc([p.dlNo1, p.dlNo2].filter(Boolean).join(", ") || "—")}</div></div></div>
-<div class="meta"><div>${isRet ? "SALE RETURN / CREDIT NOTE" : "TAX INVOICE"} &nbsp;·&nbsp; Inv. No.: ${esc(o.billNo || "#" + o.orderNo)}${isRet ? ` · ${esc(String(o.returnType || "normal").toUpperCase())}` : " / Credit"} &nbsp;·&nbsp; Deliver by: ${esc(o.mrName || "")}</div>
+<div class="meta"><div>${isRet ? "SALE RETURN / CREDIT NOTE" : "TAX INVOICE"} &nbsp;·&nbsp; Inv. No.: ${esc(o.billNo || "#" + o.orderNo)}${isRet ? ` · ${esc(String(o.returnType || "normal").toUpperCase())}` : " / Credit"} &nbsp;·&nbsp; Deliver by: ${esc(o.deliveryMrName || o.mrName || "")}</div>
 <div>Date: ${date ? fmtDate(date) : ""}</div><div>Outstanding: ₹${m2(p.outstanding)}</div></div>
 <table><thead><tr><th>Sr</th><th style="text-align:left">Product</th><th>HSN</th><th>Mfg</th><th>Pack</th><th>Exp</th><th>Batch</th><th class="r">MRP</th><th class="r">Qty</th><th class="r">Free</th><th class="r">Rate</th><th class="r">Amount</th><th class="r">Disc%</th><th class="r">Taxable</th><th class="r">GST%</th><th class="r">GST Amt</th><th class="r">Net Amt</th></tr></thead>
 <tbody>${rows}</tbody></table>
@@ -119,8 +127,8 @@ ${out.length ? `<div style="margin-top:8px"><b>Outstanding bills</b><table>${out
 <div class="small" style="margin-top:6px"><b>Bank:</b> ${esc(c.bankName || "")} &nbsp; <b>A/C:</b> ${esc(c.bankAccount || "")}<br><b>IFSC:</b> ${esc(c.ifsc || "")} &nbsp; <b>Branch:</b> ${esc(c.branch || "")}</div>
 ${o.remarks ? `<div class="small" style="margin-top:6px"><b>Remarks:</b> ${esc(o.remarks)}</div>` : ""}</div>
 <div><table class="tot"><tr><td>Taxable</td><td class="r">${m2(taxable)}</td></tr><tr><td>GST</td><td class="r">${m2(gst)}</td></tr>
-<tr><td>Round off</td><td class="r">${m2(roundOff)}</td></tr><tr><td class="grand">Net amount</td><td class="r grand">₹${m2(Math.round(total))}</td></tr></table>
-<div class="small" style="margin-top:4px">Rupees ${words(total)} only</div>
+<tr><td>Round off</td><td class="r">${roundOff > 0 ? `+${m2(roundOff)}` : m2(roundOff)}</td></tr><tr><td class="grand">Net amount</td><td class="r grand">₹${m2(netRounded)}</td></tr></table>
+<div class="small" style="margin-top:4px">Rupees ${words(netRounded)} only</div>
 <div class="sign">For, ${esc(c.companyName || "")}<br><br><span class="small">Authorised signatory</span></div></div>
 </div></div>
 <script>setTimeout(()=>window.print(),350)</script></body></html>`);
@@ -203,6 +211,466 @@ function pdfEsc(s: string): string {
   return s.replace(/[^\x20-\x7E]/g, " ").replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
 }
 
+interface PdfLine { y?: number; text: string; bold?: boolean; size?: number }
+
+function compilePdf(pageStreams: string[], width: number, height: number, fontNormal = "Courier", fontBold = "Courier-Bold"): Blob {
+  const objs: string[] = [];
+  const addObj = (body: string) => {
+    objs.push(body);
+    return objs.length;
+  };
+  const f1 = addObj(`<< /Type /Font /Subtype /Type1 /BaseFont /${fontNormal} >>`);
+  const f2 = addObj(`<< /Type /Font /Subtype /Type1 /BaseFont /${fontBold} >>`);
+  const pagesId = objs.length + 1 + pageStreams.length * 2;
+  const pageIds: number[] = [];
+  for (const stream of pageStreams) {
+    const contentId = addObj(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+    const pageId = addObj(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${width} ${height}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >> >> /Contents ${contentId} 0 R >>`);
+    pageIds.push(pageId);
+  }
+  const actualPagesId = addObj(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`);
+  const catalogId = addObj(`<< /Type /Catalog /Pages ${actualPagesId} 0 R >>`);
+
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  objs.forEach((body, idx) => {
+    offsets.push(pdf.length);
+    pdf += `${idx + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xrefOffset = pdf.length;
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objs.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objs.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+
+  return new Blob([pdf], { type: "application/pdf" });
+}
+
+function buildPdfBlob(lines: PdfLine[]): Blob {
+  const pageStreams: string[] = [];
+  const perPage = 48;
+  for (let start = 0; start < lines.length; start += perPage) {
+    const chunk = lines.slice(start, start + perPage);
+    const ops = chunk.map((ln, idx) => {
+      const py = 805 - idx * 15;
+      const font = ln.bold ? "/F2" : "/F1";
+      return `BT ${font} ${ln.size ?? 10} Tf 36 ${py} Td (${pdfEsc(ln.text)}) Tj ET`;
+    });
+    pageStreams.push(ops.join("\n"));
+  }
+  return compilePdf(pageStreams, 595, 842, "Courier", "Courier-Bold");
+}
+
+function estHelvWidth(text: string, size: number, bold = false): number {
+  let w = 0;
+  for (const ch of text) {
+    if ("il.,:|'! ".includes(ch)) w += 0.27;
+    else if ("fjrt()-/".includes(ch)) w += 0.34;
+    else if ("MWmw%".includes(ch)) w += 0.86;
+    else if (ch >= "A" && ch <= "Z") w += 0.68;
+    else if (ch >= "0" && ch <= "9") w += 0.556;
+    else w += 0.53;
+  }
+  return w * size * (bold ? 1.05 : 1);
+}
+
+function wrapHelv(text: string, maxWidth: number, size: number, bold = false): string[] {
+  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  const wordsArr = clean.split(" ");
+  const out: string[] = [];
+  let line = "";
+  for (const wd of wordsArr) {
+    const cand = line ? `${line} ${wd}` : wd;
+    if (estHelvWidth(cand, size, bold) <= maxWidth) {
+      line = cand;
+    } else {
+      if (line) out.push(line);
+      line = wd;
+      while (estHelvWidth(line, size, bold) > maxWidth && line.length > 3) {
+        let cut = line.length - 1;
+        while (cut > 2 && estHelvWidth(line.slice(0, cut), size, bold) > maxWidth) cut--;
+        out.push(line.slice(0, cut));
+        line = line.slice(cut);
+      }
+    }
+  }
+  if (line) out.push(line);
+  return out;
+}
+
+function fitHelv(text: string, maxWidth: number, size: number, bold = false): string {
+  const s = String(text ?? "");
+  if (estHelvWidth(s, size, bold) <= maxWidth) return s;
+  let cut = s.length;
+  while (cut > 1 && estHelvWidth(`${s.slice(0, cut)}..`, size, bold) > maxWidth) cut--;
+  return cut > 1 ? `${s.slice(0, cut)}..` : s.slice(0, 1);
+}
+
+function buildTaxInvoicePdfBlob(o: Doc, c: Record<string, unknown>, p: Record<string, unknown>, out: { date: string; amount: number; no: string }[]): Blob {
+  const W = 842, H = 595, M = 22, innerW = W - M * 2; // 798pt usable width
+  const items = (o.items ?? []) as Doc[];
+  const isRet = !!o.isReturn;
+  const isIgst = !!p.gstNo && c.stateCode && String(p.gstNo).slice(0, 2) !== String(c.stateCode);
+  const taxable = Math.abs(items.reduce((s, it) => s + (Number(it.taxable ?? (Number(it.gross) || 0) - (Number(it.discount) || 0)) || 0), 0));
+  const gst = Math.abs(Number(o.gst) || items.reduce((s, it) => s + (Number(it.gst) || 0), 0));
+  const slabs = new Map<number, { taxable: number; gst: number }>();
+  items.forEach((it) => {
+    const k = Number(it.gstPct) || 0, cur = slabs.get(k) ?? { taxable: 0, gst: 0 };
+    cur.taxable += Math.abs(Number(it.taxable ?? (Number(it.gross) || 0) - (Number(it.discount) || 0)) || 0);
+    cur.gst += Math.abs(Number(it.gst) || 0);
+    slabs.set(k, cur);
+  });
+  const hasStoredRound = o.rawTotal != null;
+  const total = Math.abs(Number(hasStoredRound ? o.rawTotal : o.total) || taxable + gst);
+  const netRounded = hasStoredRound ? Math.abs(Number(o.total) || 0) : Math.round(total);
+  const roundOff = hasStoredRound ? (isRet ? -Number(o.roundOff || 0) : Number(o.roundOff || 0)) : Math.round((netRounded - total) * 100) / 100;
+  const date = toDate(o.billedAt ?? o.createdAt);
+  const billLabel = String(o.billNo || `#${o.orderNo}`);
+  const terms = String(c.terms ?? "").split("\n").filter(Boolean);
+
+  const cols: Array<{ key: string; label: string; w: number; align: "l" | "c" | "r" }> = [
+    { key: "sr", label: "Sr", w: 22, align: "c" },
+    { key: "prod", label: "Product", w: 140, align: "l" },
+    { key: "hsn", label: "HSN", w: 46, align: "c" },
+    { key: "mfg", label: "Mfg", w: 46, align: "c" },
+    { key: "pack", label: "Pack", w: 44, align: "c" },
+    { key: "exp", label: "Exp", w: 34, align: "c" },
+    { key: "batch", label: "Batch", w: 66, align: "c" },
+    { key: "mrp", label: "MRP", w: 44, align: "r" },
+    { key: "qty", label: "Qty", w: 28, align: "r" },
+    { key: "free", label: "Free", w: 26, align: "r" },
+    { key: "rate", label: "Rate", w: 46, align: "r" },
+    { key: "amt", label: "Amount", w: 50, align: "r" },
+    { key: "disc", label: "Disc%", w: 32, align: "r" },
+    { key: "tax", label: "Taxable", w: 52, align: "r" },
+    { key: "gstp", label: "GST%", w: 30, align: "r" },
+    { key: "gsta", label: "GST Amt", w: 40, align: "r" },
+    { key: "net", label: "Net Amt", w: 52, align: "r" },
+  ]; // sum = 798
+
+  const pageStreams: string[] = [];
+  let ops: string[] = [];
+  const rgb = (hex: string) => {
+    const n = parseInt(hex, 16);
+    return `${((n >> 16) & 255) / 255} ${((n >> 8) & 255) / 255} ${(n & 255) / 255}`;
+  };
+  const fillRect = (x: number, yBottom: number, w: number, h: number, hex: string) => {
+    ops.push(`${rgb(hex)} rg ${x} ${yBottom} ${w} ${h} re f`);
+  };
+  const strokeRect = (x: number, yBottom: number, w: number, h: number, hex: string, lw = 0.8) => {
+    ops.push(`${lw} w ${rgb(hex)} RG ${x} ${yBottom} ${w} ${h} re S`);
+  };
+  const drawLine = (x1: number, y1: number, x2: number, y2: number, hex: string, lw = 0.6) => {
+    ops.push(`${lw} w ${rgb(hex)} RG ${x1} ${y1} m ${x2} ${y2} l S`);
+  };
+  const txt = (text: string, x: number, y: number, size: number, bold = false, hex = "0f172a", align: "l" | "c" | "r" = "l", colW = 0) => {
+    const s = pdfEsc(String(text ?? ""));
+    if (!s) return;
+    const tw = estHelvWidth(s, size, bold);
+    const drawX = align === "r" ? x + colW - tw - 3 : align === "c" ? x + Math.max(0, (colW - tw) / 2) : x;
+    ops.push(`BT ${bold ? "/F2" : "/F1"} ${size} Tf ${rgb(hex)} rg ${drawX.toFixed(2)} ${y.toFixed(2)} Td (${s}) Tj ET`);
+  };
+
+  const drawHeaderAndTableHead = (pageNo: number): number => {
+    const topY = H - M; // 573
+    const hdrH = 82;
+    const hdrB = topY - hdrH; // 491
+    const splitX = M + 455;
+    fillRect(M, hdrB, splitX - M, hdrH, "ecfdf5");
+    fillRect(splitX, hdrB, M + innerW - splitX, hdrH, "ffffff");
+    strokeRect(M, hdrB, innerW, hdrH, "1e3a5f", 1.1);
+    drawLine(splitX, hdrB, splitX, topY, "1e3a5f", 1.1);
+
+    // Company side
+    let cy = topY - 17;
+    txt(fitHelv(String(c.companyName || "MEDIPORT PHARMA PVT. LTD."), 435, 14, true), M + 10, cy, 14, true, "0c4a6e");
+    cy -= 11;
+    if (c.tagline) {
+      txt(fitHelv(String(c.tagline), 435, 8, false), M + 10, cy, 8, false, "047857");
+      cy -= 11;
+    }
+    if (c.address) {
+      for (const ln of wrapHelv(String(c.address), 435, 8).slice(0, 2)) {
+        txt(ln, M + 10, cy, 8, false, "0f172a");
+        cy -= 10;
+      }
+    }
+    const phEmail = [c.phone ? `Ph: ${c.phone}` : "", c.email ? String(c.email) : ""].filter(Boolean).join("  |  ");
+    if (phEmail) {
+      txt(fitHelv(phEmail, 435, 8), M + 10, cy, 8, false, "0f172a");
+      cy -= 10;
+    }
+    const gstDl = `GSTIN: ${c.gstNo || "-"}   |   DL No.: ${c.dlNo || "-"}`;
+    txt(fitHelv(gstDl, 435, 8, true), M + 10, Math.max(hdrB + 6, cy), 8, true, "0f172a");
+
+    // Party side
+    let py = topY - 12;
+    txt(pageNo > 1 ? `Bill to (Page ${pageNo})` : "Bill to", splitX + 10, py, 7.5, false, "475569");
+    py -= 13;
+    txt(fitHelv(String(o.partyName || "-"), M + innerW - splitX - 20, 10.5, true), splitX + 10, py, 10.5, true, "0f172a");
+    py -= 11;
+    const partyAddr = [p.address, p.areaName].filter(Boolean).join(", ");
+    if (partyAddr) {
+      for (const ln of wrapHelv(partyAddr, M + innerW - splitX - 20, 8).slice(0, 2)) {
+        txt(ln, splitX + 10, py, 8, false, "0f172a");
+        py -= 10;
+      }
+    }
+    if (p.mobile) {
+      txt(`Ph: ${p.mobile}`, splitX + 10, py, 8, false, "0f172a");
+      py -= 10;
+    }
+    txt(fitHelv(`GSTIN: ${p.gstNo || "-"}   PAN: ${p.panNo || "-"}`, M + innerW - splitX - 20, 8, true), splitX + 10, py, 8, true, "0f172a");
+    py -= 10;
+    txt(fitHelv(`DL No.: ${[p.dlNo1, p.dlNo2].filter(Boolean).join(", ") || "-"}`, M + innerW - splitX - 20, 8), splitX + 10, Math.max(hdrB + 5, py), 8, false, "0f172a");
+
+    // Navy Meta bar
+    const metaH = 19;
+    const metaB = hdrB - metaH; // 472
+    fillRect(M, metaB, innerW, metaH, "1e3a5f");
+    const metaLeft = `${isRet ? "SALE RETURN / CREDIT NOTE" : "TAX INVOICE"}   |   Inv. No.: ${billLabel}${isRet ? ` (${String(o.returnType || "normal").toUpperCase()})` : " / Credit"}   |   Deliver by: ${o.deliveryMrName || o.mrName || "-"}`;
+    txt(fitHelv(metaLeft, 480, 8.5, true), M + 10, metaB + 6, 8.5, true, "ffffff");
+    txt(`Date: ${date ? fmtDate(date) : "-"}`, M + 510, metaB + 6, 8.5, true, "ffffff");
+    txt(`Outstanding: Rs. ${m2(p.outstanding)}`, M, metaB + 6, 8.5, true, "ffffff", "r", innerW - 7);
+
+    // Table header
+    const thH = 17;
+    const thB = metaB - thH; // 455
+    fillRect(M, thB, innerW, thH, "f1f5f9");
+    drawLine(M, thB, M + innerW, thB, "94a3b8", 0.9);
+    let cx = M;
+    for (const col of cols) {
+      txt(col.label, col.align === "l" ? cx + 4 : cx, thB + 5.5, 7.5, true, "0f172a", col.align, col.w);
+      cx += col.w;
+    }
+    return thB;
+  };
+
+  const bottomBoxH = 128;
+  const pageBottomMargin = M;
+  let pageNo = 1;
+  let curY = drawHeaderAndTableHead(pageNo);
+  const startTopY = curY + 17 + 19 + 82; // 573
+
+  const finishPage = (minLimitY: number, drawOuterBottom: number) => {
+    strokeRect(M, drawOuterBottom, innerW, startTopY - drawOuterBottom, "1e3a5f", 1.1);
+    void minLimitY;
+    pageStreams.push(ops.join("\n"));
+    ops = [];
+  };
+
+  items.forEach((it, idx) => {
+    const qtyVal = isRet ? Math.abs(Number(it.qty) || 0) : (Number(it.qty) || 0);
+    const grossVal = Math.abs(it.gross ?? qtyVal * (Number(it.rate) || 0));
+    const taxableVal = Math.abs(it.taxable ?? grossVal - (Number(it.discount) || 0));
+    const gstVal = Math.abs(Number(it.gst) || 0);
+    const amtVal = Math.abs(Number(it.amount) || taxableVal + gstVal);
+    const alloc = Array.isArray(it.alloc) && it.alloc.length > 1 ? it.alloc : null;
+    const batchLines = alloc ? alloc.map((a: Doc) => `${a.batchNo} (${a.qty})`) : [String(it.batchNo || "-")];
+    const expLines = alloc ? alloc.map((a: Doc) => fmtExpiry(a.expiry) || "-") : [it.expiry ? fmtExpiry(it.expiry) : "-"];
+    const lineCount = Math.max(1, batchLines.length);
+    const rowH = Math.max(15, lineCount * 10 + 5);
+
+    const minYForBody = pageNo === 1 && items.length <= 16 ? pageBottomMargin + bottomBoxH : pageBottomMargin + 16;
+    if (curY - rowH < minYForBody) {
+      finishPage(curY, curY);
+      pageNo += 1;
+      curY = drawHeaderAndTableHead(pageNo);
+    }
+
+    const rowB = curY - rowH;
+    drawLine(M, rowB, M + innerW, rowB, "e2e8f0", 0.5);
+    const textY = curY - 10.5;
+    let cx = M;
+    const vals: Record<string, string> = {
+      sr: String(idx + 1),
+      prod: fitHelv(String(it.productName || ""), 134, 8, true),
+      hsn: fitHelv(String(it.hsn || "-"), 42, 7.5),
+      mfg: fitHelv(String((it.mfg || "").split(" ")[0] || "-"), 42, 7.5),
+      pack: fitHelv(String(it.packing || "-"), 40, 7.5),
+      mrp: m2(it.mrp),
+      qty: String(qtyVal),
+      free: it.free ? String(it.free) : "",
+      rate: m2(it.rate),
+      amt: m2(grossVal),
+      disc: m2(it.discPct),
+      tax: m2(taxableVal),
+      gstp: m2(it.gstPct),
+      gsta: m2(gstVal),
+      net: m2(amtVal),
+    };
+    for (const col of cols) {
+      if (col.key === "exp") {
+        expLines.forEach((el, k) => txt(fitHelv(el, col.w - 4, 7.5), cx, textY - k * 9.5, 7.5, false, "0f172a", col.align, col.w));
+      } else if (col.key === "batch") {
+        batchLines.forEach((bl, k) => txt(fitHelv(bl, col.w - 4, 7.5), cx, textY - k * 9.5, 7.5, false, "0f172a", col.align, col.w));
+      } else {
+        const isBold = col.key === "prod" || col.key === "net";
+        const size = col.key === "prod" || col.key === "net" ? 8 : 7.5;
+        txt(vals[col.key] ?? "", col.align === "l" ? cx + 4 : cx, textY, size, isBold, "0f172a", col.align, col.w);
+      }
+      cx += col.w;
+    }
+    curY = rowB;
+  });
+
+  // Ensure bottom summary box fits cleanly on final page
+  if (curY - bottomBoxH < pageBottomMargin) {
+    finishPage(curY, curY);
+    pageNo += 1;
+    curY = drawHeaderAndTableHead(pageNo);
+  }
+
+  // Bottom 3-column summary section pinned to bottom (y = pageBottomMargin .. pageBottomMargin + bottomBoxH)
+  const bBot = pageBottomMargin;
+  const bTop = bBot + bottomBoxH;
+  const col1W = 308, col2W = 264;
+  const split1 = M + col1W;
+  const split2 = split1 + col2W;
+  fillRect(M, bBot, innerW, bottomBoxH, "ffffff");
+  drawLine(M, bTop, M + innerW, bTop, "1e3a5f", 1.1);
+  drawLine(split1, bBot, split1, bTop, "cbd5e1", 0.8);
+  drawLine(split2, bBot, split2, bTop, "cbd5e1", 0.8);
+
+  // Bottom Col 1: Items qty + GST breakup + Outstanding bills
+  const totQty = items.reduce((s, i) => s + (isRet ? Math.abs(Number(i.qty) || 0) : (Number(i.qty) || 0)), 0);
+  const totFree = items.reduce((s, i) => s + (Number(i.free) || 0), 0);
+  let y1 = bTop - 13;
+  txt(`Total items: ${items.length}     Qty: ${totQty} + ${totFree} free`, M + 10, y1, 8, true, "0f172a");
+  y1 -= 12;
+  fillRect(M + 10, y1 - 9, col1W - 20, 12, "f1f5f9");
+  txt("Tax type", M + 14, y1 - 6, 7.5, true, "0f172a");
+  txt("Taxable", M + 95, y1 - 6, 7.5, true, "0f172a", "r", 58);
+  txt(isIgst ? "IGST" : "CGST", M + 158, y1 - 6, 7.5, true, "0f172a", "r", 62);
+  if (!isIgst) txt("SGST", M + 225, y1 - 6, 7.5, true, "0f172a", "r", 62);
+  y1 -= 12;
+  for (const [k, sl] of [...slabs.entries()].slice(0, 3)) {
+    drawLine(M + 10, y1 - 8, M + col1W - 10, y1 - 8, "e2e8f0", 0.5);
+    txt(`GST ${k}%`, M + 14, y1 - 5.5, 7.5, false, "0f172a");
+    txt(m2(sl.taxable), M + 95, y1 - 5.5, 7.5, false, "0f172a", "r", 58);
+    txt(m2(isIgst ? sl.gst : sl.gst / 2), M + 158, y1 - 5.5, 7.5, false, "0f172a", "r", 62);
+    if (!isIgst) txt(m2(sl.gst / 2), M + 225, y1 - 5.5, 7.5, false, "0f172a", "r", 62);
+    y1 -= 11;
+  }
+  if (out.length) {
+    y1 -= 6;
+    txt("Outstanding bills", M + 10, y1, 7.5, true, "0f172a");
+    y1 -= 10;
+    for (const ob of out.slice(0, 3)) {
+      if (y1 < bBot + 6) break;
+      txt(ob.date, M + 12, y1, 7, false, "475569");
+      txt(ob.no, M + 66, y1, 7, false, "0f172a");
+      txt(m2(ob.amount), M + 140, y1, 7, false, "0f172a", "r", 145);
+      y1 -= 9.5;
+    }
+  }
+
+  // Bottom Col 2: Terms & Conditions + Bank + Remarks
+  let y2 = bTop - 13;
+  txt("Terms & Conditions", split1 + 10, y2, 8, true, "0f172a");
+  y2 -= 11;
+  for (const t of terms.slice(0, 4)) {
+    for (const ln of wrapHelv(t, col2W - 22, 7)) {
+      if (y2 < bBot + 42) break;
+      txt(ln, split1 + 12, y2, 7, false, "475569");
+      y2 -= 9;
+    }
+  }
+  const bankLine1 = [c.bankName ? `Bank: ${c.bankName}` : "", c.bankAccount ? `A/C: ${c.bankAccount}` : ""].filter(Boolean).join("   ");
+  const bankLine2 = [c.ifsc ? `IFSC: ${c.ifsc}` : "", c.branch ? `Branch: ${c.branch}` : ""].filter(Boolean).join("   ");
+  if (bankLine1) {
+    txt(fitHelv(bankLine1, col2W - 20, 7.5), split1 + 10, bBot + 26, 7.5, false, "0f172a");
+  }
+  if (bankLine2) {
+    txt(fitHelv(bankLine2, col2W - 20, 7.5), split1 + 10, bBot + 16, 7.5, false, "0f172a");
+  }
+  if (o.remarks) {
+    txt(fitHelv(`Remarks: ${o.remarks}`, col2W - 20, 7), split1 + 10, bBot + 6, 7, false, "475569");
+  }
+
+  // Bottom Col 3: Taxable / GST / Round off / Net Amount + Rupees + Signatory
+  const col3W = M + innerW - split2;
+  let y3 = bTop - 14;
+  txt("Taxable", split2 + 12, y3, 8.5, false, "0f172a");
+  txt(`Rs. ${m2(taxable)}`, split2, y3, 8.5, false, "0f172a", "r", col3W - 10);
+  y3 -= 13;
+  txt("GST", split2 + 12, y3, 8.5, false, "0f172a");
+  txt(`Rs. ${m2(gst)}`, split2, y3, 8.5, false, "0f172a", "r", col3W - 10);
+  y3 -= 13;
+  txt("Round off", split2 + 12, y3, 8.5, false, "0f172a");
+  txt(m2(roundOff), split2, y3, 8.5, false, "0f172a", "r", col3W - 10);
+  y3 -= 6;
+  drawLine(split2 + 10, y3, M + innerW - 10, y3, "cbd5e1", 0.7);
+  y3 -= 16;
+  txt("Net amount", split2 + 12, y3, 11.5, true, "0c4a6e");
+  txt(`Rs. ${m2(netRounded)}`, split2, y3, 12.5, true, "0c4a6e", "r", col3W - 10);
+  y3 -= 12;
+  for (const wln of wrapHelv(`Rupees ${words(netRounded)} only`, col3W - 22, 7.5).slice(0, 2)) {
+    txt(wln, split2 + 12, y3, 7.5, false, "475569");
+    y3 -= 9.5;
+  }
+  txt(fitHelv(`For, ${c.companyName || ""}`, col3W - 20, 8, true), split2, bBot + 18, 8, true, "0f172a", "r", col3W - 10);
+  txt("Authorised signatory", split2, bBot + 7, 7, false, "475569", "r", col3W - 10);
+
+  finishPage(bBot, bBot);
+  return compilePdf(pageStreams, W, H, "Helvetica", "Helvetica-Bold");
+}
+
+function saveBlobDownload(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Builds a proper A4-landscape TAX INVOICE PDF and shares it via native Share Sheet (with PDF file) or downloads it + opens WhatsApp chat. */
+export async function shareInvoicePdf(o: Doc, partyOverride?: Doc | null, openWhatsApp = false): Promise<"shared" | "whatsapp" | "downloaded"> {
+  const { c, p, out } = await fetchInvoiceDetails(o, partyOverride);
+  const items = (o.items ?? []) as Doc[];
+  const taxable = Math.abs(items.reduce((s, it) => s + (Number(it.taxable ?? (Number(it.gross) || 0) - (Number(it.discount) || 0)) || 0), 0));
+  const gst = Math.abs(Number(o.gst) || items.reduce((s, it) => s + (Number(it.gst) || 0), 0));
+  const netRounded = Math.round(Math.abs(Number(o.total) || taxable + gst));
+  const billLabel = String(o.billNo || `#${o.orderNo}`);
+
+  const blob = buildTaxInvoicePdfBlob(o, c, p, out);
+  const safeName = `${billLabel.replace(/[^A-Za-z0-9_-]/g, "_")}_${String(o.partyName || "invoice").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 28)}.pdf`;
+  const file = new File([blob], safeName, { type: "application/pdf" });
+  const nav = navigator as Navigator & { canShare?: (data?: ShareData) => boolean };
+  const isTouchDevice = typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  if ((!openWhatsApp || isTouchDevice) && typeof nav.share === "function" && (!nav.canShare || nav.canShare({ files: [file] }))) {
+    try {
+      await nav.share({
+        title: `Invoice ${billLabel} · ${o.partyName}`,
+        text: `Invoice ${billLabel} for ${o.partyName} — Rs. ${m2(netRounded)}`,
+        files: [file],
+      });
+      return "shared";
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return "shared";
+    }
+  }
+  saveBlobDownload(blob, safeName);
+  if (openWhatsApp) {
+    const waText = buildInvoiceWhatsAppText({
+      partyName: String(o.partyName ?? ""),
+      billNo: billLabel,
+      date: o.billedAt ?? o.createdAt,
+      itemCount: items.length,
+      total: Number(o.total) || 0,
+      outstanding: p.outstanding != null ? Number(p.outstanding) || 0 : undefined,
+    });
+    window.open(whatsappUrl(String(p.mobile ?? ""), waText), "_blank", "noopener,noreferrer");
+    return "whatsapp";
+  }
+  return "downloaded";
+}
+
 /** Builds a clean single-page or multi-page downloadable A4 PDF for a Purchase Return bill without pop-ups. */
 export async function downloadPurchaseReturnPdf(p: Doc) {
   const [setS, supS] = await Promise.all([
@@ -217,22 +685,20 @@ export async function downloadPurchaseReturnPdf(p: Doc) {
   const total = Math.abs(Number(p.total) || taxable + gst);
   const dt = toDate(p.billDate ?? p.createdAt);
 
-  const lines: Array<{ y: number; text: string; bold?: boolean; size?: number }> = [];
-  let y = 800;
-  const push = (text: string, size = 10, bold = false, gap = 14) => {
-    lines.push({ y, text, size, bold });
-    y -= gap;
+  const lines: PdfLine[] = [];
+  const push = (text: string, size = 10, bold = false) => {
+    lines.push({ text, size, bold });
   };
-  push(String(c.companyName || "MEDIPORT PHARMA PVT. LTD."), 15, true, 18);
-  if (c.address) push(String(c.address), 9, false, 12);
-  if (c.gstNo || c.dlNo) push(`GSTIN: ${c.gstNo || "-"}   DL No.: ${c.dlNo || "-"}`, 9, false, 16);
-  push(`PURCHASE RETURN / DEBIT NOTE   |   Bill No: ${p.billNo || "-"}   |   Type: ${String(p.returnType || "damaged").toUpperCase()}   |   Date: ${dt ? fmtDate(dt) : ""}`, 10, true, 16);
-  push(`Return To: ${p.supplierName || "-"}   ${s.gstNo ? `(GSTIN: ${s.gstNo})` : ""}`, 10, true, 14);
-  if (s.address || s.city) push(`Address: ${[s.address, s.city, s.state].filter(Boolean).join(", ")}`, 9, false, 16);
+  push(String(c.companyName || "MEDIPORT PHARMA PVT. LTD."), 15, true);
+  if (c.address) push(String(c.address), 9);
+  if (c.gstNo || c.dlNo) push(`GSTIN: ${c.gstNo || "-"}   DL No.: ${c.dlNo || "-"}`, 9);
+  push(`PURCHASE RETURN / DEBIT NOTE   |   Bill No: ${p.billNo || "-"}   |   Type: ${String(p.returnType || "damaged").toUpperCase()}   |   Date: ${dt ? fmtDate(dt) : ""}`, 10, true);
+  push(`Return To: ${p.supplierName || "-"}   ${s.gstNo ? `(GSTIN: ${s.gstNo})` : ""}`, 10, true);
+  if (s.address || s.city) push(`Address: ${[s.address, s.city, s.state].filter(Boolean).join(", ")}`, 9);
 
-  push("--------------------------------------------------------------------------------------------------------", 9, false, 12);
-  push("Sr  Product / Charge                  Batch       Exp     Qty     Rate    Taxable   GST%    GST     Net", 9, true, 13);
-  push("--------------------------------------------------------------------------------------------------------", 9, false, 12);
+  push("--------------------------------------------------------------------------------------------------------", 9);
+  push("Sr  Product / Charge                  Batch       Exp     Qty     Rate    Taxable   GST%    GST     Net", 9, true);
+  push("--------------------------------------------------------------------------------------------------------", 9);
 
   items.forEach((it, i) => {
     const qtyVal = Math.abs(Number(it.qty) || 1);
@@ -253,70 +719,16 @@ export async function downloadPurchaseReturnPdf(p: Doc) {
       m2(gstVal).padStart(7),
       m2(amtVal).padStart(9),
     ].join(" ");
-    push(row, 8.5, false, 13);
+    push(row, 8.5);
   });
 
-  push("--------------------------------------------------------------------------------------------------------", 9, false, 14);
-  push(`Taxable: Rs. ${m2(taxable)}     GST: Rs. ${m2(gst)}     Net Return Bill: Rs. ${m2(total)}`, 11, true, 16);
-  push(`Rupees ${words(total)} only`, 9.5, false, 16);
-  if (p.remarks) push(`Remarks: ${String(p.remarks)}`, 9, false, 14);
+  push("--------------------------------------------------------------------------------------------------------", 9);
+  push(`Taxable: Rs. ${m2(taxable)}     GST: Rs. ${m2(gst)}     Net Return Bill: Rs. ${m2(total)}`, 11, true);
+  push(`Rupees ${words(total)} only`, 9.5);
+  if (p.remarks) push(`Remarks: ${String(p.remarks)}`, 9);
 
-  const pageStreams: string[] = [];
-  const perPage = 48;
-  for (let start = 0; start < lines.length; start += perPage) {
-    const chunk = lines.slice(start, start + perPage);
-    const pageOffset = Math.floor(start / perPage) * perPage;
-    const ops = chunk.map((ln, idx) => {
-      const py = 805 - idx * 15;
-      const font = ln.bold ? "/F2" : "/F1";
-      return `BT ${font} ${ln.size ?? 10} Tf 36 ${py} Td (${pdfEsc(ln.text)}) Tj ET`;
-    });
-    if (pageOffset === 0) {
-      // keep exact line order
-    }
-    pageStreams.push(ops.join("\n"));
-  }
-
-  // Build minimal valid PDF 1.4
-  const objs: string[] = [];
-  const addObj = (body: string) => {
-    objs.push(body);
-    return objs.length;
-  };
-  const f1 = addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>");
-  const f2 = addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>");
-  const pagesId = objs.length + 1 + pageStreams.length * 2;
-  const pageIds: number[] = [];
-  for (const stream of pageStreams) {
-    const contentId = addObj(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
-    const pageId = addObj(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >> >> /Contents ${contentId} 0 R >>`);
-    pageIds.push(pageId);
-  }
-  const actualPagesId = addObj(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`);
-  const catalogId = addObj(`<< /Type /Catalog /Pages ${actualPagesId} 0 R >>`);
-
-  let pdf = "%PDF-1.4\n";
-  const offsets: number[] = [0];
-  objs.forEach((body, idx) => {
-    offsets.push(pdf.length);
-    pdf += `${idx + 1} 0 obj\n${body}\nendobj\n`;
-  });
-  const xrefOffset = pdf.length;
-  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
-  for (let i = 1; i <= objs.length; i++) {
-    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
-  }
-  pdf += `trailer\n<< /Size ${objs.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
-
-  const blob = new Blob([pdf], { type: "application/pdf" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${String(p.billNo || "purchase_return").replace(/[^A-Za-z0-9_-]/g, "_")}.pdf`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const blob = buildPdfBlob(lines);
+  saveBlobDownload(blob, `${String(p.billNo || "purchase_return").replace(/[^A-Za-z0-9_-]/g, "_")}.pdf`);
 }
 
 /** Opens a print-ready Purchase Order PDF under the selected Purchase Company header (Simple or Detailed format, latest date only). */

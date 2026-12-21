@@ -1,5 +1,7 @@
 import type { Doc } from "./data";
 
+export type PartyVisibilityMode = "own" | "all" | "selected";
+
 export interface MrSaleRule {
   mode?: "all" | "onlySelected";
   blockedProductIds?: string[];
@@ -8,6 +10,9 @@ export interface MrSaleRule {
   allowedCompanies?: string[];
   canGenerateBill?: boolean;
   canAdvanceStage?: boolean;
+  partyMode?: PartyVisibilityMode;
+  allowedPartyIds?: string[];
+  showAllOutstanding?: boolean;
 }
 
 export interface SaleControlsConfig {

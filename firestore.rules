@@ -78,8 +78,13 @@ service cloud.firestore {
 
     // ---------- Server-owned
     match /orders/{id} {
-      allow read: if canSeeAll() || (active() && resource.data.mrId == request.auth.uid);
+      allow read: if canSeeAll() || (active() && (resource.data.mrId == request.auth.uid || resource.data.deliveryMrId == request.auth.uid));
       allow write: if false;
+    }
+    match /notifications/{id} {
+      allow read: if canSeeAll() || (active() && resource.data.userId == request.auth.uid);
+      allow update: if active() && resource.data.userId == request.auth.uid && changes().hasOnly(['read', 'readAt']);
+      allow create, delete: if isAdmin();
     }
     match /payments/{id}            { allow read: if active(); allow write: if false; }
     match /partyProductHistory/{id} { allow read: if active(); allow write: if false; }

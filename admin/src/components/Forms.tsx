@@ -1,14 +1,14 @@
 import clsx from "clsx";
 import { addDoc, collection, doc, getDoc, getDocs, increment, limit, orderBy, query, serverTimestamp, Timestamp, updateDoc, where, writeBatch } from "firebase/firestore";
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, ChevronDown, FileText, History, Lock, MapPinPlus, Minus, PackagePlus, Plus, Search, ShieldBan, ShoppingBag, ShoppingCart, Stethoscope, Store, Trash2, Wallet, X } from "lucide-react";
+import { Camera, Check, ChevronDown, FileText, History, Lock, MapPinPlus, Minus, PackagePlus, Plus, Receipt, Search, ShieldBan, ShoppingBag, ShoppingCart, Stethoscope, Store, Trash2, Upload, Wallet, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useAuth } from "../auth";
 import { api, db } from "../firebase";
 import { notifyChanged, useCollection, type Doc } from "../lib/data";
-import { fmtDate, fmtExpiry, inr, toDate } from "../lib/format";
+import { fmtDate, fmtExpiry, inr, inrShort, toDate } from "../lib/format";
 import { deleteOrderDraft, loadOrderDrafts, saveOrderDraft, type OrderDraft } from "../lib/orderDrafts";
 import { isProductSaleAllowed, type SaleControlsConfig } from "../lib/saleControls";
 import { DateInput } from "./DateInput";
@@ -35,7 +35,21 @@ export function FormsProvider({ children }: { children: ReactNode }) {
       <Drawer open={state?.kind === "party"} onClose={close} width={640} title={state?.doc ? "Edit party" : "New party"} subtitle={state?.doc?.name ?? "New billing party / chemist"}>
         {state?.kind === "party" && <PartyForm {...p} />}
       </Drawer>
-      <Modal open={state?.kind === "order"} fullScreen onClose={close} title={state?.doc ? `Update order #${state.doc.orderNo}` : "Place order"} subtitle="Rates are applied from the product master by the server">
+      <Modal
+        open={state?.kind === "order"}
+        fullScreen
+        onClose={close}
+        title={
+          state?.doc
+            ? state.doc.billNo
+              ? `Update bill ${state.doc.billNo} · Order #${state.doc.orderNo}`
+              : `Update order #${state.doc.orderNo}`
+            : state?.preset?.directBill
+              ? "Direct sale bill"
+              : "Place order"
+        }
+        subtitle={state?.preset?.directBill ? "Generates sale bill (A-x) immediately with FIFO batch stock allocation" : "Rates are applied from the product master by the server"}
+      >
         {state?.kind === "order" && <OrderForm {...p} />}
       </Modal>
       <Drawer open={state?.kind === "product"} onClose={close} width={740} title={state?.doc ? "Edit product" : "New product"} subtitle={state?.doc?.name ?? "Batches are added only through a purchase bill"}>
@@ -298,6 +312,80 @@ function useMasters() {
 }
 
 // ------------------------------------------------------------------ Doctor
+async function compressImageToDataUrl(file: File, maxDim = 1000, maxBytes = 240_000): Promise<string> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not read image file."));
+      el.src = url;
+    });
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas unsupported.");
+    ctx.drawImage(img, 0, 0, w, h);
+    for (const q of [0.78, 0.64, 0.5, 0.36]) {
+      const out = canvas.toDataURL("image/jpeg", q);
+      if (out.length <= maxBytes) return out;
+    }
+    return canvas.toDataURL("image/jpeg", 0.3);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function DoctorPhotoSlot({ label, value, onChange, onError }: { label: string; value: string; onChange: (v: string) => void; onError: (m: string) => void }) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [loading, setLoading] = useState(false);
+  const pick = async (file?: File | null) => {
+    if (!file) return;
+    setLoading(true);
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      onChange(dataUrl);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+      if (inputRef.current) inputRef.current.value = "";
+    }
+  };
+  return (
+    <div className="rounded-xl border border-line bg-slate-50/70 p-2.5">
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <span className="text-xs font-bold text-ink">{label}</span>
+        {value && (
+          <div className="flex items-center gap-1">
+            <button type="button" onClick={() => inputRef.current?.click()} className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-brand-700 hover:bg-brand-50">Replace</button>
+            <button type="button" onClick={() => onChange("")} className="rounded p-0.5 text-rose-600 hover:bg-rose-50" title="Remove photo"><Trash2 className="size-3.5" /></button>
+          </div>
+        )}
+      </div>
+      <input ref={inputRef} type="file" accept="image/*" className="hidden" onChange={(e) => pick(e.target.files?.[0])} />
+      {value ? (
+        <a href={value} target="_blank" rel="noreferrer" title={`Open ${label}`} className="block overflow-hidden rounded-lg border border-line bg-white">
+          <img src={value} alt={label} className="h-32 w-full object-contain" />
+        </a>
+      ) : (
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => inputRef.current?.click()}
+          className="flex h-32 w-full flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-white text-xs font-semibold text-muted transition hover:border-brand-400 hover:text-brand-700"
+        >
+          {loading ? <span className="size-5 animate-spin rounded-full border-2 border-brand-200 border-t-brand-600" /> : <><Camera className="size-5" /><span><Upload className="mr-1 inline size-3.5" />Upload {label}</span></>}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
   const m = useMasters();
   const { user } = useAuth();
@@ -312,6 +400,8 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initial?.id]);
   const [partyIds, setPartyIds] = useState<string[]>(initialPartyIds);
+  const [certificatePhoto, setCertificatePhoto] = useState<string>(String(d.certificatePhoto ?? ""));
+  const [letterheadPhoto, setLetterheadPhoto] = useState<string>(String(d.letterheadPhoto ?? ""));
   const [newPartyOpen, setNewPartyOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -384,6 +474,7 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
         location: s("location"), email: s("email"),
         relatedPartyId: finalPartyIds[0] ?? "", relatedPartyName: finalPartyNames[0] ?? "",
         relatedPartyIds: finalPartyIds, relatedPartyNames: finalPartyNames,
+        certificatePhoto, letterheadPhoto,
         commissionPct: Number(s("commissionPct")) || 0, active: f.get("active") !== null, updatedAt: serverTimestamp(),
       };
 
@@ -457,6 +548,10 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
         <Field label="Birth date"><DateInput name="birthDate" defaultValue={tsToInput(d.birthDate)} /></Field>
         <Field label="Anniversary"><DateInput name="anniversaryDate" defaultValue={tsToInput(d.anniversaryDate)} /></Field>
         <label className="flex items-center gap-2 text-sm font-semibold sm:col-span-2"><input type="checkbox" name="active" defaultChecked={d.active !== false} className="size-4 accent-emerald-500" /> Active (shown in MR app)</label>
+      </Section>
+      <Section title="Documents (Photos)">
+        <DoctorPhotoSlot label="Certificate photo" value={certificatePhoto} onChange={setCertificatePhoto} onError={setErr} />
+        <DoctorPhotoSlot label="Letterhead photo" value={letterheadPhoto} onChange={setLetterheadPhoto} onError={setErr} />
       </Section>
       <Footer busy={busy} label={initial ? "Save doctor" : "Add doctor"} onClose={onClose} error={err} />
       </form>
@@ -890,7 +985,10 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
         : "net",
   );
   const [ptrToNet, setPtrToNet] = useState<boolean>(() => (initial ? (initial.items ?? []).some((i: Doc) => !!i.ptrToNet) : !!startDraft?.ptrToNet));
+  const [directBill, setDirectBill] = useState<boolean>(() => !initial && !!preset.directBill);
+  const isPendingOrder = !!initial && initial.status === "pending";
   const isEditingSold = !!initial && ["billed", "ready", "dispatched", "delivered"].includes(String(initial.status));
+  const canPickBatch = isEditingSold || isPendingOrder || (!initial && directBill);
   const [splitEditIdx, setSplitEditIdx] = useState<number | null>(null);
   const [lines, setLines] = useState<Line[]>(() =>
     initial
@@ -1218,7 +1316,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const setLineCustomRate = (i: number, on: boolean, rate?: number) =>
     setLines((ls) => ls.map((l, j) => (j === i ? { ...l, customRate: on, rate: on ? (rate ?? l.rate ?? defaultNewRate(l.productId)) : undefined, rateStr: undefined } : l)));
 
-  const submit = async () => {
+  const submit = async (andGenerateBill = false) => {
     if (!partyId) return setErr("Select a party.");
     if (!lines.length) return setErr("Add at least one product.");
     if (blocked) return setErr(blocked);
@@ -1238,18 +1336,37 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           ...(l.alloc && l.alloc.length > 0 ? { alloc: l.alloc } : {}),
         };
       });
-      const r = await api<{ orderNo: number; total: number }>("placeOrder", {
+      const shouldBill = (!initial && directBill) || (andGenerateBill && isPendingOrder);
+      const r = await api<{ orderId?: string; orderNo: number; billNo?: string; total: number }>("placeOrder", {
         orderId: initial?.id ?? null,
         partyId,
         rateType,
         remarks,
         mrId: mrId || null,
+        ...(!initial && directBill ? { directBill: true } : {}),
         ...(billDate ? { billDate: new Date(billDate + "T12:00:00+05:30").getTime() } : {}),
         items: payloadItems,
       });
+      let finalBillNo = r.billNo;
+      const targetOrderId = r.orderId || initial?.id;
+      if (shouldBill && !finalBillNo && targetOrderId) {
+        const allocations = lines.map((l) => {
+          if (l.alloc && l.alloc.length > 0) return l.alloc;
+          if (l.batchId) return [{ batchId: l.batchId, qty: Math.max(1, Number(l.qty) || 1) + Math.max(0, Number(l.free) || 0) }];
+          return [];
+        });
+        const billed = await api<{ billNo?: string }>("setOrderStatus", { orderId: targetOrderId, status: "billed", allocations });
+        finalBillNo = billed.billNo || `#${r.orderNo}`;
+      }
       if (!initial) deleteOrderDraft(draftIdRef.current);
-      notifyChanged("orders", "parties", "partyProductHistory");
-      onDone(`Order #${r.orderNo} ${initial ? "updated" : "placed"} · ${inr(r.total)}`);
+      notifyChanged("orders", "parties", "products", "batches", "partyProductHistory");
+      onDone(
+        shouldBill
+          ? `Sale bill ${finalBillNo || `#${r.orderNo}`} generated · ${inr(r.total)}`
+          : initial?.billNo
+            ? `Bill ${initial.billNo} (Order #${r.orderNo}) updated · ${inr(r.total)}`
+            : `Order #${r.orderNo} ${initial ? "updated" : "placed"} · ${inr(r.total)}`,
+      );
     } catch (e: any) { setErr(e.message); setBusy(false); }
   };
 
@@ -1275,7 +1392,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   return (
     <>
     <form
-      onSubmit={(e) => { e.preventDefault(); submit(); }}
+      onSubmit={(e) => { e.preventDefault(); submit(isPendingOrder); }}
       onKeyDown={(e) => {
         if (e.key === "Enter" && !e.defaultPrevented && e.target instanceof HTMLInputElement && e.target.type !== "submit") {
           e.preventDefault();
@@ -1286,6 +1403,23 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
       }}
       className="space-y-2.5"
     >
+      {/* Mode Switch (when creating new: Pending Order vs Direct Sale Bill) */}
+      {!initial && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-slate-50/70 px-3 py-1.5">
+          <div className="text-xs font-bold text-ink">
+            {directBill ? "Direct Sale Bill — generates A-n invoice, deducts stock & updates party outstanding immediately" : "Pending Order — saved as order first; generate bill later"}
+          </div>
+          <div className="grid shrink-0 grid-cols-2 gap-1 rounded-lg bg-slate-200/70 p-0.5 text-xs">
+            <button type="button" onClick={() => setDirectBill(false)} className={clsx("rounded-md px-2.5 py-1 font-bold transition", !directBill ? "bg-white text-brand-700 shadow-sm" : "text-muted hover:text-ink")}>
+              Place order
+            </button>
+            <button type="button" onClick={() => setDirectBill(true)} className={clsx("rounded-md px-2.5 py-1 font-bold transition", directBill ? "bg-emerald-600 text-white shadow-sm" : "text-muted hover:text-ink")}>
+              Direct sale bill
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Compact Header Row: Party + Salesman + Date + Rate */}
       <div className="grid gap-2 md:grid-cols-12 md:items-end">
         <div className="md:col-span-5">
@@ -1547,7 +1681,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                       <button type="button" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))} className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="size-3.5" /></button>
                     </div>
                   </div>
-                  {isEditingSold && (() => {
+                  {canPickBatch && (() => {
                     const needQty = Math.max(1, l.qty) + Math.max(0, l.free);
                     const now = Date.now();
                     const origAllocMap = new Map<string, number>();
@@ -1665,13 +1799,19 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           <span className="label">Remarks</span>
           <input value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Optional order note…" className="input h-10 py-1.5 text-sm" maxLength={500} />
         </label>
-        {!!lines.length && (
-          <div className="grid grid-cols-3 gap-2 lg:col-span-7">
-            <div className="rounded-xl bg-slate-50 px-3 py-1.5"><div className="text-[10.5px] text-muted">Taxable</div><div className="text-sm font-extrabold tabular-nums">{inr(totals.taxable)}</div></div>
-            <div className="rounded-xl bg-slate-50 px-3 py-1.5"><div className="text-[10.5px] text-muted">GST</div><div className="text-sm font-extrabold tabular-nums">{inr(totals.gst)}</div></div>
-            <div className="rounded-xl bg-gradient-to-br from-emerald-500 to-sky-500 px-3 py-1.5 text-white"><div className="text-[10.5px] text-white/80">Total · {lines.length} items</div><div className="text-sm font-extrabold tabular-nums">{inr(totals.taxable + totals.gst)}</div></div>
-          </div>
-        )}
+        {!!lines.length && (() => {
+          const rawTot = totals.taxable + totals.gst;
+          const netRounded = Math.round(rawTot);
+          const roundOff = Math.round((netRounded - rawTot) * 100) / 100;
+          return (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:col-span-7">
+              <div className="rounded-xl bg-slate-50 px-3 py-1.5"><div className="text-[10.5px] text-muted">Taxable</div><div className="text-sm font-extrabold tabular-nums">{inr(totals.taxable)}</div></div>
+              <div className="rounded-xl bg-slate-50 px-3 py-1.5"><div className="text-[10.5px] text-muted">GST</div><div className="text-sm font-extrabold tabular-nums">{inr(totals.gst)}</div></div>
+              <div className="rounded-xl bg-slate-50 px-3 py-1.5"><div className="text-[10.5px] text-muted">Round off</div><div className="text-sm font-extrabold tabular-nums">{roundOff > 0 ? `+${roundOff.toFixed(2)}` : roundOff.toFixed(2)}</div></div>
+              <div className="rounded-xl bg-gradient-to-br from-emerald-500 to-sky-500 px-3 py-1.5 text-white"><div className="text-[10.5px] text-white/80">Grand total · {lines.length} items</div><div className="text-sm font-extrabold tabular-nums">{inrShort(netRounded)}</div></div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Collapsible 1-line Drafts bar */}
@@ -1703,7 +1843,22 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           )}
         </div>
       )}
-      <Footer busy={busy} label={initial ? "Update order" : "Place order"} onClose={onClose} error={err} />
+      {isPendingOrder ? (
+        <div className="sticky -bottom-3 -mx-4 mt-4 border-t border-line bg-white/95 px-4 py-2.5 backdrop-blur">
+          {err && <div className="mb-2 rounded-lg bg-rose-50 px-3 py-1.5 text-xs text-rose-700">{err}</div>}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+            <button type="button" disabled={busy} onClick={() => submit(false)} className="btn-ghost border border-line bg-white hover:bg-slate-50">
+              Update order
+            </button>
+            <button type="submit" disabled={busy} className="btn-primary flex-1">
+              {busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Check className="size-4" />} Generate bill
+            </button>
+          </div>
+        </div>
+      ) : (
+        <Footer busy={busy} label={initial ? (initial.billNo ? `Update bill ${initial.billNo}` : "Update order") : directBill ? "Generate sale bill" : "Place order"} onClose={onClose} error={err} />
+      )}
     </form>
     <Modal open={newProdOpen} onClose={() => setNewProdOpen(false)} width={720} title="New product">
       {newProdOpen && <ProductForm initial={null} preset={{}} onClose={() => setNewProdOpen(false)} onDone={() => {}} onSaved={handleNewProductSaved} />}
@@ -1807,7 +1962,8 @@ function VisitForm({ preset, onClose, onDone }: FormProps) {
 }
 
 // ------------------------------------------------------------------ quick-create menu for the top bar
-export const QUICK: { kind?: FormKind; to?: string; label: string; icon: typeof Store; tone: string }[] = [
+export const QUICK: { kind?: FormKind; preset?: Record<string, unknown>; to?: string; label: string; icon: typeof Store; tone: string }[] = [
+  { kind: "order", preset: { directBill: true }, label: "Direct sale bill", icon: Receipt, tone: "from-emerald-500 to-sky-600" },
   { kind: "order", label: "Place order", icon: ShoppingCart, tone: "from-emerald-500 to-teal-500" },
   { kind: "party", label: "New party", icon: Store, tone: "from-sky-500 to-blue-500" },
   { kind: "doctor", label: "Add doctor", icon: Stethoscope, tone: "from-violet-500 to-fuchsia-500" },
@@ -1820,7 +1976,7 @@ export const QUICK: { kind?: FormKind; to?: string; label: string; icon: typeof 
 export function QuickCreate() {
   const { open: openForm } = useForms();
   const navigate = useNavigate();
-  const open = (q: (typeof QUICK)[number]) => (q.kind ? openForm(q.kind) : navigate(q.to!));
+  const open = (q: (typeof QUICK)[number]) => (q.kind ? openForm(q.kind, null, q.preset ?? {}) : navigate(q.to!));
   const [show, setShow] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {

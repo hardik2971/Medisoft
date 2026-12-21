@@ -93,6 +93,97 @@ class GeoPoint2 {
   const GeoPoint2(this.lat, this.lng);
 }
 
+class CallScheduleRule {
+  /// Multi-select weeks: subset of ['every', '1', '2', '3', '4', 'last']
+  final List<String> weeks;
+
+  /// ISO weekdays: 1 (Mon) .. 7 (Sun)
+  final List<int> days;
+
+  const CallScheduleRule({this.weeks = const ['every'], this.days = const []});
+
+  static const weekOptions = <(String key, String shortLabel, String fullLabel)>[
+    ('every', 'Every wk', 'Every week'),
+    ('1', '1st wk', '1st week'),
+    ('2', '2nd wk', '2nd week'),
+    ('3', '3rd wk', '3rd week'),
+    ('4', '4th wk', '4th week'),
+    ('last', 'Last wk', 'Last week'),
+  ];
+
+  static const _weekOrder = ['every', '1', '2', '3', '4', 'last'];
+
+  static const dayOptions = <(int iso, String shortLabel)>[
+    (DateTime.monday, 'Mon'),
+    (DateTime.tuesday, 'Tue'),
+    (DateTime.wednesday, 'Wed'),
+    (DateTime.thursday, 'Thu'),
+    (DateTime.friday, 'Fri'),
+    (DateTime.saturday, 'Sat'),
+    (DateTime.sunday, 'Sun'),
+  ];
+
+  static List<String> normalizeWeeks(Iterable<String> raw) {
+    final set = raw.map((e) => e.toLowerCase()).where((e) => _weekOrder.contains(e)).toSet();
+    if (set.contains('every')) return const ['every'];
+    return [for (final k in _weekOrder) if (set.contains(k)) k];
+  }
+
+  factory CallScheduleRule.fromMap(Map m) {
+    final rawWeeks = m['weeks'];
+    List<String> parsedWeeks;
+    if (rawWeeks is List && rawWeeks.isNotEmpty) {
+      parsedWeeks = normalizeWeeks(rawWeeks.map(_s));
+    } else {
+      final w = _s(m['week']).toLowerCase();
+      parsedWeeks = w.isNotEmpty ? normalizeWeeks([w]) : const ['every'];
+    }
+    if (parsedWeeks.isEmpty) parsedWeeks = const ['every'];
+    final rawDays = (m['days'] as List? ?? const []).map(_i).where((d) => d >= 1 && d <= 7).toSet().toList()..sort();
+    return CallScheduleRule(weeks: parsedWeeks, days: rawDays);
+  }
+
+  Map<String, dynamic> toMap() {
+    final w = normalizeWeeks(weeks);
+    return {
+      'weeks': w,
+      if (w.isNotEmpty) 'week': w.first,
+      'days': ([...days.toSet()]..sort()),
+    };
+  }
+
+  bool matchesDate(DateTime date) {
+    if (!days.contains(date.weekday) || weeks.isEmpty) return false;
+    if (weeks.contains('every')) return true;
+    final occ = '${(date.day - 1) ~/ 7 + 1}';
+    final isLast = date.add(const Duration(days: 7)).month != date.month;
+    for (final w in weeks) {
+      if (w == 'last' && isLast) return true;
+      if (w == occ) return true;
+    }
+    return false;
+  }
+
+  String get weekLabel {
+    final w = normalizeWeeks(weeks);
+    if (w.isEmpty) return 'Select week(s)';
+    if (w.length == 1) return weekOptions.firstWhere((e) => e.$1 == w.first).$3;
+    final short = [
+      for (final k in w)
+        weekOptions.firstWhere((e) => e.$1 == k).$2.replaceAll(' wk', ''),
+    ].join(', ');
+    return '$short wk';
+  }
+
+  String get summary {
+    if (weeks.isEmpty) return 'Select week(s)';
+    if (days.isEmpty) return '$weekLabel · Select day(s)';
+    final sorted = [...days.toSet()]..sort();
+    final dayNames = [for (final d in sorted) dayOptions.firstWhere((o) => o.$1 == d).$2].join(', ');
+    return '$weekLabel · $dayNames';
+  }
+}
+
 class Doctor {
   final String id;
   final String name;
@@ -111,6 +202,10 @@ class Doctor {
   final String relatedPartyName;
   final List<String> relatedPartyIds;
   final List<String> relatedPartyNames;
+  final String certificatePhoto;
+  final String letterheadPhoto;
+  final List<CallScheduleRule> callSchedule;
+  final String callNote;
   final double commissionPct;
   final String createdBy;
   final bool active;
@@ -135,6 +230,10 @@ class Doctor {
     this.relatedPartyName = '',
     this.relatedPartyIds = const [],
     this.relatedPartyNames = const [],
+    this.certificatePhoto = '',
+    this.letterheadPhoto = '',
+    this.callSchedule = const [],
+    this.callNote = '',
     this.commissionPct = 0,
     this.createdBy = '',
     this.active = true,
@@ -142,8 +241,17 @@ class Doctor {
     this.visitCount = 0,
   });
 
+  bool isCallDueOn(DateTime date) => callSchedule.any((r) => r.matchesDate(date));
+  bool get isCallDueToday => isCallDueOn(DateTime.now());
+  String get callScheduleSummary => callSchedule.where((r) => r.weeks.isNotEmpty && r.days.isNotEmpty).map((r) => r.summary).join(' · ');
+
   factory Doctor.fromDoc(DocumentSnapshot d) {
     final m = (d.data() as Map<String, dynamic>?) ?? {};
+    final rawSchedule = (m['callSchedule'] as List? ?? const [])
+        .whereType<Map>()
+        .map(CallScheduleRule.fromMap)
+        .where((r) => r.weeks.isNotEmpty && r.days.isNotEmpty)
+        .toList();
     return Doctor(
       id: d.id,
       name: _s(m['name']),
@@ -162,6 +270,10 @@ class Doctor {
       relatedPartyName: _s(m['relatedPartyName']),
       relatedPartyIds: List<String>.from(m['relatedPartyIds'] ?? const []),
       relatedPartyNames: List<String>.from(m['relatedPartyNames'] ?? const []),
+      certificatePhoto: _s(m['certificatePhoto']),
+      letterheadPhoto: _s(m['letterheadPhoto']),
+      callSchedule: rawSchedule,
+      callNote: _s(m['callNote']),
       commissionPct: _d(m['commissionPct']),
       createdBy: _s(m['createdBy']),
       active: m['active'] != false,
@@ -188,6 +300,10 @@ class Doctor {
         'relatedPartyName': relatedPartyName,
         'relatedPartyIds': relatedPartyIds,
         'relatedPartyNames': relatedPartyNames,
+        'certificatePhoto': certificatePhoto,
+        'letterheadPhoto': letterheadPhoto,
+        'callSchedule': [for (final r in callSchedule) if (r.weeks.isNotEmpty && r.days.isNotEmpty) r.toMap()],
+        'callNote': callNote,
         'commissionPct': commissionPct,
         'active': active,
         'updatedAt': FieldValue.serverTimestamp(),
@@ -599,6 +715,9 @@ class MrSaleRule {
   final List<String> allowedCompanies;
   final bool canGenerateBill;
   final bool canAdvanceStage;
+  final String partyMode; // '' (unset) | 'own' | 'all' | 'selected'
+  final List<String> allowedPartyIds;
+  final bool showAllOutstanding;
   const MrSaleRule({
     this.mode = 'all',
     this.blockedProductIds = const [],
@@ -607,17 +726,26 @@ class MrSaleRule {
     this.allowedCompanies = const [],
     this.canGenerateBill = false,
     this.canAdvanceStage = false,
+    this.partyMode = '',
+    this.allowedPartyIds = const [],
+    this.showAllOutstanding = false,
   });
 
-  factory MrSaleRule.fromMap(Map<String, dynamic> m) => MrSaleRule(
-        mode: _s(m['mode']) == 'onlySelected' ? 'onlySelected' : 'all',
-        blockedProductIds: List<String>.from(m['blockedProductIds'] ?? const []),
-        allowedProductIds: List<String>.from(m['allowedProductIds'] ?? const []),
-        blockedCompanies: List<String>.from(m['blockedCompanies'] ?? const []),
-        allowedCompanies: List<String>.from(m['allowedCompanies'] ?? const []),
-        canGenerateBill: m['canGenerateBill'] == true,
-        canAdvanceStage: m['canAdvanceStage'] == true,
-      );
+  factory MrSaleRule.fromMap(Map<String, dynamic> m) {
+    final pm = _s(m['partyMode']);
+    return MrSaleRule(
+      mode: _s(m['mode']) == 'onlySelected' ? 'onlySelected' : 'all',
+      blockedProductIds: List<String>.from(m['blockedProductIds'] ?? const []),
+      allowedProductIds: List<String>.from(m['allowedProductIds'] ?? const []),
+      blockedCompanies: List<String>.from(m['blockedCompanies'] ?? const []),
+      allowedCompanies: List<String>.from(m['allowedCompanies'] ?? const []),
+      canGenerateBill: m['canGenerateBill'] == true,
+      canAdvanceStage: m['canAdvanceStage'] == true,
+      partyMode: (pm == 'own' || pm == 'all' || pm == 'selected') ? pm : '',
+      allowedPartyIds: List<String>.from(m['allowedPartyIds'] ?? const []),
+      showAllOutstanding: m['showAllOutstanding'] == true,
+    );
+  }
 }
 
 class SaleControls {
@@ -665,6 +793,25 @@ class SaleControls {
     }
     return true;
   }
+
+  bool isPartyAllowed(Party p, AppUser? user, {required bool forOrder}) {
+    if (user == null || user.canSeeAll) return true;
+    final r = mrRules[user.id];
+    switch (r?.partyMode ?? '') {
+      case 'all':
+        return true;
+      case 'own':
+        return p.mrId == user.id;
+      case 'selected':
+        return r!.allowedPartyIds.contains(p.id);
+      default:
+        return forOrder ? true : (p.mrId.isEmpty || p.mrId == user.id);
+    }
+  }
+
+  bool canViewAllOutstanding(AppUser? user) => user == null || user.canSeeAll || (mrRules[user.id]?.showAllOutstanding == true);
+
+  bool canSeePartyOutstanding(Party p, AppUser? user) => canViewAllOutstanding(user) || p.mrId.isEmpty || p.mrId == user?.id;
 }
 
 class OrderDraft {
@@ -958,11 +1105,14 @@ class SalesOrder {
   final String areaName;
   final String mrId;
   final String mrName;
+  final String deliveryMrId;
+  final String deliveryMrName;
   final RateType rateType;
   final List<OrderItem> items;
   final double subTotal;
   final double discount;
   final double gst;
+  final double roundOff;
   final double total;
   final double paidAmount;
   final OrderStatus status;
@@ -986,11 +1136,14 @@ class SalesOrder {
     required this.areaName,
     required this.mrId,
     required this.mrName,
+    this.deliveryMrId = '',
+    this.deliveryMrName = '',
     required this.rateType,
     required this.items,
     required this.subTotal,
     required this.discount,
     required this.gst,
+    this.roundOff = 0,
     required this.total,
     this.paidAmount = 0,
     required this.status,
@@ -1022,6 +1175,18 @@ class SalesOrder {
 
   String get invoiceNo => billNo.isNotEmpty ? billNo : '#$orderNo';
 
+  double get roundedTotal {
+    if (roundOff.abs() >= 0.005 || total == total.roundToDouble()) return total.roundToDouble();
+    final raw = subTotal + gst;
+    return (raw > 0 ? raw : total).roundToDouble();
+  }
+
+  double get effectiveRoundOff {
+    final diff = roundOff.abs() >= 0.005 ? roundOff : (roundedTotal - (subTotal + gst));
+    final rounded = (diff * 100).round() / 100;
+    return rounded.abs() < 0.005 ? 0 : rounded;
+  }
+
   factory SalesOrder.fromDoc(DocumentSnapshot d) {
     final m = (d.data() as Map<String, dynamic>?) ?? {};
     return SalesOrder(
@@ -1033,11 +1198,14 @@ class SalesOrder {
       areaName: _s(m['areaName']),
       mrId: _s(m['mrId']),
       mrName: _s(m['mrName']),
+      deliveryMrId: _s(m['deliveryMrId']),
+      deliveryMrName: _s(m['deliveryMrName']),
       rateType: rateTypeFrom(m['rateType']),
       items: ((m['items'] as List?) ?? const []).map((e) => OrderItem.fromMap(Map<String, dynamic>.from(e))).toList(),
       subTotal: _d(m['subTotal']),
       discount: _d(m['discount']),
       gst: _d(m['gst']),
+      roundOff: _d(m['roundOff']),
       total: _d(m['total']),
       paidAmount: _d(m['paidAmount']),
       status: OrderStatus.values.firstWhere((s) => s.name == m['status'], orElse: () => OrderStatus.pending),
@@ -1322,4 +1490,52 @@ class TargetRow {
         bills: _i(m['bills']),
         pct: _d(m['pct']),
       );
+}
+
+class AppNotification {
+  final String id;
+  final String userId;
+  final String type;
+  final String orderId;
+  final String billNo;
+  final String partyName;
+  final String areaName;
+  final double total;
+  final String title;
+  final String message;
+  final bool read;
+  final DateTime createdAt;
+
+  const AppNotification({
+    required this.id,
+    required this.userId,
+    this.type = 'delivery_assigned',
+    this.orderId = '',
+    this.billNo = '',
+    this.partyName = '',
+    this.areaName = '',
+    this.total = 0,
+    this.title = '',
+    this.message = '',
+    this.read = false,
+    required this.createdAt,
+  });
+
+  factory AppNotification.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return AppNotification(
+      id: d.id,
+      userId: _s(m['userId']),
+      type: _s(m['type']),
+      orderId: _s(m['orderId']),
+      billNo: _s(m['billNo']),
+      partyName: _s(m['partyName']),
+      areaName: _s(m['areaName']),
+      total: _d(m['total']),
+      title: _s(m['title']),
+      message: _s(m['message']),
+      read: m['read'] == true,
+      createdAt: _ts(m['createdAt']) ?? DateTime.now(),
+    );
+  }
 }

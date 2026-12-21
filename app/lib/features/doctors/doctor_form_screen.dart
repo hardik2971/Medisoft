@@ -1,6 +1,11 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image/image.dart' as img;
+import 'package:image_picker/image_picker.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
@@ -28,11 +33,17 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
   final _location = TextEditingController();
   final _email = TextEditingController();
   final _commission = TextEditingController();
+  final _callNote = TextEditingController();
   Area? _area;
   List<Party> _parties = [];
   List<String> _origPartyIds = [];
+  List<CallScheduleRule> _callRules = [];
   DateTime? _birth;
   DateTime? _anniv;
+  String _certificatePhoto = '';
+  String _letterheadPhoto = '';
+  bool _pickingCert = false;
+  bool _pickingLetter = false;
   bool _loaded = false;
   bool _busy = false;
 
@@ -46,8 +57,12 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
     _location.text = d.location;
     _email.text = d.email;
     _commission.text = d.commissionPct == 0 ? '' : '${d.commissionPct}';
+    _callNote.text = d.callNote;
+    _callRules = List.of(d.callSchedule);
     _birth = d.birthDate;
     _anniv = d.anniversaryDate;
+    _certificatePhoto = d.certificatePhoto;
+    _letterheadPhoto = d.letterheadPhoto;
     _area = areas.where((a) => a.id == d.areaId).firstOrNull ?? (d.areaId.isEmpty ? null : Area(id: d.areaId, name: d.areaName));
     final ids = <String>{
       ...d.relatedPartyIds,
@@ -60,13 +75,21 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
     _loaded = true;
   }
 
+  @override
+  void dispose() {
+    for (final c in [_name, _mobile, _degree, _spec, _address, _opd, _location, _email, _commission, _callNote]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
   Future<void> _save() async {
     if (!_form.currentState!.validate()) return;
     if (_area == null) {
       toast(context, 'Please select an area', error: true);
       return;
     }
-    final isAdmin = ref.read(currentUserProvider).value?.isAdmin == true;
+    final isAdmin = ref.read(currentUserProvider).valueOrNull?.isAdmin == true;
     setState(() => _busy = true);
     try {
       final id = await ref.read(repoProvider).saveDoctor(
@@ -88,6 +111,10 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
               relatedPartyName: _parties.isNotEmpty ? _parties.first.name : '',
               relatedPartyIds: _parties.map((p) => p.id).toList(),
               relatedPartyNames: _parties.map((p) => p.name).toList(),
+              certificatePhoto: _certificatePhoto,
+              letterheadPhoto: _letterheadPhoto,
+              callSchedule: _callRules.where((r) => r.weeks.isNotEmpty && r.days.isNotEmpty).toList(),
+              callNote: _callNote.text.trim(),
               commissionPct: double.tryParse(_commission.text) ?? 0,
             ),
             isAdmin: isAdmin,
@@ -105,17 +132,17 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final areas = ref.watch(areasProvider).value ?? const <Area>[];
-    final parties = ref.watch(partiesProvider).value ?? const <Party>[];
+    final areas = ref.watch(areasProvider).valueOrNull ?? const <Area>[];
+    final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
     if (widget.id != null && !_loaded) {
-      final d = ref.watch(doctorProvider(widget.id!)).value;
+      final d = ref.watch(doctorProvider(widget.id!)).valueOrNull;
       if (d != null) _fill(d, areas, parties);
     }
 
     return PremiumPage(
       title: widget.id == null ? 'New doctor' : 'Edit doctor',
       subtitle: 'Doctor master',
-      bottom: SafeArea(minimum: const EdgeInsets.fromLTRB(16, 0, 16, 12), child: GradientButton(label: 'Save doctor', icon: Icons.check_rounded, loading: _busy, onPressed: _save)),
+      bottom: SafeArea(top: false, child: Padding(padding: const EdgeInsets.fromLTRB(16, 10, 16, 10), child: GradientButton(label: 'Save doctor', icon: Icons.check_rounded, loading: _busy, onPressed: _save))),
       slivers: [
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -172,6 +199,70 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
                     ),
                   ]),
                 ]),
+                _section('Call schedule', [
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 10),
+                    child: Text(
+                      'Configure when this doctor gives call (e.g., 1st week Thu & Sat, or Last week Wed).',
+                      style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+                    ),
+                  ),
+                  if (_callRules.isEmpty)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceHigh,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppColors.line),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.event_repeat_rounded, size: 18, color: AppColors.textMuted),
+                          const SizedBox(width: 8),
+                          const Expanded(child: Text('No schedule set yet', style: TextStyle(fontSize: 13, color: AppColors.textMuted, fontWeight: FontWeight.w500))),
+                          FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+                            onPressed: () => setState(() => _callRules = const [CallScheduleRule(weeks: ['every'], days: [])]),
+                            icon: const Icon(Icons.add_rounded, size: 17),
+                            label: const Text('Add call rule', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                          ),
+                        ],
+                      ),
+                    )
+                  else ...[
+                    for (final (idx, rule) in _callRules.indexed)
+                      _CallRuleEditorCard(
+                        rule: rule,
+                        index: idx,
+                        onChanged: (updated) => setState(() {
+                          final next = [..._callRules];
+                          next[idx] = updated;
+                          _callRules = next;
+                        }),
+                        onRemove: () => setState(() {
+                          final next = [..._callRules]..removeAt(idx);
+                          _callRules = next;
+                        }),
+                      ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(visualDensity: VisualDensity.compact, foregroundColor: AppColors.primaryDeep),
+                        onPressed: () => setState(() => _callRules = [..._callRules, const CallScheduleRule(weeks: ['1'], days: [])]),
+                        icon: const Icon(Icons.add_alarm_rounded, size: 17),
+                        label: const Text('Add another schedule rule', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  AppField(
+                    label: 'Call timing / note (optional)',
+                    controller: _callNote,
+                    icon: Icons.schedule_rounded,
+                    caps: TextCapitalization.sentences,
+                  ),
+                ]),
                 _section('Business link', [
                   PickerField(
                     label: 'Add related party (multiple allowed)',
@@ -205,12 +296,86 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
                     ),
                   AppField(label: 'Commission %', controller: _commission, icon: Icons.percent_rounded, keyboard: const TextInputType.numberWithOptions(decimal: true), validator: V.number),
                 ]),
+                _section('Documents (Photos)', [
+                  Row(children: [
+                    Expanded(
+                      child: _PhotoSlot(
+                        label: 'Certificate',
+                        value: _certificatePhoto,
+                        busy: _pickingCert,
+                        onPick: () => _pickPhoto(isCertificate: true),
+                        onClear: () => setState(() => _certificatePhoto = ''),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _PhotoSlot(
+                        label: 'Letterhead',
+                        value: _letterheadPhoto,
+                        busy: _pickingLetter,
+                        onPick: () => _pickPhoto(isCertificate: false),
+                        onClear: () => setState(() => _letterheadPhoto = ''),
+                      ),
+                    ),
+                  ]),
+                ]),
               ].asMap().entries.map((e) => e.value.stagger(e.key)).toList()),
             ),
           ),
         ),
       ],
     );
+  }
+
+  Future<void> _pickPhoto({required bool isCertificate}) async {
+    ImageSource? source = ImageSource.gallery;
+    if (!kIsWeb) {
+      source = await showModalBottomSheet<ImageSource>(
+        context: context,
+        showDragHandle: true,
+        builder: (ctx) => SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            ListTile(leading: const Icon(Icons.photo_camera_rounded), title: const Text('Take photo (Camera)'), onTap: () => Navigator.pop(ctx, ImageSource.camera)),
+            ListTile(leading: const Icon(Icons.photo_library_rounded), title: const Text('Choose from Gallery'), onTap: () => Navigator.pop(ctx, ImageSource.gallery)),
+          ]),
+        ),
+      );
+      if (source == null || !mounted) return;
+    }
+    setState(() => isCertificate ? _pickingCert = true : _pickingLetter = true);
+    try {
+      final picked = await ImagePicker().pickImage(source: source, maxWidth: 1000, maxHeight: 1000, imageQuality: 75);
+      if (picked == null) return;
+      final raw = await picked.readAsBytes();
+      final decoded = img.decodeImage(raw);
+      String dataUrl;
+      if (decoded != null) {
+        final longest = decoded.width > decoded.height ? decoded.width : decoded.height;
+        final resized = longest > 1000 ? img.copyResize(decoded, width: decoded.width >= decoded.height ? 1000 : null, height: decoded.height > decoded.width ? 1000 : null) : decoded;
+        var jpg = img.encodeJpg(resized, quality: 72);
+        if (jpg.length > 180000) jpg = img.encodeJpg(resized, quality: 52);
+        if (jpg.length > 180000) jpg = img.encodeJpg(resized, quality: 38);
+        dataUrl = 'data:image/jpeg;base64,${base64Encode(jpg)}';
+      } else {
+        if (raw.length > 240000) {
+          if (mounted) toast(context, 'Image is too large — please choose a smaller photo.', error: true);
+          return;
+        }
+        dataUrl = 'data:image/jpeg;base64,${base64Encode(raw)}';
+      }
+      if (!mounted) return;
+      setState(() {
+        if (isCertificate) {
+          _certificatePhoto = dataUrl;
+        } else {
+          _letterheadPhoto = dataUrl;
+        }
+      });
+    } catch (e) {
+      if (mounted) toast(context, friendlyError(e), error: true);
+    } finally {
+      if (mounted) setState(() => isCertificate ? _pickingCert = false : _pickingLetter = false);
+    }
   }
 
   Widget _section(String title, List<Widget> children) => Padding(
@@ -223,4 +388,181 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
           ]),
         ),
       );
+}
+
+class _CallRuleEditorCard extends StatelessWidget {
+  const _CallRuleEditorCard({
+    required this.rule,
+    required this.index,
+    required this.onChanged,
+    required this.onRemove,
+  });
+
+  final CallScheduleRule rule;
+  final int index;
+  final ValueChanged<CallScheduleRule> onChanged;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final isValid = rule.weeks.isNotEmpty && rule.days.isNotEmpty;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: isValid ? AppColors.primary.withValues(alpha: 0.4) : AppColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Pill(
+                      rule.summary,
+                      color: isValid ? AppColors.primaryDeep : AppColors.warning,
+                      icon: Icons.event_repeat_rounded,
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Remove rule',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.delete_outline_rounded, size: 18, color: AppColors.danger),
+                onPressed: onRemove,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text('Week(s) of month', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.textMuted)),
+          const SizedBox(height: 5),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final w in CallScheduleRule.weekOptions)
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(w.$2, style: const TextStyle(fontSize: 11.5)),
+                  selected: rule.weeks.contains(w.$1),
+                  onSelected: (sel) {
+                    if (w.$1 == 'every') {
+                      onChanged(CallScheduleRule(weeks: sel ? const ['every'] : const [], days: rule.days));
+                      return;
+                    }
+                    final next = rule.weeks.where((k) => k != 'every').toSet();
+                    if (sel) {
+                      next.add(w.$1);
+                    } else {
+                      next.remove(w.$1);
+                    }
+                    onChanged(CallScheduleRule(weeks: CallScheduleRule.normalizeWeeks(next), days: rule.days));
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text('Day(s)', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.textMuted)),
+          const SizedBox(height: 5),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final d in CallScheduleRule.dayOptions)
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(d.$2, style: const TextStyle(fontSize: 11.5)),
+                  selected: rule.days.contains(d.$1),
+                  onSelected: (sel) {
+                    final nextDays = [...rule.days];
+                    if (sel) {
+                      if (!nextDays.contains(d.$1)) nextDays.add(d.$1);
+                    } else {
+                      nextDays.remove(d.$1);
+                    }
+                    nextDays.sort();
+                    onChanged(CallScheduleRule(weeks: rule.weeks, days: nextDays));
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PhotoSlot extends StatelessWidget {
+  const _PhotoSlot({required this.label, required this.value, required this.busy, required this.onPick, required this.onClear});
+  final String label;
+  final String value;
+  final bool busy;
+  final VoidCallback onPick;
+  final VoidCallback onClear;
+
+  Uint8List? _bytesOf(String v) {
+    final i = v.indexOf('base64,');
+    if (i < 0) return null;
+    try {
+      return base64Decode(v.substring(i + 7));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = value.isNotEmpty ? _bytesOf(value) : null;
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: value.isNotEmpty ? AppColors.primary.withValues(alpha: 0.45) : Colors.black12),
+        color: Colors.white.withValues(alpha: 0.6),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Text(label, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5))),
+          if (value.isNotEmpty)
+            InkWell(
+              onTap: onClear,
+              child: const Padding(padding: EdgeInsets.all(2), child: Icon(Icons.delete_outline_rounded, size: 17, color: AppColors.danger)),
+            ),
+        ]),
+        const SizedBox(height: 8),
+        InkWell(
+          onTap: busy ? null : onPick,
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            height: 112,
+            width: double.infinity,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              color: Colors.black.withValues(alpha: 0.04),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: busy
+                ? const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)))
+                : bytes != null
+                    ? Image.memory(bytes, fit: BoxFit.cover)
+                    : value.startsWith('http')
+                        ? Image.network(value, fit: BoxFit.cover)
+                        : Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                            const Icon(Icons.add_a_photo_rounded, size: 24, color: AppColors.primary),
+                            const SizedBox(height: 4),
+                            Text('Add $label', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.textMuted)),
+                          ]),
+          ),
+        ),
+      ]),
+    );
+  }
 }

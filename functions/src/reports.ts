@@ -111,10 +111,18 @@ export const getReport = onCall({ memory: "1GiB", timeoutSeconds: 120 }, async (
     throw new HttpsError("invalid-argument", "Range too large (max ~13 months).");
   }
 
+  const OUTSTANDING_REPORTS = new Set(["outstanding", "partyOutstanding", "salesmanOutstanding"]);
+  let allowAllOutstanding = me.canSeeAll;
+  if (!me.canSeeAll && OUTSTANDING_REPORTS.has(type)) {
+    const scSnap = await db.doc("settings/saleControls").get();
+    const mrRule = ((scSnap.data()?.mrRules ?? {}) as Record<string, any>)[me.uid] ?? {};
+    if (mrRule.showAllOutstanding === true) allowAllOutstanding = true;
+  }
+
   const params: ReportParams = {
     from,
     to,
-    mrId: me.canSeeAll ? (str(d.mrId) || undefined) : me.uid,
+    mrId: allowAllOutstanding ? (str(d.mrId) || undefined) : me.uid,
     manufacturer: str(d.manufacturer) || undefined,
     partyId: str(d.partyId) || undefined,
     supplierId: str(d.supplierId) || undefined,
@@ -152,7 +160,14 @@ export const getDashboard = onCall(async (req) => {
   let vq: FirebaseFirestore.Query = db.collection("visits").where("visitAt", ">=", ts(todayStart));
   if (mrId) vq = vq.where("mrId", "==", mrId);
 
-  const [orders, parties, visitsToday] = await Promise.all([loadOrders(rangeStart, now, mrId), loadParties(mrId), vq.count().get()]);
+  let showAllOutstanding = me.canSeeAll;
+  if (mrId) {
+    const scSnap = await db.doc("settings/saleControls").get();
+    const mrRule = ((scSnap.data()?.mrRules ?? {}) as Record<string, any>)[mrId] ?? {};
+    if (mrRule.showAllOutstanding === true) showAllOutstanding = true;
+  }
+
+  const [orders, parties, visitsToday] = await Promise.all([loadOrders(rangeStart, now, mrId), loadParties(showAllOutstanding ? undefined : mrId), vq.count().get()]);
   const todayKey = istDayKey(now);
   const monthOrders = orders.filter((o) => (o.createdAt as FirebaseFirestore.Timestamp).toDate() >= monthStart);
   const todayOrders = orders.filter((o) => o.dateKey === todayKey);

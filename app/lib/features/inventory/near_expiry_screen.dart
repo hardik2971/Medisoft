@@ -22,7 +22,7 @@ class _NearExpiryScreenState extends ConsumerState<NearExpiryScreen> {
   @override
   Widget build(BuildContext context) {
     final batches = ref.watch(stockBatchesProvider);
-    final all = batches.value ?? const <Batch>[];
+    final all = batches.valueOrNull ?? const <Batch>[];
     final expired = all.where((b) => b.expiryLevel == 2).toList();
     final near = all.where((b) => b.expiryLevel == 1).toList();
     double value(List<Batch> l) => l.fold(0, (s, b) => s + b.value);

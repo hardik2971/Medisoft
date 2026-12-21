@@ -96,7 +96,7 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
 
   Future<void> _save() async {
     if (!_form.currentState!.validate()) return;
-    final me = ref.read(currentUserProvider).value;
+    final me = ref.read(currentUserProvider).valueOrNull;
     setState(() => _busy = true);
     try {
       final id = await ref.read(repoProvider).saveParty(Party(
@@ -134,10 +134,10 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final areas = ref.watch(areasProvider).value ?? const <Area>[];
-    final doctors = ref.watch(doctorsProvider).value ?? const <Doctor>[];
+    final areas = ref.watch(areasProvider).valueOrNull ?? const <Area>[];
+    final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
     if (_isEdit && _orig == null) {
-      final p = ref.watch(partyProvider(widget.id!)).value;
+      final p = ref.watch(partyProvider(widget.id!)).valueOrNull;
       if (p != null) _fill(p, doctors);
     }
 
@@ -234,7 +234,7 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
                       ),
                     ),
                   AppField(label: 'Discount %', controller: _disc, icon: Icons.percent_rounded, keyboard: const TextInputType.numberWithOptions(decimal: true), validator: V.number),
-                  if (ref.watch(currentUserProvider).value?.isAdmin == true) ...[
+                  if (ref.watch(currentUserProvider).valueOrNull?.isAdmin == true) ...[
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
                       key: ValueKey('taxcat-${_orig?.id}-${_gst.text.trim().isNotEmpty}'),
@@ -253,7 +253,7 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
                       onChanged: _gst.text.trim().isNotEmpty ? null : (v) => setState(() => _taxCategory = v ?? 'retail_party'),
                     ),
                   ],
-                  if (ref.watch(currentUserProvider).value?.isAdmin != true) ...[
+                  if (ref.watch(currentUserProvider).valueOrNull?.isAdmin != true) ...[
                     const SizedBox(height: 12),
                     const Row(children: [
                       Icon(Icons.info_outline_rounded, size: 16, color: AppColors.warning),

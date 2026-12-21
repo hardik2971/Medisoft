@@ -13,6 +13,7 @@
     { "collectionGroup": "orders", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "mrId", "order": "ASCENDING" }, { "fieldPath": "createdAt", "order": "ASCENDING" }] },
     { "collectionGroup": "orders", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "partyId", "order": "ASCENDING" }, { "fieldPath": "createdAt", "order": "DESCENDING" }] },
     { "collectionGroup": "orders", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "mrId", "order": "ASCENDING" }, { "fieldPath": "partyId", "order": "ASCENDING" }, { "fieldPath": "createdAt", "order": "DESCENDING" }] },
+    { "collectionGroup": "orders", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "deliveryMrId", "order": "ASCENDING" }, { "fieldPath": "createdAt", "order": "DESCENDING" }] },
 
     { "collectionGroup": "partyProductHistory", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "partyId", "order": "ASCENDING" }, { "fieldPath": "lastDate", "order": "DESCENDING" }] },
     { "collectionGroup": "payments", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "partyId", "order": "ASCENDING" }, { "fieldPath": "date", "order": "DESCENDING" }] }

@@ -25,7 +25,7 @@ class _TargetsScreenState extends ConsumerState<TargetsScreen> {
   @override
   Widget build(BuildContext context) {
     final data = ref.watch(targetsProvider(_key));
-    final isAdmin = ref.watch(currentUserProvider).value?.isAdmin == true;
+    final isAdmin = ref.watch(currentUserProvider).valueOrNull?.isAdmin == true;
     return PremiumPage(
       title: 'Sales Targets',
       subtitle: isAdmin ? 'Tap a salesman to set the target' : 'Target vs billed sales',

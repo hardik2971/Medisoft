@@ -32,13 +32,16 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final me = ref.watch(currentUserProvider).valueOrNull;
+    final sc = ref.watch(saleControlsProvider).valueOrNull;
     final party = ref.watch(partyProvider(widget.id));
-    final p = party.value;
+    final p = party.valueOrNull;
+    final showOs = p != null && (sc?.canSeePartyOutstanding(p, me) ?? true);
     return PremiumPage(
       title: p?.name ?? 'Party',
       subtitle: p == null ? null : '${p.partyType} · ${p.areaName}',
       actions: [
-        if (p != null) IconButton(tooltip: 'Share outstanding', icon: const Icon(Icons.ios_share_rounded), onPressed: () => shareOutstanding(p)),
+        if (p != null && showOs) IconButton(tooltip: 'Share outstanding', icon: const Icon(Icons.ios_share_rounded), onPressed: () => shareOutstanding(p)),
         if (p != null) IconButton(icon: const Icon(Icons.edit_rounded), onPressed: () => context.push('/party/${p.id}/edit')),
       ],
       fab: p == null
@@ -57,33 +60,34 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
         if (party.isLoading) const SliverToBoxAdapter(child: ShimmerList(count: 3, height: 110)),
         if (p != null && !p.canOrder) SliverToBoxAdapter(child: _approvalCard(p)),
         if (p != null) ...[
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(26),
-                  gradient: p.outstanding > 0 ? AppColors.roseGradient : AppColors.primaryGradient,
-                ),
-                child: Row(children: [
-                  Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      const Text('Outstanding', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
-                      AnimatedCounter(value: p.outstanding, currency: true, style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w800, color: Colors.white)),
-                      Text('Last order: ${p.lastOrderAt == null ? 'never' : fmtDate(p.lastOrderAt)}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                    ]),
+          if (showOs)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Container(
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(26),
+                    gradient: p.outstanding > 0 ? AppColors.roseGradient : AppColors.primaryGradient,
                   ),
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black87),
-                    onPressed: () => _receivePayment(context, p),
-                    icon: const Icon(Icons.payments_rounded),
-                    label: const Text('Receive'),
-                  ),
-                ]),
-              ).animate().fadeIn().scale(begin: const Offset(0.96, 0.96)),
+                  child: Row(children: [
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        const Text('Outstanding', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
+                        AnimatedCounter(value: p.outstanding, currency: true, style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w800, color: Colors.white)),
+                        Text('Last order: ${p.lastOrderAt == null ? 'never' : fmtDate(p.lastOrderAt)}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                      ]),
+                    ),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black87),
+                      onPressed: () => _receivePayment(context, p),
+                      icon: const Icon(Icons.payments_rounded),
+                      label: const Text('Receive'),
+                    ),
+                  ]),
+                ).animate().fadeIn().scale(begin: const Offset(0.96, 0.96)),
+              ),
             ),
-          ),
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
@@ -239,7 +243,7 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
 
   /// Amber "awaiting approval" / red "rejected" banner; admins get Approve / Reject buttons.
   Widget _approvalCard(Party p) {
-    final isAdmin = ref.watch(currentUserProvider).value?.isAdmin == true;
+    final isAdmin = ref.watch(currentUserProvider).valueOrNull?.isAdmin == true;
     final color = p.isPending ? AppColors.warning : AppColors.danger;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -266,10 +270,10 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
               if (p.isPending) ...[
                 Expanded(
                   child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48), foregroundColor: AppColors.danger, side: const BorderSide(color: AppColors.danger), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
+                    style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(46), foregroundColor: AppColors.danger, side: const BorderSide(color: AppColors.danger), backgroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
                     onPressed: () => _approve(p, false),
-                    icon: const Icon(Icons.close_rounded),
-                    label: const Text('Reject'),
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    label: const Text('Reject', style: TextStyle(fontWeight: FontWeight.w700)),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -333,7 +337,7 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
     final refNo = TextEditingController();
     var mode = 'Cash';
     final selectedBills = <String>{};
-    final isAdmin = ref.read(currentUserProvider).value?.isAdmin == true;
+    final isAdmin = ref.read(currentUserProvider).valueOrNull?.isAdmin == true;
     var requireApproval = !isAdmin;
 
     final res = await showModalBottomSheet<({double amount, String mode, String reference, bool requireApproval, List<Map<String, dynamic>> billAllocations})>(
@@ -341,7 +345,7 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
       isScrollControlled: true,
       builder: (ctx) => Consumer(
         builder: (ctx, sheetRef, _) {
-          final orders = sheetRef.watch(_partyOrdersProvider(p.id)).value ?? const <SalesOrder>[];
+          final orders = sheetRef.watch(_partyOrdersProvider(p.id)).valueOrNull ?? const <SalesOrder>[];
           final unpaid = _effectiveUnpaidBills(orders, p.outstanding);
           final dueById = {for (final u in unpaid) u.order.id: u};
           return StatefulBuilder(
@@ -573,26 +577,52 @@ class OrderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = orderStatusColor(order.status);
+    final hasBill = order.billNo.isNotEmpty;
+    final badgeText = hasBill ? order.billNo : '#${order.orderNo}';
+    final subPrefix = hasBill ? '#${order.orderNo} · ' : '';
     return GlassCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(12),
       onTap: () => context.push('/order/${order.id}'),
       child: Row(children: [
         Container(
-          width: 46,
-          height: 46,
+          constraints: const BoxConstraints(minWidth: 68, minHeight: 38),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
           alignment: Alignment.center,
-          decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), color: color.withValues(alpha: 0.15)),
-          child: Text('#${order.orderNo}', style: TextStyle(color: color, fontWeight: FontWeight.w800, fontSize: 12)),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            color: color.withValues(alpha: 0.12),
+            border: Border.all(color: color.withValues(alpha: 0.25)),
+          ),
+          child: Text(
+            badgeText,
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(color: color, fontWeight: FontWeight.w800, fontSize: 12),
+          ),
         ),
         const SizedBox(width: 12),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(showParty ? order.partyName : fmtDateTime(order.createdAt), style: const TextStyle(fontWeight: FontWeight.w700)),
-            Text(showParty ? '${fmtDateTime(order.createdAt)} · ${order.mrName}' : '${order.items.length} items · ${order.mrName}', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+            Text(
+              showParty ? order.partyName : fmtDateTime(order.createdAt),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              showParty
+                  ? '$subPrefix${fmtDateTime(order.createdAt)} · ${order.mrName}'
+                  : '$subPrefix${order.items.length} items · ${order.mrName}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+            ),
           ]),
         ),
+        const SizedBox(width: 8),
         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Text(inr(order.total), style: const TextStyle(fontWeight: FontWeight.w800)),
+          Text(inrCompact(order.roundedTotal), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
           const SizedBox(height: 4),
           Pill(order.status.label.toUpperCase(), color: color),
         ]),

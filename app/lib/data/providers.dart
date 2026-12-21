@@ -16,14 +16,14 @@ final authStateProvider = StreamProvider<User?>((ref) => FirebaseAuth.instance.a
 
 /// Profile document of the signed-in user (role, areas …).
 final currentUserProvider = StreamProvider<AppUser?>((ref) {
-  final user = ref.watch(authStateProvider).value;
+  final user = ref.watch(authStateProvider).valueOrNull;
   if (user == null) return Stream.value(null);
   return ref.watch(repoProvider).userStream(user.uid);
 });
 
 /// For MR role, list queries are scoped to their own uid; admins/managers see everyone (null).
 final scopeMrIdProvider = Provider<String?>((ref) {
-  final u = ref.watch(currentUserProvider).value;
+  final u = ref.watch(currentUserProvider).valueOrNull;
   if (u == null || u.canSeeAll) return null;
   return u.id;
 });
@@ -42,7 +42,7 @@ final partyProvider = StreamProvider.family<Party?, String>((ref, id) => ref.wat
 final orderProvider = StreamProvider.family<SalesOrder?, String>((ref, id) => ref.watch(repoProvider).order(id));
 
 final todayTourPlanProvider = StreamProvider<TourPlanDay?>((ref) {
-  final u = ref.watch(currentUserProvider).value;
+  final u = ref.watch(currentUserProvider).valueOrNull;
   if (u == null) return Stream.value(null);
   return ref.watch(repoProvider).tourPlanDay(u.id, DateTime.now());
 });
@@ -59,7 +59,7 @@ final expenseCategoriesProvider = StreamProvider<List<ExpenseCategory>>((ref) =>
 
 /// Month's expense entries — MRs only see (and may only query) their own.
 final expensesProvider = StreamProvider.autoDispose.family<List<Expense>, String>((ref, month) {
-  final u = ref.watch(currentUserProvider).value;
+  final u = ref.watch(currentUserProvider).valueOrNull;
   if (u == null) return Stream.value(const []);
   return ref.watch(repoProvider).expenses(month, createdBy: u.canSeeAll ? null : u.id);
 });
@@ -84,14 +84,14 @@ class LocalDraftsNotifier extends Notifier<List<OrderDraft>> {
 
 final localOrderDraftsProvider = NotifierProvider<LocalDraftsNotifier, List<OrderDraft>>(LocalDraftsNotifier.new);
 final remoteOrderDraftsProvider = StreamProvider.autoDispose<List<OrderDraft>>((ref) {
-  final uid = ref.watch(authStateProvider).value?.uid;
+  final uid = ref.watch(authStateProvider).valueOrNull?.uid;
   if (uid == null) return Stream.value(const []);
   final scope = ref.watch(scopeMrIdProvider);
   return ref.watch(repoProvider).orderDrafts(scope);
 });
 final orderDraftsProvider = Provider<List<OrderDraft>>((ref) {
   final local = ref.watch(localOrderDraftsProvider);
-  final remote = ref.watch(remoteOrderDraftsProvider).value ?? const <OrderDraft>[];
+  final remote = ref.watch(remoteOrderDraftsProvider).valueOrNull ?? const <OrderDraft>[];
   final seen = <String>{};
   final merged = <OrderDraft>[];
   for (final d in [...local, ...remote]) {
@@ -99,4 +99,10 @@ final orderDraftsProvider = Provider<List<OrderDraft>>((ref) {
   }
   merged.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
   return merged;
+});
+
+final notificationsProvider = StreamProvider.autoDispose<List<AppNotification>>((ref) {
+  final uid = ref.watch(authStateProvider).valueOrNull?.uid;
+  if (uid == null) return Stream.value(const []);
+  return ref.watch(repoProvider).notifications(uid);
 });

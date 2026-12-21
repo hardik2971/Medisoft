@@ -26,9 +26,9 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final order = ref.watch(orderProvider(widget.id));
-    final me = ref.watch(currentUserProvider).value;
-    final sc = ref.watch(saleControlsProvider).value;
-    final o = order.value;
+    final me = ref.watch(currentUserProvider).valueOrNull;
+    final sc = ref.watch(saleControlsProvider).valueOrNull;
+    final o = order.valueOrNull;
     final isAdmin = me?.isAdmin == true;
     final next = o?.status.next;
     final myRule = me != null ? sc?.mrRules[me.id] : null;
@@ -36,8 +36,8 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
     final canCancel = o != null && isAdmin && o.status != OrderStatus.cancelled && o.status != OrderStatus.delivered;
 
     return PremiumPage(
-      title: o == null ? 'Order' : 'Order #${o.orderNo}',
-      subtitle: o == null ? null : '${o.billNo.isEmpty ? '' : 'Bill ${o.billNo} · '}${fmtDateTime(o.createdAt)}',
+      title: o == null ? 'Order' : (o.billNo.isNotEmpty ? 'Bill ${o.billNo}' : 'Order #${o.orderNo}'),
+      subtitle: o == null ? null : '${o.billNo.isNotEmpty ? 'Order #${o.orderNo} · ' : ''}${fmtDateTime(o.createdAt)}',
       actions: [
         if (o != null) IconButton(icon: const Icon(Icons.ios_share_rounded), onPressed: () => _share(o)),
         if (o != null && (o.status == OrderStatus.pending || isAdmin)) IconButton(icon: const Icon(Icons.edit_rounded), onPressed: () => context.push('/order/new', extra: o)),
@@ -45,20 +45,23 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
       bottom: o == null || (!canAdvance && !canCancel)
           ? null
           : SafeArea(
-              minimum: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: Row(children: [
-                if (canCancel)
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(56), foregroundColor: AppColors.danger, side: const BorderSide(color: AppColors.danger), backgroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18))),
-                      onPressed: _busy ? null : () => _cancel(o),
-                      icon: const Icon(Icons.close_rounded),
-                      label: const Text('Cancel'),
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                child: Row(children: [
+                  if (canCancel)
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(46), foregroundColor: AppColors.danger, side: const BorderSide(color: AppColors.danger), backgroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                        onPressed: _busy ? null : () => _cancel(o),
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        label: const Text('Cancel', style: TextStyle(fontWeight: FontWeight.w700)),
+                      ),
                     ),
-                  ),
-                if (canCancel && canAdvance) const SizedBox(width: 12),
-                if (canAdvance) Expanded(flex: 2, child: GradientButton(label: _nextLabel(next), icon: orderStatusIcon(next), loading: _busy, onPressed: () => _advance(o, next))),
-              ]),
+                  if (canCancel && canAdvance) const SizedBox(width: 10),
+                  if (canAdvance) Expanded(flex: 2, child: GradientButton(label: _nextLabel(next), icon: orderStatusIcon(next), loading: _busy, onPressed: () => _advance(o, next))),
+                ]),
+              ),
             ),
       slivers: [
         if (order.isLoading) const SliverToBoxAdapter(child: ShimmerList(count: 4)),
@@ -83,12 +86,14 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
             ),
           ),
 
-          // ---------------- Delivery flow stepper
-          const SliverToBoxAdapter(child: SectionHeader('Order progress')),
+          // ---------------- Delivery flow stepper (compact 1-line horizontal)
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: GlassCard(child: _OrderStepper(order: o)).animate().fadeIn(delay: 100.ms).slideY(begin: 0.06),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              child: GlassCard(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                child: _OrderStepper(order: o),
+              ),
             ),
           ),
 
@@ -160,8 +165,9 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
                   _row('Sub total', inr(o.subTotal + o.discount)),
                   _row('Discount', '− ${inr(o.discount)}'),
                   _row('GST', inr(o.gst)),
+                  _row('Round off', _fmtRoundOff(o.effectiveRoundOff)),
                   const Divider(height: 22),
-                  _row('Grand total', inr(o.total), bold: true),
+                  _row('Grand total', inrCompact(o.roundedTotal), bold: true),
                   if (o.remarks.isNotEmpty) ...[const Divider(height: 22), Align(alignment: Alignment.centerLeft, child: Text(o.remarks, style: const TextStyle(color: AppColors.textMuted)))],
                 ]),
               ).animate().fadeIn(delay: 200.ms),
@@ -179,6 +185,8 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
         OrderStatus.delivered => 'Mark delivered',
         _ => s.label,
       };
+
+  String _fmtRoundOff(double v) => v.abs() < 0.005 ? inr(0) : '${v >= 0 ? '+' : '−'} ${inr(v.abs())}';
 
   Widget _row(String k, String v, {bool bold = false}) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
@@ -313,16 +321,24 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
   }
 }
 
-/// Animated vertical stepper: pending → billed → ready → dispatched → delivered (done / current / upcoming).
+/// Compact 1-line horizontal stepper: pending → billed → ready → dispatched → delivered.
 class _OrderStepper extends StatelessWidget {
   const _OrderStepper({required this.order});
   final SalesOrder order;
+
+  String _shortLabel(OrderStatus s) => switch (s) {
+        OrderStatus.pending => 'Placed',
+        OrderStatus.billed => 'Billed',
+        OrderStatus.ready => 'Ready',
+        OrderStatus.dispatched => 'Dispatch',
+        OrderStatus.delivered => 'Delivered',
+        OrderStatus.cancelled => 'Cancelled',
+      };
 
   @override
   Widget build(BuildContext context) {
     final o = order;
     final cancelled = o.status == OrderStatus.cancelled;
-    // For a cancelled order show progress up to the last stage it actually reached.
     var current = kOrderFlow.indexOf(o.status);
     if (cancelled) {
       current = -1;
@@ -333,114 +349,154 @@ class _OrderStepper extends StatelessWidget {
       if (current < 0) current = 0;
     }
 
-    final steps = <Widget>[];
-    for (var i = 0; i < kOrderFlow.length; i++) {
-      final s = kOrderFlow[i];
-      final done = i < current || (i == current && (s == OrderStatus.delivered || cancelled));
-      final isCurrent = i == current && !done;
-      final at = i <= current ? o.reachedAt(s) : null;
-      final ev = o.timeline.where((e) => e.status == s).lastOrNull;
-      final detail = <String>[
-        if (at != null) fmtDateTime(at),
-        if (ev != null && ev.by.isNotEmpty) 'by ${ev.by}',
-        if (s == OrderStatus.billed && o.billNo.isNotEmpty && i <= current) 'Bill ${o.billNo}',
-        if (s == OrderStatus.dispatched && i <= current && o.transport.isNotEmpty) o.transport,
-        if (s == OrderStatus.dispatched && i <= current && o.lrNo.isNotEmpty) 'LR ${o.lrNo}',
-      ].join(' · ');
-      steps.add(_StepRow(
-        status: s,
-        done: done,
-        current: isCurrent,
-        last: i == kOrderFlow.length - 1 && !cancelled,
-        lineDone: i < current,
-        detail: detail.isEmpty ? (i > current ? 'Upcoming' : '') : detail,
-        note: ev?.note ?? '',
-      ).animate().fadeIn(duration: 380.ms, delay: (120 + i * 90).ms).slideX(begin: 0.08, curve: Curves.easeOutCubic));
-    }
-    if (cancelled) {
-      final ev = o.timeline.where((e) => e.status == OrderStatus.cancelled).lastOrNull;
-      steps.add(_StepRow(
-        status: OrderStatus.cancelled,
-        done: true,
-        current: false,
-        last: true,
-        lineDone: false,
-        detail: [if (ev?.at != null) fmtDateTime(ev!.at), if (ev != null && ev.by.isNotEmpty) 'by ${ev.by}'].join(' · '),
-        note: ev?.note ?? '',
-      ).animate().fadeIn(duration: 380.ms, delay: 600.ms).shake(hz: 2, offset: const Offset(3, 0)));
-    }
-    return Column(children: steps);
+    final activeEv = o.timeline.where((e) => e.status == o.status).lastOrNull;
+    final metaParts = <String>[
+      if (activeEv != null) fmtDateTime(activeEv.at),
+      if (activeEv != null && activeEv.by.isNotEmpty) 'by ${activeEv.by}',
+      if (o.billNo.isNotEmpty && o.status.index >= OrderStatus.billed.index && !cancelled) 'Bill ${o.billNo}',
+      if (o.transport.isNotEmpty) o.transport,
+      if (o.lrNo.isNotEmpty) 'LR ${o.lrNo}',
+    ];
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var i = 0; i < kOrderFlow.length; i++)
+              Expanded(
+                child: _HorizontalStep(
+                  label: _shortLabel(kOrderFlow[i]),
+                  status: kOrderFlow[i],
+                  done: i < current || (i == current && (kOrderFlow[i] == OrderStatus.delivered || cancelled)),
+                  current: !cancelled && i == current && kOrderFlow[i] != OrderStatus.delivered,
+                  first: i == 0,
+                  last: i == kOrderFlow.length - 1,
+                  leftDone: i <= current,
+                  rightDone: i < current,
+                  at: i <= current ? o.reachedAt(kOrderFlow[i]) : null,
+                ),
+              ),
+          ],
+        ),
+        if (cancelled || metaParts.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: cancelled ? AppColors.danger.withValues(alpha: 0.08) : AppColors.surfaceHigh,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                if (cancelled)
+                  const Padding(
+                    padding: EdgeInsets.only(right: 6),
+                    child: Pill('CANCELLED', color: AppColors.danger),
+                  ),
+                Expanded(
+                  child: Text(
+                    metaParts.join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: cancelled ? AppColors.danger : AppColors.textMuted,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
   }
 }
 
-class _StepRow extends StatelessWidget {
-  const _StepRow({required this.status, required this.done, required this.current, required this.last, required this.lineDone, required this.detail, required this.note});
+class _HorizontalStep extends StatelessWidget {
+  const _HorizontalStep({
+    required this.label,
+    required this.status,
+    required this.done,
+    required this.current,
+    required this.first,
+    required this.last,
+    required this.leftDone,
+    required this.rightDone,
+    required this.at,
+  });
+
+  final String label;
   final OrderStatus status;
   final bool done;
   final bool current;
+  final bool first;
   final bool last;
-  final bool lineDone;
-  final String detail;
-  final String note;
+  final bool leftDone;
+  final bool rightDone;
+  final DateTime? at;
 
   @override
   Widget build(BuildContext context) {
     final color = orderStatusColor(status);
     final active = done || current;
-    final dot = AnimatedContainer(
-      duration: const Duration(milliseconds: 400),
-      width: 34,
-      height: 34,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: done ? LinearGradient(colors: [color, color.withValues(alpha: 0.75)]) : null,
-        color: done ? null : (current ? Colors.white : AppColors.surfaceHigh),
-        border: Border.all(color: active ? color : const Color(0xFFE2E8F0), width: current ? 2.4 : 1.2),
-        boxShadow: active ? [BoxShadow(color: color.withValues(alpha: 0.3), blurRadius: 12, offset: const Offset(0, 4))] : null,
-      ),
-      child: Icon(done ? (status == OrderStatus.cancelled ? Icons.close_rounded : Icons.check_rounded) : orderStatusIcon(status), size: 17, color: done ? Colors.white : (current ? color : AppColors.textMuted)),
-    );
-    return IntrinsicHeight(
-      child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SizedBox(
-          width: 34,
-          child: Column(children: [
-            current ? dot.animate(onPlay: (c) => c.repeat(reverse: true)).scale(begin: const Offset(0.92, 0.92), end: const Offset(1.06, 1.06), duration: 900.ms, curve: Curves.easeInOut) : dot,
-            if (!last)
-              Expanded(
-                child: Container(
-                  width: 3,
-                  margin: const EdgeInsets.symmetric(vertical: 4),
-                  decoration: BoxDecoration(borderRadius: BorderRadius.circular(3), color: const Color(0xFFE2E8F0)),
-                  alignment: Alignment.topCenter,
-                  child: TweenAnimationBuilder<double>(
-                    tween: Tween(begin: 0, end: lineDone ? 1 : 0),
-                    duration: const Duration(milliseconds: 900),
-                    curve: Curves.easeOutCubic,
-                    builder: (_, v, _) => FractionallySizedBox(
-                      heightFactor: v,
-                      child: Container(decoration: BoxDecoration(borderRadius: BorderRadius.circular(3), gradient: AppColors.primaryGradient)),
-                    ),
-                  ),
-                ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Container(
+                height: 2.5,
+                color: first ? Colors.transparent : (leftDone ? AppColors.primary : AppColors.line),
               ),
-          ]),
+            ),
+            Container(
+              width: 26,
+              height: 26,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: done ? LinearGradient(colors: [color, color.withValues(alpha: 0.8)]) : null,
+                color: done ? null : (current ? Colors.white : AppColors.surfaceHigh),
+                border: Border.all(color: active ? color : AppColors.line, width: current ? 2.2 : 1.2),
+              ),
+              child: Icon(
+                done ? Icons.check_rounded : orderStatusIcon(status),
+                size: 13,
+                color: done ? Colors.white : (current ? color : AppColors.textMuted),
+              ),
+            ),
+            Expanded(
+              child: Container(
+                height: 2.5,
+                color: last ? Colors.transparent : (rightDone ? AppColors.primary : AppColors.line),
+              ),
+            ),
+          ],
         ),
-        const SizedBox(width: 14),
-        Expanded(
-          child: Padding(
-            padding: EdgeInsets.only(top: 6, bottom: last ? 0 : 18),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                Text(status.label, style: TextStyle(fontWeight: FontWeight.w800, color: active ? AppColors.text : AppColors.textMuted)),
-                if (current) ...[const SizedBox(width: 8), Pill('Current', color: color)],
-              ]),
-              if (detail.isNotEmpty) Text(detail, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
-              if (note.isNotEmpty) Text('“$note”', style: const TextStyle(color: AppColors.textMuted, fontSize: 12, fontStyle: FontStyle.italic)),
-            ]),
+        const SizedBox(height: 5),
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+            color: active ? AppColors.text : AppColors.textMuted,
           ),
         ),
-      ]),
+        if (at != null)
+          Text(
+            fmtDateShort(at),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 9.5, color: AppColors.textMuted),
+          ),
+      ],
     );
   }
 }
@@ -492,7 +548,7 @@ class _BillBatchSheetState extends ConsumerState<_BillBatchSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final allBatches = ref.watch(stockBatchesProvider).value;
+    final allBatches = ref.watch(stockBatchesProvider).valueOrNull;
     if (allBatches != null && !_seeded) _seedFefo(allBatches);
 
     final byProd = <String, List<Batch>>{};

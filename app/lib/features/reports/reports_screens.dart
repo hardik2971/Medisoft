@@ -43,20 +43,21 @@ class ReportsHubScreen extends StatelessWidget {
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             sliver: SliverGrid.builder(
-              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 240, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 0.98),
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 260, mainAxisSpacing: 10, crossAxisSpacing: 10, mainAxisExtent: 124),
               itemCount: reportDefs.length,
               itemBuilder: (_, i) {
                 final r = reportDefs[i];
                 return GlassCard(
+                  padding: const EdgeInsets.all(12),
                   onTap: () => context.push('/reports/${r.type}'),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Hero(tag: 'rep-${r.type}', child: IconBubble(icon: r.icon, gradient: r.gradient, size: 48)),
+                    Hero(tag: 'rep-${r.type}', child: IconBubble(icon: r.icon, gradient: r.gradient, size: 38)),
                     const Spacer(),
-                    Text(r.title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-                    const SizedBox(height: 4),
-                    Text(r.subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                    Text(r.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
+                    const SizedBox(height: 2),
+                    Text(r.subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5)),
                   ]),
-                ).animate().fadeIn(delay: (i * 50).ms, duration: 400.ms).scale(begin: const Offset(0.9, 0.9), curve: Curves.easeOutBack);
+                ).stagger(i);
               },
             ),
           ),
@@ -86,14 +87,19 @@ class _ReportViewScreenState extends ConsumerState<ReportViewScreen> {
   }
 
   void _load() {
+    final me = ref.read(currentUserProvider).valueOrNull;
+    final sc = ref.read(saleControlsProvider).valueOrNull;
     final scope = ref.read(scopeMrIdProvider);
-    setState(() => _future = ref.read(repoProvider).report(widget.type, from: _from, to: _to, mrId: scope ?? _mrId));
+    final allowAllOs = widget.type == 'outstanding' && (sc?.canViewAllOutstanding(me) ?? false);
+    setState(() => _future = ref.read(repoProvider).report(widget.type, from: _from, to: _to, mrId: allowAllOs ? _mrId : (scope ?? _mrId)));
   }
 
   @override
   Widget build(BuildContext context) {
-    final me = ref.watch(currentUserProvider).value;
-    final users = me?.canSeeAll == true ? (ref.watch(usersProvider).value ?? const <AppUser>[]) : const <AppUser>[];
+    final me = ref.watch(currentUserProvider).valueOrNull;
+    final sc = ref.watch(saleControlsProvider).valueOrNull;
+    final allowAllOs = widget.type == 'outstanding' && (sc?.canViewAllOutstanding(me) ?? false);
+    final users = (me?.canSeeAll == true || allowAllOs) ? (ref.watch(usersProvider).valueOrNull ?? const <AppUser>[]) : const <AppUser>[];
     return PremiumPage(
       title: _def.title,
       subtitle: _def.subtitle,

@@ -21,12 +21,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   bool _hide = true;
   bool _busy = false;
 
+  @override
+  void dispose() {
+    _user.dispose();
+    _pass.dispose();
+    super.dispose();
+  }
+
   Future<void> _login() async {
     if (!_form.currentState!.validate()) return;
     setState(() => _busy = true);
     try {
       await ref.read(repoProvider).signIn(_user.text, _pass.text);
-      // Router redirect takes over once auth state changes.
     } catch (e) {
       if (mounted) toast(context, friendlyError(e), error: true);
     } finally {
@@ -51,43 +57,80 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     return Scaffold(
+      backgroundColor: AppColors.bg,
       body: AuroraBackground(
         child: SafeArea(
           child: Center(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
+              padding: const EdgeInsets.all(20),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 440),
+                constraints: const BoxConstraints(maxWidth: 400),
                 child: Form(
                   key: _form,
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    const Hero(tag: 'brand', child: BrandMark(size: 64)),
-                    const SizedBox(height: 28),
-                    Text('Welcome back', style: t.headlineLarge?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -1.2)),
-                    const SizedBox(height: 6),
-                    const Text('Sign in to manage visits, tour plans and orders.', style: TextStyle(color: AppColors.textMuted, fontSize: 15)),
-                    const SizedBox(height: 32),
-                    GlassCard(
-                      padding: const EdgeInsets.fromLTRB(18, 22, 18, 8),
-                      child: Column(children: [
-                        AppField(label: 'Username or email', controller: _user, icon: Icons.person_outline_rounded, validator: V.required, caps: TextCapitalization.none, keyboard: TextInputType.emailAddress),
-                        AppField(
-                          label: 'Password',
-                          controller: _pass,
-                          icon: Icons.lock_outline_rounded,
-                          obscure: _hide,
-                          validator: V.required,
-                          caps: TextCapitalization.none,
-                          suffix: IconButton(icon: Icon(_hide ? Icons.visibility_rounded : Icons.visibility_off_rounded), onPressed: () => setState(() => _hide = !_hide)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Center(child: Hero(tag: 'brand', child: BrandMark(size: 56))),
+                      const SizedBox(height: 18),
+                      Text(
+                        'Sign in to Medisoft',
+                        textAlign: TextAlign.center,
+                        style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -0.5),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Manage doctor visits, tour plans, and orders',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: AppColors.textMuted, fontSize: 13.5),
+                      ),
+                      const SizedBox(height: 22),
+                      GlassCard(
+                        padding: const EdgeInsets.fromLTRB(18, 20, 18, 18),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            AppField(
+                              label: 'Username or email',
+                              controller: _user,
+                              icon: Icons.person_outline_rounded,
+                              validator: V.required,
+                              caps: TextCapitalization.none,
+                              keyboard: TextInputType.emailAddress,
+                            ),
+                            AppField(
+                              label: 'Password',
+                              controller: _pass,
+                              icon: Icons.lock_outline_rounded,
+                              obscure: _hide,
+                              validator: V.required,
+                              caps: TextCapitalization.none,
+                              suffix: IconButton(
+                                icon: Icon(_hide ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 19),
+                                onPressed: () => setState(() => _hide = !_hide),
+                              ),
+                            ),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton(
+                                style: TextButton.styleFrom(visualDensity: VisualDensity.compact, foregroundColor: AppColors.primaryDeep),
+                                onPressed: _forgot,
+                                child: const Text('Forgot password?', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            GradientButton(label: 'Sign in', icon: Icons.arrow_forward_rounded, loading: _busy, onPressed: _login),
+                          ],
                         ),
-                        Align(alignment: Alignment.centerRight, child: TextButton(onPressed: _forgot, child: const Text('Forgot password?'))),
-                      ]),
-                    ),
-                    const SizedBox(height: 24),
-                    GradientButton(label: 'Sign in', icon: Icons.arrow_forward_rounded, loading: _busy, onPressed: _login),
-                    const SizedBox(height: 28),
-                    const Center(child: Text('Mediport Pharma Pvt. Ltd. · Powered by Medisoft', style: TextStyle(color: AppColors.textMuted, fontSize: 12))),
-                  ].animate(interval: 70.ms).fadeIn(duration: 500.ms).slideY(begin: 0.15, curve: Curves.easeOutCubic)),
+                      ),
+                      const SizedBox(height: 20),
+                      const Center(
+                        child: Text(
+                          'Mediport Pharma Pvt. Ltd. · Medisoft MR',
+                          style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+                        ),
+                      ),
+                    ],
+                  ).animate().fadeIn(duration: 280.ms).slideY(begin: 0.05),
                 ),
               ),
             ),

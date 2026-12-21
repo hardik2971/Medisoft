@@ -13,7 +13,7 @@ import { api, db } from "../firebase";
 import { byId, invalidate, notifyChanged, useCollection, type Doc } from "../lib/data";
 import { useAuth } from "../auth";
 import { buildPaymentWhatsAppText, fmtDate, inr, inrShort, num, toDate, whatsappUrl } from "../lib/format";
-import { type MrSaleRule, type SaleControlsConfig } from "../lib/saleControls";
+import { type MrSaleRule, type PartyVisibilityMode, type SaleControlsConfig } from "../lib/saleControls";
 
 const rateLabel = (r?: string) => RATE_LABEL[r ?? "net"] ?? "Net";
 const approvalOf = (p: Doc) => (p.approval ?? "approved") as string;
@@ -657,6 +657,25 @@ export function Doctors() {
               <KV label="Birthdate" value={open.birthDate ? fmtDate(open.birthDate) : ""} />
               <KV label="Anniversary" value={open.anniversaryDate ? fmtDate(open.anniversaryDate) : ""} />
             </div>
+            {(open.certificatePhoto || open.letterheadPhoto) && (
+              <div>
+                <div className="mb-2 text-xs font-extrabold tracking-wide text-muted uppercase">Documents</div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {open.certificatePhoto && (
+                    <a href={open.certificatePhoto} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl border border-line bg-slate-50 p-2 hover:border-brand-300">
+                      <div className="mb-1 text-xs font-bold text-ink">Certificate</div>
+                      <img src={open.certificatePhoto} alt="Certificate" className="h-36 w-full rounded-lg bg-white object-contain" />
+                    </a>
+                  )}
+                  {open.letterheadPhoto && (
+                    <a href={open.letterheadPhoto} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl border border-line bg-slate-50 p-2 hover:border-brand-300">
+                      <div className="mb-1 text-xs font-bold text-ink">Letterhead</div>
+                      <img src={open.letterheadPhoto} alt="Letterhead" className="h-36 w-full rounded-lg bg-white object-contain" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
             <div className="overflow-x-auto rounded-xl border border-line">
               <table className="w-full text-sm">
                 <thead><tr><th className="th cursor-default">Party</th><th className="th cursor-default">Product</th><th className="th cursor-default text-right">%</th></tr></thead>
@@ -1000,6 +1019,7 @@ export function Team() {
   const { data, error, refresh } = useCollection("users");
   const areas = useCollection("areas");
   const products = useCollection("products");
+  const parties = useCollection("parties");
   const settingsQ = useCollection("settings");
   const [create, setCreate] = useState(false);
   const [showCreatePw, setShowCreatePw] = useState(false);
@@ -1019,6 +1039,10 @@ export function Team() {
   const [cfgCompanies, setCfgCompanies] = useState<string[]>([]);
   const [cfgCanBill, setCfgCanBill] = useState(false);
   const [cfgCanAdvance, setCfgCanAdvance] = useState(false);
+  const [cfgPartyMode, setCfgPartyMode] = useState<PartyVisibilityMode>("own");
+  const [cfgPartyIds, setCfgPartyIds] = useState<string[]>([]);
+  const [cfgPartySearch, setCfgPartySearch] = useState("");
+  const [cfgShowAllOutstanding, setCfgShowAllOutstanding] = useState(false);
   const [cfgCommPct, setCfgCommPct] = useState("5");
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1032,6 +1056,10 @@ export function Team() {
     () => [...new Set((products.data ?? []).map((p) => String(p.company ?? "").trim()).filter(Boolean))].sort(),
     [products.data],
   );
+  const activeParties = useMemo(
+    () => (parties.data ?? []).filter((p) => p.active !== false).sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? ""))),
+    [parties.data],
+  );
 
   const openAccessConfig = (u: Doc) => {
     const r = saleControls.mrRules?.[u.id] ?? {};
@@ -1040,6 +1068,10 @@ export function Team() {
     setCfgCompanies(Array.isArray(r.allowedCompanies) ? r.allowedCompanies.map(String) : []);
     setCfgCanBill(r.canGenerateBill === true);
     setCfgCanAdvance(r.canAdvanceStage === true);
+    setCfgPartyMode(r.partyMode === "all" || r.partyMode === "selected" || r.partyMode === "own" ? r.partyMode : "own");
+    setCfgPartyIds(Array.isArray(r.allowedPartyIds) ? r.allowedPartyIds.map(String) : []);
+    setCfgPartySearch("");
+    setCfgShowAllOutstanding(r.showAllOutstanding === true);
     setCfgCommPct(String(u.commissionPct ?? 5));
   };
 
@@ -1109,6 +1141,9 @@ export function Team() {
         allowedCompanies: cfgOnlySelectedCos ? cfgCompanies : [],
         canGenerateBill: cfgCanBill,
         canAdvanceStage: cfgCanAdvance,
+        partyMode: cfgPartyMode,
+        allowedPartyIds: cfgPartyMode === "selected" ? cfgPartyIds : [],
+        showAllOutstanding: cfgShowAllOutstanding,
       };
       await Promise.all([
         setDoc(doc(db, "settings", "saleControls"), { mrRules: existingRules, updatedAt: serverTimestamp() }, { merge: true }),
@@ -1170,16 +1205,19 @@ export function Team() {
     },
     {
       key: "billAccess",
-      label: "Bill / Stage Access",
+      label: "Party / O/S / Bill Access",
       value: (u) => {
         const r = saleControls.mrRules?.[u.id];
-        return `${r?.canGenerateBill ? "Bill" : ""} ${r?.canAdvanceStage ? "Stage" : ""}`;
+        return `${r?.partyMode || "own"} ${r?.showAllOutstanding ? "allOS" : "ownOS"} ${r?.canGenerateBill ? "Bill" : ""} ${r?.canAdvanceStage ? "Stage" : ""}`;
       },
       render: (u) => {
         if (u.role === "admin" || u.role === "superadmin") return <span className="text-xs text-muted">Full access</span>;
         const r = saleControls.mrRules?.[u.id] ?? {};
+        const pMode = r.partyMode === "all" ? "All parties" : r.partyMode === "selected" ? `${(r.allowedPartyIds ?? []).length} parties` : "User parties";
         return (
-          <div className="flex flex-wrap gap-1">
+          <div className="flex max-w-64 flex-wrap gap-1">
+            <Badge color={r.partyMode === "all" ? "green" : r.partyMode === "selected" ? "blue" : "gray"}>{pMode}</Badge>
+            <Badge color={r.showAllOutstanding ? "violet" : "gray"}>{r.showAllOutstanding ? "All O/S ✓" : "Own O/S"}</Badge>
             <Badge color={r.canGenerateBill ? "green" : "gray"}>{r.canGenerateBill ? "Bill ✓" : "Bill ✕"}</Badge>
             <Badge color={r.canAdvanceStage ? "blue" : "gray"}>{r.canAdvanceStage ? "Next stage ✓" : "Next stage ✕"}</Badge>
           </div>
@@ -1309,11 +1347,15 @@ export function Team() {
           </form>
         )}
       </Modal>
-      <Modal open={!!configUser} onClose={() => setConfigUser(null)} width={640} title={`Salesman Access · ${configUser?.name ?? ""}`} subtitle="Control which manufacturers this salesman sees and whether they can bill / advance orders">
+      <Modal open={!!configUser} onClose={() => setConfigUser(null)} width={680} title={`Salesman Access · ${configUser?.name ?? ""}`} subtitle="Control party access, outstanding visibility, manufacturers, and billing permissions">
         {configUser && (
           <div className="space-y-4">
             <div className="space-y-2 rounded-xl border border-line bg-slate-50/70 p-3.5">
-              <div className="text-xs font-extrabold tracking-wide text-ink uppercase">Order &amp; Billing Permissions</div>
+              <div className="text-xs font-extrabold tracking-wide text-ink uppercase">Order, Billing &amp; Outstanding Permissions</div>
+              <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold">
+                <input type="checkbox" checked={cfgShowAllOutstanding} onChange={(e) => setCfgShowAllOutstanding(e.target.checked)} className="size-4 accent-violet-600" />
+                Show all party outstanding (all salesmen&apos;s party dues in Outstanding, Dashboard &amp; Reports)
+              </label>
               <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold">
                 <input type="checkbox" checked={cfgCanBill} onChange={(e) => setCfgCanBill(e.target.checked)} className="size-4 accent-emerald-600" />
                 Salesman can Generate Bill (convert pending order to billed)
@@ -1326,6 +1368,76 @@ export function Team() {
                 <span className="mb-1 block text-xs font-bold text-muted">Salesman Commission % (on pre-GST sales)</span>
                 <input type="number" step="0.1" min={0} max={100} value={cfgCommPct} onChange={(e) => setCfgCommPct(e.target.value)} className="input h-9 max-w-44 text-sm" />
               </label>
+            </div>
+
+            <div className="space-y-2.5 rounded-xl border border-line bg-white p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-extrabold tracking-wide text-ink uppercase">Party Visibility (Parties &amp; Place Order)</span>
+                <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-0.5 text-xs">
+                  <button type="button" onClick={() => setCfgPartyMode("own")} className={clsx("rounded-md px-2.5 py-1 font-bold", cfgPartyMode === "own" ? "bg-white text-ink shadow-sm" : "text-muted")}>User&apos;s own parties</button>
+                  <button type="button" onClick={() => setCfgPartyMode("all")} className={clsx("rounded-md px-2.5 py-1 font-bold", cfgPartyMode === "all" ? "bg-white text-emerald-700 shadow-sm" : "text-muted")}>All parties</button>
+                  <button type="button" onClick={() => setCfgPartyMode("selected")} className={clsx("rounded-md px-2.5 py-1 font-bold", cfgPartyMode === "selected" ? "bg-white text-brand-700 shadow-sm" : "text-muted")}>Specific parties ({cfgPartyIds.length})</button>
+                </div>
+              </div>
+              {cfgPartyMode === "own" ? (
+                <div className="text-xs text-muted">
+                  Salesman sees only parties assigned to <b>{configUser.name}</b> ({activeParties.filter((p) => p.mrId === configUser.id).length} assigned).
+                </div>
+              ) : cfgPartyMode === "all" ? (
+                <div className="text-xs text-emerald-700 font-medium">
+                  Salesman sees all active parties ({activeParties.length} parties) when viewing Parties and placing Orders.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      className="input h-8 flex-1 text-xs"
+                      value={cfgPartySearch}
+                      onChange={(e) => setCfgPartySearch(e.target.value)}
+                      placeholder="Search party name, area, salesman…"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ownIds = activeParties.filter((p) => p.mrId === configUser.id).map((p) => p.id);
+                        setCfgPartyIds((cur) => [...new Set([...cur, ...ownIds])]);
+                      }}
+                      className="rounded-lg border border-brand-200 bg-brand-50 px-2.5 py-1 text-[11px] font-bold text-brand-700 hover:bg-brand-100"
+                    >
+                      + Include own ({activeParties.filter((p) => p.mrId === configUser.id).length})
+                    </button>
+                    {cfgPartyIds.length > 0 && (
+                      <button type="button" onClick={() => setCfgPartyIds([])} className="rounded-lg border border-line px-2 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50">
+                        Clear all
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-48 grid grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
+                    {activeParties
+                      .filter((p) => {
+                        const q = cfgPartySearch.trim().toLowerCase();
+                        return !q || `${p.name} ${p.areaName} ${p.mrName}`.toLowerCase().includes(q);
+                      })
+                      .slice(0, 120)
+                      .map((p) => {
+                        const checked = cfgPartyIds.includes(p.id);
+                        return (
+                          <label key={p.id} className={clsx("flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs", checked ? "border-brand-300 bg-brand-50 text-brand-900" : "border-line hover:bg-slate-50")}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => setCfgPartyIds((cur) => (e.target.checked ? [...cur, p.id] : cur.filter((x) => x !== p.id)))}
+                              className="size-3.5 shrink-0 accent-brand-600"
+                            />
+                            <span className="min-w-0 flex-1 truncate font-semibold">
+                              {p.name}{p.areaName ? <span className="font-normal text-muted"> ({p.areaName})</span> : null}
+                            </span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2 rounded-xl border border-line bg-white p-3.5">

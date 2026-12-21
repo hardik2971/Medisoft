@@ -22,16 +22,19 @@ class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final me = ref.watch(currentUserProvider).valueOrNull;
     final parties = ref.watch(partiesProvider);
+    final sc = ref.watch(saleControlsProvider).valueOrNull;
     final scope = ref.watch(scopeMrIdProvider);
+    final seeAllOs = sc?.canViewAllOutstanding(me) ?? (scope == null);
     return PremiumPage(
       title: 'Outstanding',
-      subtitle: 'Salesman-wise party balances',
+      subtitle: seeAllOs ? 'All parties balances (salesman-wise)' : 'My party balances',
       slivers: [
         AsyncSliver(
           value: parties,
           builder: (all) {
-            final due = all.where((p) => p.outstanding > 0 && (scope == null || p.mrId == scope)).toList()..sort((a, b) => b.outstanding.compareTo(a.outstanding));
+            final due = all.where((p) => p.outstanding > 0 && (seeAllOs || p.mrId == scope)).toList()..sort((a, b) => b.outstanding.compareTo(a.outstanding));
             if (due.isEmpty) return const SliverFillRemaining(hasScrollBody: false, child: EmptyState(icon: Icons.verified_rounded, title: 'All clear!', message: 'No party has an outstanding balance.'));
             final groups = <String, List<Party>>{};
             for (final p in due) {

@@ -51,6 +51,7 @@ dependencies:
   printing: ^5.14.3
   # pdf 3.12 (latest for Dart 3.11) caps archive < 4.1; image >= 4.11 needs a newer archive API (decodeLazy).
   image: '>=4.8.0 <4.11.0'
+  image_picker: ^1.2.4
 
 dev_dependencies:
   flutter_test:

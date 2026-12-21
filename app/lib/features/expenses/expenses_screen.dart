@@ -23,9 +23,9 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final me = ref.watch(currentUserProvider).value;
+    final me = ref.watch(currentUserProvider).valueOrNull;
     final entries = ref.watch(expensesProvider(monthKey(_month)));
-    final all = entries.value ?? const <Expense>[];
+    final all = entries.valueOrNull ?? const <Expense>[];
     final inSum = all.where((e) => e.isIn).fold<double>(0, (s, e) => s + e.amount);
     final outSum = all.where((e) => !e.isIn).fold<double>(0, (s, e) => s + e.amount);
 
@@ -259,8 +259,8 @@ class _EntrySheetState extends ConsumerState<_EntrySheet> {
       toast(context, 'Pick a category', error: true);
       return;
     }
-    final me = ref.read(currentUserProvider).value;
-    final uid = ref.read(authStateProvider).value?.uid ?? me?.id ?? '';
+    final me = ref.read(currentUserProvider).valueOrNull;
+    final uid = ref.read(authStateProvider).valueOrNull?.uid ?? me?.id ?? '';
     setState(() => _busy = true);
     try {
       await ref.read(repoProvider).addExpense(Expense(
@@ -287,8 +287,8 @@ class _EntrySheetState extends ConsumerState<_EntrySheet> {
 
   @override
   Widget build(BuildContext context) {
-    final cats = ref.watch(expenseCategoriesProvider).value ?? const <ExpenseCategory>[];
-    final isAdmin = ref.watch(currentUserProvider).value?.isAdmin == true;
+    final cats = ref.watch(expenseCategoriesProvider).valueOrNull ?? const <ExpenseCategory>[];
+    final isAdmin = ref.watch(currentUserProvider).valueOrNull?.isAdmin == true;
     final isIn = _type == 'in';
     final c = isIn ? AppColors.primaryDeep : AppColors.danger;
     return Padding(

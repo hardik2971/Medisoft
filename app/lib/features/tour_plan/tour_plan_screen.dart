@@ -30,15 +30,16 @@ class _TourPlanScreenState extends ConsumerState<TourPlanScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final me = ref.watch(currentUserProvider).value;
+    final me = ref.watch(currentUserProvider).valueOrNull;
     if (me == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     final mr = _mr ?? me;
     final plans = ref.watch(_monthPlanProvider((mrId: mr.id, month: monthKey(_focused))));
-    final areas = ref.watch(areasProvider).value ?? const <Area>[];
-    final doctors = ref.watch(doctorsProvider).value ?? const <Doctor>[];
-    final monthPlans = plans.value ?? const <TourPlanDay>[];
+    final areas = ref.watch(areasProvider).valueOrNull ?? const <Area>[];
+    final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
+    final monthPlans = plans.valueOrNull ?? const <TourPlanDay>[];
     final byDay = {for (final p in monthPlans) p.dateKey: p};
     final today = byDay[dayKey(_selected)];
+    final docById = {for (final d in doctors) d.id: d};
 
     // Area coverage for the month.
     final plannedIds = <String>{for (final p in monthPlans) ...p.doctors.map((d) => d.doctorId)};
@@ -58,7 +59,7 @@ class _TourPlanScreenState extends ConsumerState<TourPlanScreen> {
             tooltip: 'Choose MR',
             icon: const Icon(Icons.supervisor_account_rounded),
             onPressed: () async {
-              final users = ref.read(usersProvider).value ?? const <AppUser>[];
+              final users = ref.read(usersProvider).valueOrNull ?? const <AppUser>[];
               final u = await showPickerSheet<AppUser>(context, title: 'Plan for', items: users, label: (u) => u.name, subtitle: (u) => roleLabel(u.role));
               if (u != null) setState(() => _mr = u);
             },
@@ -154,7 +155,19 @@ class _TourPlanScreenState extends ConsumerState<TourPlanScreen> {
                             child: Row(children: [
                               Avatar(name: d.doctorName, size: 36),
                               const SizedBox(width: 12),
-                              Expanded(child: Text(d.doctorName, style: const TextStyle(fontWeight: FontWeight.w600))),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(d.doctorName, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                    if (docById[d.doctorId]?.isCallDueOn(_selected) == true)
+                                      const Padding(
+                                        padding: EdgeInsets.only(top: 3),
+                                        child: Pill('Scheduled call', color: AppColors.primaryDeep, icon: Icons.event_repeat_rounded),
+                                      ),
+                                  ],
+                                ),
+                              ),
                               Text(d.areaName, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
                               const SizedBox(width: 8),
                               Icon(d.visited ? Icons.verified_rounded : Icons.radio_button_unchecked_rounded, color: d.visited ? AppColors.primary : AppColors.textMuted, size: 20),
@@ -299,8 +312,19 @@ class _DayEditorState extends ConsumerState<_DayEditor> {
                 onChanged: (v) => setState(() => v == true
                     ? _selected[d.id] = TpDoctor(doctorId: d.id, doctorName: d.name, areaId: d.areaId, areaName: d.areaName)
                     : _selected.remove(d.id)),
-                title: Text(d.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                subtitle: Text('${d.areaName}${d.lastVisitAt == null ? '' : ' · last ${fmtDateShort(d.lastVisitAt)}'}', style: const TextStyle(color: AppColors.textMuted)),
+                title: Row(
+                  children: [
+                    Flexible(child: Text(d.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
+                    if (d.isCallDueOn(widget.day)) ...[
+                      const SizedBox(width: 6),
+                      const Pill('Call due', color: AppColors.primaryDeep),
+                    ],
+                  ],
+                ),
+                subtitle: Text(
+                  '${d.areaName}${d.lastVisitAt == null ? '' : ' · last ${fmtDateShort(d.lastVisitAt)}'}${d.callScheduleSummary.isEmpty ? '' : ' · ${d.callScheduleSummary}'}',
+                  style: const TextStyle(color: AppColors.textMuted),
+                ),
                 secondary: Avatar(name: d.name, size: 36),
               ),
             for (final d in extra)

@@ -29,7 +29,7 @@ class _VisitFormScreenState extends ConsumerState<VisitFormScreen> {
   bool _init = false;
 
   Future<void> _save() async {
-    final user = ref.read(currentUserProvider).value;
+    final user = ref.read(currentUserProvider).valueOrNull;
     if (user == null) return;
     if (!_other && _doctor == null) {
       toast(context, 'Select a doctor', error: true);
@@ -64,8 +64,8 @@ class _VisitFormScreenState extends ConsumerState<VisitFormScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final doctors = ref.watch(doctorsProvider).value ?? const <Doctor>[];
-    final products = ref.watch(productsProvider).value ?? const <Product>[];
+    final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
+    final products = ref.watch(productsProvider).valueOrNull ?? const <Product>[];
     if (!_init && widget.doctorId != null && doctors.isNotEmpty) {
       _doctor = doctors.where((d) => d.id == widget.doctorId).firstOrNull;
       _init = true;
@@ -177,10 +177,10 @@ class _VisitHistoryScreenState extends ConsumerState<VisitHistoryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final me = ref.watch(currentUserProvider).value;
+    final me = ref.watch(currentUserProvider).valueOrNull;
     final scope = ref.watch(scopeMrIdProvider);
     final mrId = scope ?? _mrId;
-    final users = me?.canSeeAll == true ? (ref.watch(usersProvider).value ?? const <AppUser>[]) : const <AppUser>[];
+    final users = me?.canSeeAll == true ? (ref.watch(usersProvider).valueOrNull ?? const <AppUser>[]) : const <AppUser>[];
     final visits = ref.watch(_visitsProvider((mrId: mrId, doctorId: widget.doctorId, from: dayKey(_from), to: dayKey(_to))));
 
     return PremiumPage(

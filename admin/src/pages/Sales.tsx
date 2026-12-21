@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { collection, getDocs, query, where } from "firebase/firestore";
 import { motion } from "framer-motion";
-import { CheckCircle2, ChevronDown, ChevronRight, FileText, HandCoins, MessageCircle, Pencil, Plus, Printer, Receipt, ReceiptText, RotateCcw, ShoppingCart, Trash2, Wallet } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, FileText, HandCoins, MessageCircle, Pencil, Plus, Printer, Receipt, ReceiptText, RotateCcw, ShoppingCart, Trash2, Wallet, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
@@ -15,7 +15,7 @@ import { Avatar, Badge, Card, Drawer, ErrorBox, FLOW_LABEL, KV, Modal, ORDER_FLO
 import { api, db } from "../firebase";
 import { byId, notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
 import { buildPaymentWhatsAppText, fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, num, toDate, whatsappUrl } from "../lib/format";
-import { printInvoice } from "../lib/invoice";
+import { printInvoice, shareInvoicePdf } from "../lib/invoice";
 import { deleteOrderDraft, loadOrderDrafts, type OrderDraft } from "../lib/orderDrafts";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -36,7 +36,6 @@ export function Invoices() {
   const [from, setFrom] = useState(monthStart());
   const [to, setTo] = useState(iso(new Date()));
   const [status, setStatus] = useState<string>("all");
-  const [open, setOpen] = useState<Doc | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<OrderDraft[]>(() => loadOrderDrafts());
   useEffect(() => {
@@ -45,11 +44,106 @@ export function Invoices() {
     return () => window.removeEventListener("order-drafts-changed", onD);
   }, []);
   const { data, error, refresh } = useRange("orders", "createdAt", from, to);
+  const partiesQ = useCollection("parties");
+  const usersQ = useCollection("users");
+  const pMap = useMemo(() => byId(partiesQ.data), [partiesQ.data]);
+  const salesmen = useMemo(
+    () => (usersQ.data ?? []).filter((u) => u.active !== false && (u.role === "mr" || u.role === "manager")).sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? ""))),
+    [usersQ.data],
+  );
+  const [delBusyId, setDelBusyId] = useState<string | null>(null);
+  const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
   const { open: openForm } = useForms();
 
   const salesOnly = useMemo(() => (data ?? []).filter((o) => !o.isReturn), [data]);
   const rows = useMemo(() => salesOnly.filter((o) => status === "all" || o.status === status), [salesOnly, status]);
-  const sum = (f: (o: Doc) => boolean) => salesOnly.filter(f).reduce((s, o) => s + (Number(o.total) || 0), 0);
+  const taxableOf = (o: Doc) => (o.subTotal != null ? Number(o.subTotal) || 0 : Math.max(0, (Number(o.total) || 0) - (Number(o.gst) || 0)));
+  const sum = (f: (o: Doc) => boolean, k: "total" | "taxable" = "total") =>
+    salesOnly.filter(f).reduce((s, o) => s + (k === "taxable" ? taxableOf(o) : (Number(o.total) || 0)), 0);
+
+  const shareRowWhatsAppPdf = (o: Doc) => {
+    shareInvoicePdf(o, pMap.get(o.partyId), true)
+      .then((mode) =>
+        setToast(
+          mode === "shared"
+            ? "Invoice PDF shared ✓"
+            : "Invoice PDF downloaded & WhatsApp opened — attach PDF in chat ✓",
+        ),
+      )
+      .catch((e) => setToast(String(e?.message ?? e)));
+  };
+
+  const deleteRow = async (o: Doc) => {
+    if (!confirm(`Delete bill / order ${o.billNo || `#${o.orderNo}`}? Stock and party balance will be reversed.`)) return;
+    setDelBusyId(o.id);
+    try {
+      await api("deleteOrder", { orderId: o.id });
+      notifyChanged("orders", "parties", "products", "batches");
+      setToast("Bill deleted & stock restored ✓");
+      refresh();
+    } catch (e: unknown) {
+      setToast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDelBusyId(null);
+    }
+  };
+
+  const changeRowStatus = async (o: Doc, nextStatus: string) => {
+    if (!nextStatus || nextStatus === o.status) return;
+    if (nextStatus === "cancelled" && !confirm(`Cancel ${o.billNo || `#${o.orderNo}`}? Stock and party outstanding will be reversed.`)) return;
+    setStatusBusyId(o.id);
+    try {
+      const res = await api<{ billNo?: string }>("setOrderStatus", { orderId: o.id, status: nextStatus });
+      notifyChanged("orders", "parties", "products", "batches");
+      setToast(`${o.billNo || res?.billNo || `#${o.orderNo}`} → ${FLOW_LABEL[nextStatus] ?? nextStatus} ✓`);
+      refresh();
+    } catch (e: unknown) {
+      setToast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStatusBusyId(null);
+    }
+  };
+
+  const changeRowDeliverySalesman = async (o: Doc, nextDeliveryMrId: string) => {
+    const curDelId = String(o.deliveryMrId ?? "");
+    if (nextDeliveryMrId === curDelId) return;
+    const mr = salesmen.find((u) => u.id === nextDeliveryMrId);
+    setStatusBusyId(o.id);
+    try {
+      const res = await api<{ deliveryMrIdUpdated?: boolean }>("setOrderStatus", {
+        orderId: o.id,
+        status: String(o.status ?? "billed"),
+        deliveryMrId: nextDeliveryMrId,
+        deliveryMrName: mr?.name ?? "",
+      });
+      if (!res?.deliveryMrIdUpdated) {
+        setToast("Deploy Cloud Functions (`setOrderStatus`) so delivery assignment & notification persist on live Firebase.");
+        return;
+      }
+      notifyChanged("orders");
+      setToast(
+        nextDeliveryMrId
+          ? `${o.billNo || `#${o.orderNo}`} assigned to ${mr?.name || nextDeliveryMrId} — notification sent ✓`
+          : `${o.billNo || `#${o.orderNo}`} delivery salesman cleared`,
+      );
+      refresh();
+    } catch (e: unknown) {
+      setToast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStatusBusyId(null);
+    }
+  };
+
+  const statusSelectCls = (st?: string) =>
+    st === "billed"
+      ? "border-sky-200 bg-sky-50 text-sky-800"
+      : st === "ready"
+        ? "border-violet-200 bg-violet-50 text-violet-800"
+        : st === "delivered"
+          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+          : st === "cancelled"
+            ? "border-rose-200 bg-rose-50 text-rose-800"
+            : "border-amber-200 bg-amber-50 text-amber-800";
 
   const cols: Column<Doc>[] = [
     { key: "billNo", label: "Bill / Order", value: (o) => o.billNo || `#${o.orderNo}`, render: (o) => <span className="font-bold text-brand-700">{o.billNo || `#${o.orderNo}`}</span> },
@@ -61,24 +155,140 @@ export function Invoices() {
       key: "status",
       label: "Status",
       value: (o) => o.status,
-      render: (o) => <Badge color={statusColor(o.status)}>{o.status}</Badge>,
+      render: (o) => {
+        const isBilledOrLater = ["billed", "ready", "dispatched", "delivered"].includes(String(o.status));
+        const curDeliveryMrId = String(o.deliveryMrId ?? "");
+        const hasCurrent = curDeliveryMrId && salesmen.some((u) => u.id === curDeliveryMrId);
+        return (
+          <div className="flex flex-nowrap items-center gap-1.5" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+            <select
+              aria-label={`Change status for ${o.billNo || `#${o.orderNo}`}`}
+              disabled={statusBusyId === o.id}
+              value={String(o.status ?? "pending")}
+              onChange={(e) => changeRowStatus(o, e.target.value)}
+              className={clsx(
+                "h-7 rounded-full border px-2.5 text-xs font-bold outline-none transition cursor-pointer disabled:opacity-50",
+                statusSelectCls(o.status),
+              )}
+            >
+              {[...ORDER_FLOW, "cancelled"].map((s) => (
+                <option key={s} value={s} className="bg-white text-ink">
+                  {FLOW_LABEL[s] ?? s}
+                </option>
+              ))}
+            </select>
+            {isBilledOrLater && (
+              <select
+                aria-label={`Assign delivery salesman for ${o.billNo || `#${o.orderNo}`}`}
+                disabled={statusBusyId === o.id}
+                value={curDeliveryMrId}
+                onChange={(e) => changeRowDeliverySalesman(o, e.target.value)}
+                title="Assign salesman to deliver this order"
+                className={clsx(
+                  "h-7 max-w-32 rounded-full border px-2 text-xs font-semibold outline-none transition hover:border-brand-300 cursor-pointer disabled:opacity-50",
+                  curDeliveryMrId ? "border-emerald-300 bg-emerald-50 text-emerald-900" : "border-line bg-white text-muted",
+                )}
+              >
+                <option value="">None</option>
+                {curDeliveryMrId && !hasCurrent && (
+                  <option value={curDeliveryMrId}>{o.deliveryMrName || curDeliveryMrId}</option>
+                )}
+                {salesmen.map((u) => (
+                  <option key={u.id} value={u.id} className="bg-white text-ink">
+                    {u.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        );
+      },
     },
-    { key: "source", label: "Source", render: (o) => <Badge color={o.source ? "blue" : "green"}>{o.source ? "Imported" : "MR App"}</Badge>, value: (o) => (o.source ? "Imported" : "MR App") },
-    { key: "total", label: "Amount", align: "right", value: (o) => Number(o.total) || 0, render: (o) => <span className="font-bold">{inr(o.total)}</span> },
+    { key: "subTotal", label: "Without GST", align: "right", value: (o) => Math.round(taxableOf(o)), render: (o) => <span className="tabular-nums">{inrShort(Math.round(taxableOf(o)))}</span> },
+    { key: "total", label: "With GST", align: "right", value: (o) => Math.round(Number(o.total) || 0), render: (o) => <span className="font-bold tabular-nums">{inrShort(Math.round(Number(o.total) || 0))}</span> },
+    {
+      key: "actions",
+      label: "Actions",
+      value: () => "",
+      render: (o) => (
+        <div className="flex flex-nowrap items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            onClick={() => printInvoice(o).catch((e) => setToast(String(e?.message ?? e)))}
+            className="grid size-7 place-items-center rounded-lg border border-line bg-white text-ink hover:bg-slate-50"
+            title="Print PDF"
+            aria-label="Print PDF"
+          >
+            <Printer className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => shareRowWhatsAppPdf(o)}
+            className="grid size-7 place-items-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+            title="Share PDF on WhatsApp"
+            aria-label="Share PDF on WhatsApp"
+          >
+            <MessageCircle className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => openForm("order", o)}
+            className="grid size-7 place-items-center rounded-lg border border-line bg-white text-ink hover:bg-slate-50"
+            title="Edit bill"
+            aria-label="Edit bill"
+          >
+            <Pencil className="size-3.5" />
+          </button>
+          {o.status !== "cancelled" && o.status !== "delivered" && (
+            <button
+              type="button"
+              disabled={statusBusyId === o.id}
+              onClick={() => changeRowStatus(o, "cancelled")}
+              className="grid size-7 place-items-center rounded-lg border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+              title="Cancel order"
+              aria-label="Cancel order"
+            >
+              <XCircle className="size-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={delBusyId === o.id}
+            onClick={() => deleteRow(o)}
+            className="grid size-7 place-items-center rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+            title="Delete"
+            aria-label="Delete"
+          >
+            <Trash2 className="size-3.5" />
+          </button>
+        </div>
+      ),
+    },
   ];
 
   return (
     <>
       <PageHeader title="Invoices & Orders" icon={Receipt} subtitle="Sales bills and orders placed from the MR app"
-        actions={<button className="btn-primary" onClick={() => openForm("order")}><ShoppingCart className="size-4" /> Place order</button>} />
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <button className="btn-ghost border border-line bg-white hover:bg-slate-50" onClick={() => openForm("order")}><ShoppingCart className="size-4" /> Place order</button>
+            <button className="btn-primary" onClick={() => openForm("order", null, { directBill: true })}><Receipt className="size-4" /> Direct sale bill</button>
+          </div>
+        } />
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        <StatCard label="Gross sales" value={sum((o) => o.status !== "cancelled")} money icon={Receipt} tone="emerald" />
-        <StatCard label="Bills" value={salesOnly.length} icon={CheckCircle2} tone="sky" delay={0.05} />
-        <StatCard label="Delivered" value={sum((o) => o.status === "delivered")} money icon={CheckCircle2} tone="violet" delay={0.1} />
+        <StatCard label="Sales (With GST)" value={sum((o) => o.status !== "cancelled")} money icon={Receipt} tone="emerald" />
+        <StatCard label="Without GST (Taxable)" value={sum((o) => o.status !== "cancelled", "taxable")} money icon={FileText} tone="sky" delay={0.05} />
+        <StatCard label="Bills" value={salesOnly.length} icon={CheckCircle2} tone="violet" delay={0.1} />
         <StatCard label="Pending app orders" value={salesOnly.filter((o) => o.status === "pending").length} icon={Wallet} tone="amber" delay={0.15} />
       </div>
       {error && <ErrorBox error={error} />}
-      <DataTable rows={data ? rows : null} columns={cols} onRowClick={setOpen} exportName={`invoices_${from}_${to}`} searchPlaceholder="Search bill no, party, salesman…"
+      <DataTable
+        rows={data ? rows : null}
+        columns={cols}
+        onRowClick={(o) => openForm("order", o)}
+        onRowEnter={(o) => openForm("order", o)}
+        exportName={`invoices_${from}_${to}`}
+        searchPlaceholder="Search bill no, party, salesman…"
         initialSort={{ key: "createdAt", dir: "desc" }}
         toolbar={
           <div className="flex flex-wrap items-center gap-2">
@@ -89,15 +299,11 @@ export function Invoices() {
             </select>
           </div>
         }
-        footer={(r) => <span className="font-semibold text-ink">Total {inr(r.reduce((s, o) => s + (Number(o.total) || 0), 0))}</span>} />
-
-      <OrderDetailDrawer
-        order={open}
-        onClose={() => setOpen(null)}
-        onMessage={setToast}
-        onChanged={() => { setOpen(null); refresh(); }}
-        onEdit={() => { const o = open!; setOpen(null); openForm("order", o); }}
-      />
+        footer={(r) => (
+          <span className="font-semibold text-ink">
+            Without GST {inrShort(Math.round(r.reduce((s, o) => s + taxableOf(o), 0)))} · With GST {inrShort(Math.round(r.reduce((s, o) => s + (Number(o.total) || 0), 0)))}
+          </span>
+        )} />
       <Toast message={toast} onDone={() => setToast(null)} />
       {drafts.length > 0 && (
         <Card className="mt-5 border-amber-200 bg-amber-50/50 p-4">
@@ -163,9 +369,9 @@ export function SaleReturns() {
         );
       },
     },
-    { key: "subTotal", label: "Without GST", align: "right", value: (o) => Math.abs(Number(o.subTotal) || 0), render: (o) => <span className="tabular-nums">{inr(Math.abs(Number(o.subTotal) || 0))}</span> },
+    { key: "subTotal", label: "Without GST", align: "right", value: (o) => Math.round(Math.abs(Number(o.subTotal) || 0)), render: (o) => <span className="tabular-nums">{inrShort(Math.round(Math.abs(Number(o.subTotal) || 0)))}</span> },
     { key: "gst", label: "GST", align: "right", value: (o) => Math.abs(Number(o.gst) || 0), render: (o) => <span className="tabular-nums">{inr(Math.abs(Number(o.gst) || 0))}</span> },
-    { key: "total", label: "With GST (Net)", align: "right", value: (o) => Math.abs(Number(o.total) || 0), render: (o) => <span className="font-bold text-violet-700 tabular-nums">{inr(Math.abs(Number(o.total) || 0))}</span> },
+    { key: "total", label: "With GST (Net)", align: "right", value: (o) => Math.round(Math.abs(Number(o.total) || 0)), render: (o) => <span className="font-bold text-violet-700 tabular-nums">{inrShort(Math.round(Math.abs(Number(o.total) || 0)))}</span> },
   ];
 
   return (
@@ -204,7 +410,7 @@ export function SaleReturns() {
         }
         footer={(r) => (
           <span className="font-semibold text-ink">
-            Without GST {inr(absSum(r, "subTotal"))} · With GST {inr(absSum(r, "total"))}
+            Without GST {inrShort(Math.round(absSum(r, "subTotal")))} · With GST {inrShort(Math.round(absSum(r, "total")))}
           </span>
         )}
       />
@@ -230,26 +436,24 @@ function OrderDetailDrawer({
   onMessage,
   onChanged,
   onEdit,
+  hideRowActions = false,
 }: {
   order: Doc | null;
   onClose: () => void;
   onMessage: (m: string) => void;
   onChanged: () => void;
   onEdit?: () => void;
+  hideRowActions?: boolean;
 }) {
   return (
     <Drawer open={!!open} onClose={onClose} width={880} title={open ? `${open.isReturn ? "Sales return" : "Invoice"} ${open.billNo || "#" + open.orderNo}` : ""} subtitle={open && `${open.partyName} · ${fmtDateTime(open.createdAt)}`}>
       {open && (
         <div className="space-y-5">
-          <div className="grid grid-cols-3 gap-3">
-            <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Taxable</div><div className="font-extrabold">{inr(open.isReturn ? Math.abs(Number(open.subTotal) || 0) : open.subTotal)}</div></div>
-            <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">GST</div><div className="font-extrabold">{inr(open.isReturn ? Math.abs(Number(open.gst) || 0) : open.gst)}</div></div>
-            <div className={clsx("rounded-xl p-3 text-white", open.isReturn ? "bg-gradient-to-br from-violet-500 to-purple-600" : "bg-gradient-to-br from-emerald-500 to-sky-500")}><div className="text-xs text-white/80">{open.isReturn ? "Return amount" : "Grand total"}</div><div className="font-extrabold">{inr(open.isReturn ? Math.abs(Number(open.total) || 0) : open.total)}</div></div>
-          </div>
           <div>
             <KV label="Party" value={open.partyName} />
             <KV label="Area" value={open.areaName} />
             <KV label="Salesman" value={open.mrName} />
+            {open.deliveryMrName && <KV label="Deliver by" value={open.deliveryMrName} />}
             <KV label="Rate type" value={RATE_LABEL[open.rateType] ?? "Net"} />
             <KV label="Scheme" value={open.scheme} />
             <KV label="Status" value={<Badge color={statusColor(open.status)}>{FLOW_LABEL[open.status] ?? open.status}</Badge>} />
@@ -302,8 +506,28 @@ function OrderDetailDrawer({
               </tbody>
             </table>
           </div>
+          {(() => {
+            const taxableAmt = open.isReturn ? Math.abs(Number(open.subTotal) || 0) : (Number(open.subTotal) || 0);
+            const gstAmt = open.isReturn ? Math.abs(Number(open.gst) || 0) : (Number(open.gst) || 0);
+            const hasStoredRoundOff = open.rawTotal != null;
+            const rawTot = hasStoredRoundOff
+              ? Math.abs(Number(open.rawTotal) || 0)
+              : (open.isReturn ? Math.abs(Number(open.total) || 0) : (Number(open.total) || taxableAmt + gstAmt));
+            const netRounded = hasStoredRoundOff ? Math.abs(Number(open.total) || 0) : Math.round(rawTot);
+            const roundOffAmt = hasStoredRoundOff
+              ? (open.isReturn ? -Number(open.roundOff || 0) : Number(open.roundOff || 0))
+              : Math.round((netRounded - rawTot) * 100) / 100;
+            return (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Taxable</div><div className="font-extrabold">{inr(taxableAmt)}</div></div>
+                <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">GST</div><div className="font-extrabold">{inr(gstAmt)}</div></div>
+                <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Round off</div><div className="font-extrabold">{roundOffAmt > 0 ? `+${roundOffAmt.toFixed(2)}` : roundOffAmt.toFixed(2)}</div></div>
+                <div className={clsx("rounded-xl p-3 text-white", open.isReturn ? "bg-gradient-to-br from-violet-500 to-purple-600" : "bg-gradient-to-br from-emerald-500 to-sky-500")}><div className="text-xs text-white/80">{open.isReturn ? "Return amount" : "Grand total"}</div><div className="font-extrabold">{inrShort(netRounded)}</div></div>
+              </div>
+            );
+          })()}
           {!open.isReturn ? (
-            <OrderFlow order={open} onMessage={onMessage} onChanged={onChanged} onEdit={onEdit} />
+            <OrderFlow order={open} onMessage={onMessage} onChanged={onChanged} onEdit={onEdit} hideRowActions={hideRowActions} />
           ) : (
             <div className="flex flex-wrap justify-between gap-2">
               <button

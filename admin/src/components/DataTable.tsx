@@ -21,6 +21,7 @@ interface Props<T> {
   rows: T[] | null;
   columns: Column<T>[];
   onRowClick?: (row: T) => void;
+  onRowEnter?: (row: T) => void;
   pageSize?: number;
   searchPlaceholder?: string;
   exportName?: string;
@@ -30,7 +31,7 @@ interface Props<T> {
 }
 
 /** Client-side table: instant search across all columns, sort, paging, CSV export. */
-export function DataTable<T extends Record<string, any>>({ rows, columns, onRowClick, pageSize = 25, searchPlaceholder = "Search…", exportName, toolbar, initialSort, footer }: Props<T>) {
+export function DataTable<T extends Record<string, any>>({ rows, columns, onRowClick, onRowEnter, pageSize = 25, searchPlaceholder = "Search…", exportName, toolbar, initialSort, footer }: Props<T>) {
   const [q, setQ] = useState("");
   const [sort, setSort] = useState(initialSort ?? null);
   const [page, setPage] = useState(0);
@@ -139,7 +140,7 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.25, delay: Math.min(i, 15) * 0.015 }}
                 onFocus={() => setActiveRow(i)}
-                onClick={() => onRowClick?.(r)}
+                onClick={() => { setActiveRow(i); onRowClick?.(r); }}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
@@ -147,9 +148,9 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
                   } else if (e.key === "ArrowUp") {
                     e.preventDefault();
                     focusRow(i - 1);
-                  } else if (e.key === "Enter" && onRowClick) {
+                  } else if (e.key === "Enter" && e.target === e.currentTarget && (onRowEnter || onRowClick)) {
                     e.preventDefault();
-                    onRowClick(r);
+                    (onRowEnter ?? onRowClick)!(r);
                   } else if (e.key === "PageDown" && p < pages - 1) {
                     e.preventDefault();
                     setPage(p + 1);
@@ -159,8 +160,8 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
                   }
                 }}
                 className={clsx(
-                  "transition-colors hover:bg-brand-50/60 focus:bg-brand-50 focus:outline-none",
-                  activeRow === i && "bg-brand-50/70 ring-1 ring-inset ring-brand-200",
+                  "transition-colors hover:bg-emerald-50/80 focus:outline-none",
+                  activeRow === i && "bg-emerald-200/80 text-emerald-950 ring-1 ring-inset ring-emerald-500/70 hover:bg-emerald-200/90 focus:bg-emerald-200/90",
                   onRowClick && "cursor-pointer",
                 )}
               >

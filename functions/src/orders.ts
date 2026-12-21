@@ -119,7 +119,9 @@ export const placeOrder = onCall(async (req) => {
     }
   }
 
-  // MRs can only edit pending orders; Admins can modify any bill at any time.
+  // MRs can only edit pending orders and cannot generate direct bills.
+  const directBill = !orderId && d.directBill === true;
+  if (directBill && !me.isAdmin) throw new HttpsError("permission-denied", "Only admin can generate direct sale bills.");
   if (orderId && !me.isAdmin) {
     const cur = (await db.doc(`orders/${orderId}`).get()).data();
     if (cur && cur.status !== "pending")
@@ -176,15 +178,17 @@ export const placeOrder = onCall(async (req) => {
     const saleControlSnap = await tx.get(db.doc("settings/saleControls"));
     const counterRef = db.doc("counters/orders");
     const counterSnap = orderId ? null : await tx.get(counterRef);
+    const invCounterRef = db.doc("counters/invoices");
+    const invCounterSnap = directBill ? await tx.get(invCounterRef) : null;
 
-    // If editing an already-billed/dispatched/delivered app order, preload batch & product stocks to adjust cleanly.
+    // If editing an already-billed/dispatched/delivered app order OR generating a direct bill, preload batch & product stocks.
     const wasSold = !!existing && SOLD.has(str(existing.status));
-    const appOrder = existing ? !existing.source : true;
+    const allocateNow = directBill || (wasSold && !existing?.source);
     const oldItems = (existing?.items ?? []) as Array<Record<string, any>>;
-    const allSoldPids = wasSold && appOrder ? [...new Set([...items.map((i) => str(i.productId)), ...oldItems.map((i) => str(i.productId))].filter(Boolean))] : [];
+    const allSoldPids = allocateNow ? [...new Set([...items.map((i) => str(i.productId)), ...oldItems.map((i) => str(i.productId))].filter(Boolean))] : [];
     const soldProdSnaps = allSoldPids.length ? await tx.getAll(...allSoldPids.map((id) => db.doc(`products/${id}`))) : [];
     const soldBatchSnaps = allSoldPids.length ? await Promise.all(allSoldPids.map((id) => tx.get(db.collection("batches").where("productId", "==", id)))) : [];
-    const extraOldBatchIds = wasSold && appOrder
+    const extraOldBatchIds = wasSold && !existing?.source
       ? [...new Set(oldItems.flatMap((it) => ((it.alloc ?? []) as Array<Record<string, any>>).map((a) => str(a.batchId))).filter(Boolean))]
       : [];
     const fetchedBatchIds = new Set(soldBatchSnaps.flatMap((s) => s.docs.map((d) => d.id)));
@@ -206,6 +210,18 @@ export const placeOrder = onCall(async (req) => {
     const globalAllowed = new Set<string>(Array.isArray(sc.allowedProductIds) ? sc.allowedProductIds.map(String) : []);
     const globalBlockedCos = new Set<string>(Array.isArray(sc.blockedCompanies) ? sc.blockedCompanies.map((c: unknown) => str(c).toLowerCase()) : []);
     const mrRule = (sc.mrRules?.[effectiveMrId] ?? {}) as Record<string, any>;
+    if (!me.isAdmin) {
+      const partyMode = str(mrRule.partyMode);
+      if (partyMode === "own" && str(party.mrId) !== me.uid) {
+        throw new HttpsError("permission-denied", "You do not have access to this party.");
+      }
+      if (partyMode === "selected") {
+        const allowedParties = new Set<string>(Array.isArray(mrRule.allowedPartyIds) ? mrRule.allowedPartyIds.map(String) : []);
+        if (!allowedParties.has(partyId)) {
+          throw new HttpsError("permission-denied", "This party is not enabled for your account.");
+        }
+      }
+    }
     const mrMode = str(mrRule.mode) === "onlySelected" ? "onlySelected" : "all";
     const mrBlockedProds = new Set<string>(Array.isArray(mrRule.blockedProductIds) ? mrRule.blockedProductIds.map(String) : []);
     const mrAllowedProds = new Set<string>(Array.isArray(mrRule.allowedProductIds) ? mrRule.allowedProductIds.map(String) : []);
@@ -293,14 +309,16 @@ export const placeOrder = onCall(async (req) => {
     const gross = round2(lines.reduce((s, l) => s + l.gross, 0));
     const discount = round2(lines.reduce((s, l) => s + l.discount, 0));
     const gst = round2(lines.reduce((s, l) => s + l.gst, 0));
-    const total = round2(lines.reduce((s, l) => s + l.amount, 0));
+    const rawTotal = round2(lines.reduce((s, l) => s + l.amount, 0));
+    const total = Math.round(rawTotal);
+    const roundOff = round2(total - rawTotal);
     const billDateMs = me.isAdmin ? num(d.billDate) : 0;
     const createdAt = billDateMs > 0 ? Timestamp.fromMillis(billDateMs) : (existing?.createdAt ?? Timestamp.now());
     const created = (createdAt as Timestamp).toDate();
     const orderNo = existing?.orderNo ?? num(counterSnap?.data()?.next, 1);
 
     let finalLines: Array<Record<string, any>> = lines;
-    if (wasSold && appOrder) {
+    if (allocateNow) {
       const now = Date.now();
       const batchExpMs = (b: Record<string, any>): number => {
         const lbl = str(b.expiryLabel);
@@ -376,7 +394,8 @@ export const placeOrder = onCall(async (req) => {
       }
     }
 
-    const orderStatus = str(existing?.status) || "pending";
+    const directBillNo = directBill ? `A-${num(invCounterSnap?.data()?.next, 1)}` : "";
+    const orderStatus = directBill ? "billed" : (str(existing?.status) || "pending");
     const order = {
       orderNo,
       partyId,
@@ -391,10 +410,12 @@ export const placeOrder = onCall(async (req) => {
       subTotal: round2(gross - discount),
       discount,
       gst,
+      rawTotal,
+      roundOff,
       total,
       status: orderStatus,
-      ...(existing?.billNo ? { billNo: existing.billNo } : {}),
-      ...(billDateMs > 0 && existing?.billedAt ? { billedAt: createdAt } : existing?.billedAt ? { billedAt: existing.billedAt } : {}),
+      ...(directBillNo ? { billNo: directBillNo, billedAt: createdAt, statusBy: me.uid, statusAt: FieldValue.serverTimestamp() } : existing?.billNo ? { billNo: existing.billNo } : {}),
+      ...(!directBill && billDateMs > 0 && existing?.billedAt ? { billedAt: createdAt } : !directBill && existing?.billedAt ? { billedAt: existing.billedAt } : {}),
       ...(existing?.dispatchedAt ? { dispatchedAt: existing.dispatchedAt } : {}),
       ...(existing?.deliveredAt ? { deliveredAt: existing.deliveredAt } : {}),
       ...(existing?.transport ? { transport: existing.transport } : {}),
@@ -411,25 +432,29 @@ export const placeOrder = onCall(async (req) => {
       ...(orderId ? { updatedBy: me.name } : {}),
       timeline: existing
         ? [...((existing.timeline as Array<Record<string, unknown>>) ?? []), { status: orderStatus, at: Timestamp.now(), by: me.name, note: "Bill modified by Admin" }]
-        : [{ status: "pending", at: createdAt, by: me.name }],
+        : [{ status: orderStatus, at: createdAt, by: me.name, ...(directBill ? { note: "Direct sale bill by Admin" } : {}) }],
     };
 
     if (!orderId) {
       tx.set(counterRef, { next: orderNo + 1 }, { merge: true });
-      tx.set(db.doc(`priceAlerts/ord_${orderRef.id}`), {
-        type: "order_placed",
-        status: "pending",
-        orderId: orderRef.id,
-        orderNo,
-        partyId,
-        partyName: str(party.name),
-        mrId: order.mrId,
-        mrName: order.mrName,
-        total,
-        itemCount: finalLines.length,
-        createdAt: FieldValue.serverTimestamp(),
-        createdBy: order.mrName,
-      });
+      if (directBill && invCounterSnap) {
+        tx.set(invCounterRef, { next: num(invCounterSnap.data()?.next, 1) + 1 }, { merge: true });
+      } else {
+        tx.set(db.doc(`priceAlerts/ord_${orderRef.id}`), {
+          type: "order_placed",
+          status: "pending",
+          orderId: orderRef.id,
+          orderNo,
+          partyId,
+          partyName: str(party.name),
+          mrId: order.mrId,
+          mrName: order.mrName,
+          total,
+          itemCount: finalLines.length,
+          createdAt: FieldValue.serverTimestamp(),
+          createdBy: order.mrName,
+        });
+      }
     }
     for (const scItem of salePriceChanges) {
       tx.set(db.doc(`priceAlerts/saleprice_${orderRef.id}_${scItem.productId}`), {
@@ -451,7 +476,7 @@ export const placeOrder = onCall(async (req) => {
     }
     tx.set(orderRef, order);
 
-    if (wasSold) {
+    if (directBill || wasSold) {
       if (oldPartySnap?.exists) {
         tx.update(oldPartySnap.ref, { outstanding: FieldValue.increment(-num(existing?.total)) });
         tx.update(partyRef, { lastOrderAt: createdAt, lastOrderTotal: total, outstanding: FieldValue.increment(total) });
@@ -494,20 +519,20 @@ export const placeOrder = onCall(async (req) => {
     writeAuditLog(tx, {
       vouchType: existing?.isReturn ? "SR" : "SL",
       bookCode: str(existing?.bookCode) || (party.gstNo ? "SLTICAS" : "SLRETA"),
-      invoiceNo: str(existing?.billNo) || `#${orderNo}`,
+      invoiceNo: directBillNo || str(existing?.billNo) || `#${orderNo}`,
       docId: orderRef.id,
       entryType: existing ? "Edit" : "Add",
       partyName: str(party.name),
       amount: total,
       ...(existing ? { prevAmount: num(existing.total) } : {}),
-      note: existing ? `Bill edited (${finalLines.length} items)` : `Order placed (${finalLines.length} items)`,
+      note: directBill ? `Direct sale bill (${finalLines.length} items)` : existing ? `Bill edited (${finalLines.length} items)` : `Order placed (${finalLines.length} items)`,
       invDate: createdAt instanceof Timestamp ? createdAt : Timestamp.fromDate(created),
       userId: me.uid,
       userName: me.name,
       machineName: me.isAdmin ? "Admin Web" : "Salesman App",
     });
 
-    return { orderId: orderRef.id, orderNo, total };
+    return { orderId: orderRef.id, orderNo, ...(directBillNo ? { billNo: directBillNo } : {}), total };
   });
 
   return result;
@@ -544,15 +569,68 @@ export const setOrderStatus = onCall(async (req) => {
   const note = str(req.data?.note).slice(0, 300);
   const transport = str(req.data?.transport).slice(0, 100);
   const lrNo = str(req.data?.lrNo).slice(0, 60);
+  const hasDeliveryMr = me.isAdmin && req.data?.deliveryMrId !== undefined;
+  const nextDeliveryMrId = hasDeliveryMr ? str(req.data?.deliveryMrId) : "";
+  const delMrSnap = hasDeliveryMr && nextDeliveryMrId ? await db.doc(`users/${nextDeliveryMrId}`).get() : null;
+  if (hasDeliveryMr && nextDeliveryMrId && !delMrSnap?.exists && !str(req.data?.deliveryMrName)) {
+    throw new HttpsError("not-found", "Delivery salesman not found.");
+  }
+  const nextDeliveryMrName = hasDeliveryMr && nextDeliveryMrId
+    ? (delMrSnap?.exists ? str(delMrSnap.data()!.name) : str(req.data?.deliveryMrName))
+    : "";
 
   let resultBillNo = "";
+  let deliveryMrIdUpdated = false;
   await db.runTransaction(async (tx) => {
     const ref = db.doc(`orders/${orderId}`);
     const s = await tx.get(ref);
     if (!s.exists) throw new HttpsError("not-found", "Order not found.");
     const o = s.data()!;
     resultBillNo = str(o.billNo);
-    if (o.status === status) return;
+
+    const writeDeliveryNotification = (billLabel: string) => {
+      if (!hasDeliveryMr || !nextDeliveryMrId || nextDeliveryMrId === str(o.deliveryMrId)) return;
+      const notifRef = db.collection("notifications").doc();
+      const netAmt = Math.round(num(o.total));
+      tx.set(notifRef, {
+        userId: nextDeliveryMrId,
+        userName: nextDeliveryMrName,
+        type: "delivery_assigned",
+        orderId,
+        orderNo: num(o.orderNo),
+        billNo: billLabel,
+        partyId: str(o.partyId),
+        partyName: str(o.partyName),
+        areaName: str(o.areaName),
+        total: netAmt,
+        title: `Delivery assigned · ${billLabel}`,
+        message: `You have to deliver order ${billLabel} for ${str(o.partyName)}${o.areaName ? ` (${str(o.areaName)})` : ""} · Rs. ${netAmt.toLocaleString("en-IN")}.`,
+        read: false,
+        createdAt: FieldValue.serverTimestamp(),
+        createdBy: me.name,
+      });
+    };
+
+    if (o.status === status) {
+      if (hasDeliveryMr && nextDeliveryMrId !== str(o.deliveryMrId)) {
+        const billLabel = resultBillNo || `#${num(o.orderNo)}`;
+        tx.update(ref, {
+          deliveryMrId: nextDeliveryMrId,
+          deliveryMrName: nextDeliveryMrName,
+          updatedAt: FieldValue.serverTimestamp(),
+          updatedBy: me.name,
+          timeline: FieldValue.arrayUnion({
+            status: o.status,
+            at: Timestamp.now(),
+            by: me.name,
+            note: nextDeliveryMrId ? `Delivery assigned -> ${nextDeliveryMrName}` : "Delivery salesman cleared",
+          }),
+        });
+        writeDeliveryNotification(billLabel);
+        deliveryMrIdUpdated = true;
+      }
+      return;
+    }
     if (o.status === "cancelled" && !me.isAdmin) throw new HttpsError("failed-precondition", "A cancelled order can't be reopened.");
     if (wasSoldStatus(o.status) && status === "pending" && !me.isAdmin) throw new HttpsError("failed-precondition", "The bill is already generated — the order can't go back to editable. Cancel it instead.");
     const wasSold = SOLD.has(o.status), willSold = SOLD.has(status);
@@ -622,6 +700,12 @@ export const setOrderStatus = onCall(async (req) => {
       resultBillNo = update.billNo as string;
       update.billedAt = Timestamp.now();
     }
+    if (hasDeliveryMr && nextDeliveryMrId !== str(o.deliveryMrId)) {
+      update.deliveryMrId = nextDeliveryMrId;
+      update.deliveryMrName = nextDeliveryMrName;
+      writeDeliveryNotification(str(update.billNo ?? o.billNo) || `#${num(o.orderNo)}`);
+      deliveryMrIdUpdated = true;
+    }
     if (status === "dispatched") Object.assign(update, { transport, lrNo, dispatchedAt: Timestamp.now() });
     if (status === "delivered") update.deliveredAt = Timestamp.now();
     tx.update(ref, {
@@ -644,7 +728,7 @@ export const setOrderStatus = onCall(async (req) => {
       machineName: me.isAdmin ? "Admin Web" : "Salesman App",
     });
   });
-  return { ok: true, orderId, billNo: resultBillNo };
+  return { ok: true, orderId, billNo: resultBillNo, ...(deliveryMrIdUpdated ? { deliveryMrIdUpdated: true } : {}) };
 });
 
 /** Record a receipt against a party; reduces outstanding. */

@@ -33,7 +33,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
   final _remarks = TextEditingController();
   bool _busy = false;
   bool _init = false;
-  late String _draftId = widget.draft?.id ?? '${ref.read(authStateProvider).value?.uid ?? 'local'}_${DateTime.now().millisecondsSinceEpoch}';
+  late String _draftId = widget.draft?.id ?? '${ref.read(authStateProvider).valueOrNull?.uid ?? 'local'}_${DateTime.now().millisecondsSinceEpoch}';
   Map<String, List<ProductHistoryEntry>> _partyHistory = const {};
   String _loadedHistPartyId = '';
 
@@ -58,8 +58,8 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
 
   void _saveDraft() {
     if (widget.editOrder != null || _party == null || _items.isEmpty) return;
-    final me = ref.read(currentUserProvider).value;
-    final products = ref.read(productsProvider).value ?? const <Product>[];
+    final me = ref.read(currentUserProvider).valueOrNull;
+    final products = ref.read(productsProvider).valueOrNull ?? const <Product>[];
     final priced = _priced(products);
     final total = priced.fold<double>(0, (s, e) => s + e.taxable + e.gst);
     ref.read(localOrderDraftsProvider.notifier).upsert(OrderDraft(
@@ -150,8 +150,8 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
       toast(context, 'Select a party first', error: true);
       return;
     }
-    final me = ref.read(currentUserProvider).value;
-    final sc = ref.read(saleControlsProvider).value;
+    final me = ref.read(currentUserProvider).valueOrNull;
+    final sc = ref.read(saleControlsProvider).valueOrNull;
     final allowed = sc?.isProductAllowed(p, me?.isAdmin == true ? null : me?.id) ?? (p.active && !p.saleBlocked);
     if (!allowed) {
       toast(context, '${p.name} is blocked from sale', error: true);
@@ -209,13 +209,13 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final me = ref.watch(currentUserProvider).value;
+    final me = ref.watch(currentUserProvider).valueOrNull;
     final isAdmin = me?.isAdmin == true;
-    final parties = ref.watch(partiesProvider).value ?? const <Party>[];
-    final products = ref.watch(productsProvider).value ?? const <Product>[];
-    final saleControls = ref.watch(saleControlsProvider).value;
+    final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
+    final products = ref.watch(productsProvider).valueOrNull ?? const <Product>[];
+    final saleControls = ref.watch(saleControlsProvider).valueOrNull;
     final drafts = ref.watch(orderDraftsProvider);
-    final batches = ref.watch(stockBatchesProvider).value ?? const <Batch>[];
+    final batches = ref.watch(stockBatchesProvider).valueOrNull ?? const <Batch>[];
     final prodById = {for (final p in products) p.id: p};
     final stockByProd = <String, int>{};
     for (final b in batches) {
@@ -226,7 +226,9 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
     final priced = _priced(products);
     final sub = priced.fold<double>(0, (s, e) => s + e.taxable);
     final gst = priced.fold<double>(0, (s, e) => s + e.gst);
-    final total = sub + gst;
+    final rawTotal = sub + gst;
+    final total = rawTotal.roundToDouble();
+    final roundOff = ((total - rawTotal) * 100).round() / 100;
 
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
@@ -238,22 +240,25 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
       title: widget.editOrder == null ? 'Place order' : 'Update order #${widget.editOrder!.orderNo}',
       subtitle: _party?.name ?? 'Select party',
       bottom: SafeArea(
-        minimum: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-        child: GlassCard(
-          padding: const EdgeInsets.fromLTRB(18, 12, 12, 12),
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
           child: Row(children: [
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                Text('${priced.length} items · GST ${inr(gst)}', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                Text(
+                  '${priced.length} items · GST ${inr(gst)}${roundOff.abs() >= 0.005 ? ' · R/O ${roundOff >= 0 ? '+' : '−'}${inr(roundOff.abs())}' : ''}',
+                  style: const TextStyle(color: AppColors.textMuted, fontSize: 12),
+                ),
                 TweenAnimationBuilder<double>(
                   tween: Tween(end: total),
-                  duration: const Duration(milliseconds: 500),
+                  duration: const Duration(milliseconds: 400),
                   curve: Curves.easeOutCubic,
-                  builder: (_, v, _) => Text(inr(v), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                  builder: (_, v, _) => Text(inrCompact(v.roundToDouble()), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
                 ),
               ]),
             ),
-            GradientButton(label: widget.editOrder == null ? 'Place' : 'Update', icon: Icons.send_rounded, expanded: false, loading: _busy, onPressed: priced.isEmpty || _party == null || !_party!.canOrder ? null : () => _submit(priced)),
+            GradientButton(label: widget.editOrder == null ? 'Place order' : 'Update order', icon: Icons.send_rounded, expanded: false, loading: _busy, onPressed: priced.isEmpty || _party == null || !_party!.canOrder ? null : () => _submit(priced)),
           ]),
         ),
       ),
@@ -270,7 +275,18 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                   onTap: widget.editOrder != null
                       ? () {}
                       : () async {
-                          final p = await showPickerSheet<Party>(context, title: 'Select party', items: parties, label: (p) => p.name, subtitle: (p) => '${p.areaName} · O/S ${inrCompact(p.outstanding)}${p.isPending ? ' · awaiting approval' : (p.isRejected ? ' · rejected' : '')}');
+                          final allowedParties = parties.where((p) => saleControls?.isPartyAllowed(p, me, forOrder: true) ?? true).toList();
+                          final p = await showPickerSheet<Party>(
+                            context,
+                            title: 'Select party',
+                            items: allowedParties,
+                            label: (p) => p.name,
+                            subtitle: (p) {
+                              final canOs = saleControls?.canSeePartyOutstanding(p, me) ?? true;
+                              final osPart = canOs ? ' · O/S ${inrCompact(p.outstanding)}' : '';
+                              return '${p.areaName}$osPart${p.isPending ? ' · awaiting approval' : (p.isRejected ? ' · rejected' : '')}';
+                            },
+                          );
                           if (p != null) {
                             setState(() {
                               _party = p;
@@ -333,7 +349,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                     ),
                   ]).animate().fadeIn().shake(hz: 3, offset: const Offset(2, 0)),
                 ],
-                if (_party != null && _party!.outstanding > 0) ...[
+                if (_party != null && _party!.outstanding > 0 && (saleControls?.canSeePartyOutstanding(_party!, me) ?? true)) ...[
                   const SizedBox(height: 12),
                   Row(children: [const Icon(Icons.info_outline_rounded, size: 16, color: AppColors.warning), const SizedBox(width: 6), Text('Outstanding ${inr(_party!.outstanding)}', style: const TextStyle(color: AppColors.warning))]),
                 ],
@@ -571,7 +587,7 @@ class _QtySheetState extends ConsumerState<_QtySheet> {
   @override
   Widget build(BuildContext context) {
     final p = widget.product;
-    final allBatches = ref.watch(productBatchesProvider(p.id)).value ?? const <Batch>[];
+    final allBatches = ref.watch(productBatchesProvider(p.id)).valueOrNull ?? const <Batch>[];
     final batchStock = allBatches.where((b) => b.stock > 0 && b.expiryLevel != 2).fold<int>(0, (s, b) => s + b.stock);
     final activeStock = allBatches.isNotEmpty ? batchStock : (widget.totalStock ?? p.stock);
     final fallbackType = widget.rateType == RateType.custom ? widget.party.rateType : widget.rateType;

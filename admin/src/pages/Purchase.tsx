@@ -11,7 +11,7 @@ import { GST_SLABS, normGstin, panFromGst, ProductForm, SearchSelect } from "../
 import { Badge, Card, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, StatCard, Toast } from "../components/ui";
 import { api, db } from "../firebase";
 import { notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
-import { downloadCsv, fmtDate, fmtDateTime, fmtExpiry, inr, num, toDate } from "../lib/format";
+import { downloadCsv, fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, num, toDate } from "../lib/format";
 import { downloadPurchaseReturnPdf, printPurchaseReturn } from "../lib/invoice";
 import { BillPaymentModal, PendingPaymentApprovals } from "./Accounts";
 
@@ -324,8 +324,8 @@ function purchaseColumns(isReturnPage: boolean): Column<Doc>[] {
       key: "taxable",
       label: "Without GST",
       align: "right",
-      value: (p) => Math.abs(Number(p.taxable) || 0),
-      render: (p) => <span className="tabular-nums">{inr(Math.abs(Number(p.taxable) || 0))}</span>,
+      value: (p) => Math.round(Math.abs(Number(p.taxable) || 0)),
+      render: (p) => <span className="tabular-nums">{inrShort(Math.round(Math.abs(Number(p.taxable) || 0)))}</span>,
     },
     {
       key: "gst",
@@ -338,8 +338,8 @@ function purchaseColumns(isReturnPage: boolean): Column<Doc>[] {
       key: "total",
       label: "With GST (Net)",
       align: "right",
-      value: (p) => Math.abs(Number(p.total) || 0),
-      render: (p) => <b className={p.isReturn ? "text-violet-700" : ""}>{inr(Math.abs(Number(p.total) || 0))}</b>,
+      value: (p) => Math.round(Math.abs(Number(p.total) || 0)),
+      render: (p) => <b className={p.isReturn ? "text-violet-700" : ""}>{inrShort(Math.round(Math.abs(Number(p.total) || 0)))}</b>,
     },
     ...(!isReturnPage ? [{ key: "priceAlerts", label: "Price alerts", align: "center" as const, render: (p: Doc) => (p.priceAlerts ? <Badge color="amber">{p.priceAlerts}</Badge> : "—") }] : []),
     { key: "source", label: "Source", render: (p) => <Badge color={String(p.source).startsWith("NeoSoft") ? "blue" : "green"}>{String(p.source).startsWith("NeoSoft") ? "Imported" : p.source}</Badge> },
@@ -493,7 +493,7 @@ export function Purchases() {
         toolbar={<DateRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />}
         footer={(r) => (
           <span className="font-semibold text-ink">
-            Without GST {inr(r.reduce((s, o) => s + Math.abs(Number(o.taxable) || 0), 0))} · With GST {inr(r.reduce((s, o) => s + Math.abs(Number(o.total) || 0), 0))}
+            Without GST {inrShort(Math.round(r.reduce((s, o) => s + Math.abs(Number(o.taxable) || 0), 0)))} · With GST {inrShort(Math.round(r.reduce((s, o) => s + Math.abs(Number(o.total) || 0), 0)))}
           </span>
         )}
       />
@@ -588,7 +588,7 @@ export function PurchaseReturns() {
         }
         footer={(r) => (
           <span className="font-semibold text-ink">
-            Without GST {inr(r.reduce((s, o) => s + Math.abs(Number(o.taxable) || 0), 0))} · With GST {inr(r.reduce((s, o) => s + Math.abs(Number(o.total) || 0), 0))}
+            Without GST {inrShort(Math.round(r.reduce((s, o) => s + Math.abs(Number(o.taxable) || 0), 0)))} · With GST {inrShort(Math.round(r.reduce((s, o) => s + Math.abs(Number(o.total) || 0), 0)))}
           </span>
         )}
       />

@@ -31,20 +31,17 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final me = ref.watch(currentUserProvider).value;
+    final me = ref.watch(currentUserProvider).valueOrNull;
     final scope = ref.watch(scopeMrIdProvider);
     final drafts = ref.watch(orderDraftsProvider);
-    final users = me?.canSeeAll == true ? (ref.watch(usersProvider).value ?? const <AppUser>[]) : const <AppUser>[];
+    final users = me?.canSeeAll == true ? (ref.watch(usersProvider).valueOrNull ?? const <AppUser>[]) : const <AppUser>[];
     final orders = ref.watch(_ordersProvider((mrId: scope ?? _mrId, from: dayKey(_from), to: dayKey(_to))));
 
     return PremiumPage(
       title: 'Orders',
       subtitle: '${fmtDateShort(_from)} → ${fmtDateShort(_to)}',
       showBack: false,
-      fab: Padding(
-        padding: const EdgeInsets.only(bottom: 84),
-        child: FloatingActionButton.extended(onPressed: () => context.push('/order/new'), icon: const Icon(Icons.add_shopping_cart_rounded), label: const Text('Place order')),
-      ),
+      fab: FloatingActionButton.extended(onPressed: () => context.push('/order/new'), icon: const Icon(Icons.add_shopping_cart_rounded), label: const Text('Place order')),
       slivers: [
         SliverToBoxAdapter(child: DateRangeBar(from: _from, to: _to, onChanged: (f, t) => setState(() { _from = f; _to = t; }))),
         SliverToBoxAdapter(child: SearchBox(hint: 'Search party or order no.', onChanged: (v) => setState(() => _q = v.toLowerCase()))),
@@ -81,9 +78,9 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
             return SliverList.list(children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
-                child: Row(children: [Pill('${list.length} orders'), const SizedBox(width: 8), Pill(inr(total), color: AppColors.gold, icon: Icons.currency_rupee_rounded)]),
+                child: Row(children: [Pill('${list.length} orders'), const SizedBox(width: 8), Pill(inr(total), color: AppColors.gold)]),
               ),
-              for (final (i, o) in list.indexed) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 10), child: OrderTile(order: o, showParty: true).stagger(i)),
+              for (final (i, o) in list.indexed) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 8), child: OrderTile(order: o, showParty: true).stagger(i)),
             ]);
           },
         ),

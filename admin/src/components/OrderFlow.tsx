@@ -5,8 +5,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "../firebase";
 import { notifyChanged, useCollection, type Doc } from "../lib/data";
-import { buildInvoiceWhatsAppText, fmtDateTime, fmtExpiry, inr, toDate, whatsappUrl } from "../lib/format";
-import { printInvoice } from "../lib/invoice";
+import { fmtDateTime, fmtExpiry, inr, toDate } from "../lib/format";
+import { printInvoice, shareInvoicePdf } from "../lib/invoice";
 import { FLOW_LABEL, Modal, ORDER_FLOW } from "./ui";
 
 const ICON = { pending: ShoppingCart, billed: Receipt, ready: PackageCheck, dispatched: Truck, delivered: ClipboardCheck } as const;
@@ -20,7 +20,7 @@ const batchExpiryMs = (b: Doc): number => {
 };
 
 /** SM order → Bill → Product ready → Dispatch → Deliver, with timeline, actions and invoice print. */
-export function OrderFlow({ order, onChanged, onEdit, onDeleted, onMessage }: { order: Doc; onChanged: () => void; onEdit?: () => void; onDeleted?: () => void; onMessage: (m: string) => void }) {
+export function OrderFlow({ order, onChanged, onEdit, onDeleted, onMessage, hideRowActions = false }: { order: Doc; onChanged: () => void; onEdit?: () => void; onDeleted?: () => void; onMessage: (m: string) => void; hideRowActions?: boolean }) {
   const partiesQ = useCollection("parties");
   const [busy, setBusy] = useState(false);
   const [dispatch, setDispatch] = useState(false);
@@ -34,16 +34,16 @@ export function OrderFlow({ order, onChanged, onEdit, onDeleted, onMessage }: { 
   const partyDoc = useMemo(() => (partiesQ.data ?? []).find((p) => p.id === order.partyId), [partiesQ.data, order.partyId]);
 
   const shareWhatsApp = (billNoOverride?: string) => {
-    const billNo = billNoOverride || order.billNo || `#${order.orderNo}`;
-    const text = buildInvoiceWhatsAppText({
-      partyName: String(order.partyName ?? ""),
-      billNo,
-      date: order.billedAt ?? order.createdAt,
-      itemCount: Array.isArray(order.items) ? order.items.length : undefined,
-      total: Number(order.total) || 0,
-      outstanding: partyDoc ? Number(partyDoc.outstanding) || 0 : undefined,
-    });
-    window.open(whatsappUrl(partyDoc?.mobile, text), "_blank", "noopener,noreferrer");
+    const targetOrder = billNoOverride ? { ...order, billNo: billNoOverride } : order;
+    shareInvoicePdf(targetOrder, partyDoc, true)
+      .then((mode) =>
+        onMessage(
+          mode === "shared"
+            ? "Invoice PDF shared ✓"
+            : "Invoice PDF downloaded & WhatsApp opened — attach PDF in chat ✓",
+        ),
+      )
+      .catch((e) => onMessage(e instanceof Error ? e.message : String(e)));
   };
 
   const removeOrder = async () => {
@@ -111,28 +111,32 @@ export function OrderFlow({ order, onChanged, onEdit, onDeleted, onMessage }: { 
         {(order.transport || order.lrNo) && <div className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800"><Truck className="mr-1 inline size-3.5" /> {order.transport} {order.lrNo && `· LR ${order.lrNo}`}</div>}
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        {next && (
-          <button
-            className="btn-primary flex-1"
-            disabled={busy}
-            onClick={() => (next === "dispatched" ? setDispatch(true) : next === "billed" ? setBilling(true) : move(next))}
-          >
-            {busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <CheckCircle2 className="size-4" />} {NEXT_LABEL[next]}
-          </button>
-        )}
-        {idx >= 1 && !cancelled && (
-          <>
-            <button className="btn-ghost" onClick={() => printInvoice(order).catch((e) => onMessage(e.message))}><Printer className="size-4" /> Print PDF</button>
-            <button className="btn-ghost text-emerald-700 hover:bg-emerald-50" onClick={() => shareWhatsApp()}><MessageCircle className="size-4" /> Share WhatsApp</button>
-          </>
-        )}
-        {!order.isReturn && onEdit && <button className="btn-ghost" onClick={onEdit}><Pencil className="size-4" /> {order.status === "pending" ? "Update" : "Edit bill"}</button>}
-        {!cancelled && !order.isReturn && order.status !== "delivered" && (
-          <button className="btn-danger" disabled={busy} onClick={() => confirm("Cancel this order? Stock and outstanding will be reversed.") && move("cancelled")}><XCircle className="size-4" /> Cancel</button>
-        )}
-        <button className="btn-danger" disabled={busy} onClick={removeOrder} title="Delete invoice and restore stock"><Trash2 className="size-4" /> Delete</button>
-      </div>
+      {(next || (!hideRowActions && ((idx >= 1 && !cancelled) || (!order.isReturn && onEdit))) || (!cancelled && !order.isReturn && order.status !== "delivered") || !hideRowActions) && (
+        <div className="flex flex-wrap gap-2">
+          {next && (
+            <button
+              className="btn-primary flex-1"
+              disabled={busy}
+              onClick={() => (next === "dispatched" ? setDispatch(true) : next === "billed" ? setBilling(true) : move(next))}
+            >
+              {busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <CheckCircle2 className="size-4" />} {NEXT_LABEL[next]}
+            </button>
+          )}
+          {!hideRowActions && idx >= 1 && !cancelled && (
+            <>
+              <button className="btn-ghost" onClick={() => printInvoice(order).catch((e) => onMessage(e.message))}><Printer className="size-4" /> Print PDF</button>
+              <button className="btn-ghost text-emerald-700 hover:bg-emerald-50" onClick={() => shareWhatsApp()}><MessageCircle className="size-4" /> Share PDF on WhatsApp</button>
+            </>
+          )}
+          {!hideRowActions && !order.isReturn && onEdit && <button className="btn-ghost" onClick={onEdit}><Pencil className="size-4" /> {order.status === "pending" ? "Update" : "Edit bill"}</button>}
+          {!cancelled && !order.isReturn && order.status !== "delivered" && (
+            <button className="btn-danger" disabled={busy} onClick={() => confirm("Cancel this order? Stock and outstanding will be reversed.") && move("cancelled")}><XCircle className="size-4" /> Cancel</button>
+          )}
+          {!hideRowActions && (
+            <button className="btn-danger" disabled={busy} onClick={removeOrder} title="Delete invoice and restore stock"><Trash2 className="size-4" /> Delete</button>
+          )}
+        </div>
+      )}
 
       {!!timeline.length && (
         <div className="rounded-xl bg-slate-50 p-3">
@@ -202,9 +206,9 @@ export function OrderFlow({ order, onChanged, onEdit, onDeleted, onMessage }: { 
   );
 }
 
-type PickAlloc = Array<Array<{ batchId: string; qty: number }>>;
+export type PickAlloc = Array<Array<{ batchId: string; qty: number }>>;
 
-function BillBatchModal({ order, busy, onClose, onConfirm }: {
+export function BillBatchModal({ order, busy, onClose, onConfirm }: {
   order: Doc;
   busy: boolean;
   onClose: () => void;

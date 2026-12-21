@@ -23,8 +23,8 @@ class _ProductsScreenState extends ConsumerState<ProductsScreen> {
   @override
   Widget build(BuildContext context) {
     final products = ref.watch(productsProvider);
-    final cats = ref.watch(categoriesProvider).value ?? const <String>[];
-    final isAdmin = ref.watch(currentUserProvider).value?.isAdmin == true;
+    final cats = ref.watch(categoriesProvider).valueOrNull ?? const <String>[];
+    final isAdmin = ref.watch(currentUserProvider).valueOrNull?.isAdmin == true;
     return PremiumPage(
       title: 'Products',
       subtitle: 'Rates update live from master',
@@ -314,7 +314,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final cats = ref.watch(categoriesProvider).value ?? const ['Allopathic'];
+    final cats = ref.watch(categoriesProvider).valueOrNull ?? const ['Allopathic'];
     const dec = TextInputType.numberWithOptions(decimal: true);
     final margin = _v(_net) > 0 && _v(_landing) > 0 ? _v(_net) - _v(_landing) : null;
     return PremiumPage(

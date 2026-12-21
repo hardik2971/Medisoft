@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -129,6 +131,10 @@ class Repo {
       relatedPartyName: names.isNotEmpty ? names.first : '',
       relatedPartyIds: ids,
       relatedPartyNames: names,
+      certificatePhoto: d.certificatePhoto,
+      letterheadPhoto: d.letterheadPhoto,
+      callSchedule: d.callSchedule,
+      callNote: d.callNote,
       commissionPct: d.commissionPct,
       active: d.active,
     ).toMap();
@@ -247,11 +253,51 @@ class Repo {
 
   // ---------------------------------------------------------------- Orders
   Stream<List<SalesOrder>> orders({String? mrId, String? partyId, required DateTime from, required DateTime to}) {
-    Query<Map<String, dynamic>> q = _orders;
-    if (mrId != null) q = q.where('mrId', isEqualTo: mrId);
-    if (partyId != null) q = q.where('partyId', isEqualTo: partyId);
-    q = q.where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay(from))).where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(endOfDay(to)));
-    return q.orderBy('createdAt', descending: true).limit(500).snapshots().map((s) => s.docs.map(SalesOrder.fromDoc).toList());
+    final startTs = Timestamp.fromDate(startOfDay(from));
+    final endTs = Timestamp.fromDate(endOfDay(to));
+    Query<Map<String, dynamic>> buildBase() {
+      Query<Map<String, dynamic>> q = _orders;
+      if (partyId != null) q = q.where('partyId', isEqualTo: partyId);
+      return q.where('createdAt', isGreaterThanOrEqualTo: startTs).where('createdAt', isLessThanOrEqualTo: endTs).orderBy('createdAt', descending: true).limit(500);
+    }
+
+    if (mrId == null) {
+      return buildBase().snapshots().map((s) => s.docs.map(SalesOrder.fromDoc).toList());
+    }
+
+    // Include both booked orders (`mrId`) and delivery-assigned orders (`deliveryMrId`).
+    final c = StreamController<List<SalesOrder>>();
+    var byMr = <SalesOrder>[];
+    var byDel = <SalesOrder>[];
+    void emit() {
+      if (c.isClosed) return;
+      final merged = <String, SalesOrder>{for (final o in byMr) o.id: o, for (final o in byDel) o.id: o}.values.toList()
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      c.add(merged);
+    }
+
+    final startDt = startOfDay(from);
+    final endDt = endOfDay(to);
+    final sub1 = buildBase().where('mrId', isEqualTo: mrId).snapshots().listen((s) {
+      byMr = s.docs.map(SalesOrder.fromDoc).toList();
+      emit();
+    }, onError: c.addError);
+    // Equality-only query so no extra composite index is required for delivery-assigned orders.
+    final sub2 = _orders.where('deliveryMrId', isEqualTo: mrId).snapshots().listen((s) {
+      byDel = s.docs
+          .map(SalesOrder.fromDoc)
+          .where((o) => (partyId == null || o.partyId == partyId) && !o.createdAt.isBefore(startDt) && !o.createdAt.isAfter(endDt))
+          .toList();
+      emit();
+    }, onError: (_) {
+      byDel = <SalesOrder>[];
+      emit();
+    });
+    c.onCancel = () {
+      sub1.cancel();
+      sub2.cancel();
+    };
+    return c.stream;
   }
 
   Stream<SalesOrder?> order(String id) => _orders.doc(id).snapshots().map((d) => d.exists ? SalesOrder.fromDoc(d) : null);
@@ -443,4 +489,20 @@ class Repo {
     await db.collection('expenseCategories').doc(id).set({'name': name.trim(), 'order': 99, 'active': true});
     return ExpenseCategory(id: id, name: name.trim());
   }
+
+  // ---------------------------------------------------------------- In-app delivery notifications
+  Stream<List<AppNotification>> notifications(String uid) => db
+      .collection('notifications')
+      .where('userId', isEqualTo: uid)
+      .snapshots()
+      .transform(
+        StreamTransformer<QuerySnapshot<Map<String, dynamic>>, List<AppNotification>>.fromHandlers(
+          handleData: (s, sink) =>
+              sink.add(s.docs.map(AppNotification.fromDoc).toList()..sort((a, b) => b.createdAt.compareTo(a.createdAt))),
+          handleError: (_, _, sink) => sink.add(const <AppNotification>[]),
+        ),
+      );
+
+  Future<void> markNotificationRead(String id) =>
+      db.collection('notifications').doc(id).update({'read': true, 'readAt': FieldValue.serverTimestamp()});
 }

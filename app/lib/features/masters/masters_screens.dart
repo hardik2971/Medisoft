@@ -37,8 +37,8 @@ class AreasScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final areas = ref.watch(areasProvider);
-    final doctors = ref.watch(doctorsProvider).value ?? const <Doctor>[];
-    final isAdmin = ref.watch(currentUserProvider).value?.isAdmin == true;
+    final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
+    final isAdmin = ref.watch(currentUserProvider).valueOrNull?.isAdmin == true;
     return PremiumPage(
       title: 'Areas',
       subtitle: 'Territory & doctor targets',
@@ -131,7 +131,7 @@ class UsersScreen extends ConsumerWidget {
   }
 
   Future<void> _assignAreas(BuildContext context, WidgetRef ref, AppUser u) async {
-    final areas = ref.read(areasProvider).value ?? const <Area>[];
+    final areas = ref.read(areasProvider).valueOrNull ?? const <Area>[];
     final sel = {...u.areaIds};
     final ok = await showModalBottomSheet<bool>(
       context: context,
@@ -163,7 +163,7 @@ class UsersScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final users = ref.watch(usersProvider);
-    final areas = ref.watch(areasProvider).value ?? const <Area>[];
+    final areas = ref.watch(areasProvider).valueOrNull ?? const <Area>[];
     return PremiumPage(
       title: 'Users',
       subtitle: 'Salesmen, managers & admins',
