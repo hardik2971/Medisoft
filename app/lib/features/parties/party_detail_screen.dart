@@ -122,7 +122,7 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
             ),
           ),
           if (_tab == 0) _historyTab(p),
-          if (_tab == 1) _ordersTab(),
+          if (_tab == 1) _ordersTab(me),
           if (_tab == 2) _paymentsTab(p),
         ],
       ],
@@ -163,11 +163,11 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
               ),
       );
 
-  Widget _ordersTab() => AsyncSliver(
+  Widget _ordersTab(AppUser? me) => AsyncSliver(
         value: ref.watch(_partyOrdersProvider(widget.id)),
         builder: (list) => list.isEmpty
             ? const SliverToBoxAdapter(child: EmptyState(icon: Icons.receipt_long_outlined, title: 'No orders yet'))
-            : SliverList.builder(itemCount: list.length, itemBuilder: (_, i) => Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 10), child: OrderTile(order: list[i]).stagger(i))),
+            : SliverList.builder(itemCount: list.length, itemBuilder: (_, i) => Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 10), child: OrderTile(order: list[i], deliveryOnly: list[i].isDeliveryOnlyFor(me)).stagger(i))),
       );
 
   Widget _paymentsTab(Party p) => AsyncSliver(
@@ -571,9 +571,10 @@ Future<void> shareOutstanding(Party p) => SharePlus.instance.share(ShareParams(
     ));
 
 class OrderTile extends StatelessWidget {
-  const OrderTile({super.key, required this.order, this.showParty = false});
+  const OrderTile({super.key, required this.order, this.showParty = false, this.deliveryOnly = false});
   final SalesOrder order;
   final bool showParty;
+  final bool deliveryOnly;
   @override
   Widget build(BuildContext context) {
     final color = orderStatusColor(order.status);
@@ -611,9 +612,9 @@ class OrderTile extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             Text(
-              showParty
-                  ? '$subPrefix${fmtDateTime(order.createdAt)} · ${order.mrName}'
-                  : '$subPrefix${order.items.length} items · ${order.mrName}',
+              deliveryOnly
+                  ? '$subPrefix${order.items.length} items · ${fmtDateTime(order.createdAt)} · Delivery'
+                  : (showParty ? '$subPrefix${fmtDateTime(order.createdAt)} · ${order.mrName}' : '$subPrefix${order.items.length} items · ${order.mrName}'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5),
@@ -622,8 +623,10 @@ class OrderTile extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Text(inrCompact(order.roundedTotal), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
-          const SizedBox(height: 4),
+          if (!deliveryOnly) ...[
+            Text(inrCompact(order.roundedTotal), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
+            const SizedBox(height: 4),
+          ],
           Pill(order.status.label.toUpperCase(), color: color),
         ]),
       ]),

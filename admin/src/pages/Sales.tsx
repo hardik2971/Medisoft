@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { collection, getDocs, query, where } from "firebase/firestore";
 import { motion } from "framer-motion";
-import { CheckCircle2, ChevronDown, ChevronRight, FileText, HandCoins, MessageCircle, Pencil, Plus, Printer, Receipt, ReceiptText, RotateCcw, ShoppingCart, Trash2, Wallet, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, FileText, HandCoins, MessageCircle, Pencil, Plus, Printer, Receipt, ReceiptText, RotateCcw, ShoppingCart, Trash2, Truck, Wallet, X, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
@@ -53,6 +53,12 @@ export function Invoices() {
   );
   const [delBusyId, setDelBusyId] = useState<string | null>(null);
   const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkMrId, setBulkMrId] = useState("");
+  const [bulkTransport, setBulkTransport] = useState("");
+  const [bulkLrNo, setBulkLrNo] = useState("");
+  const [bulkNote, setBulkNote] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
   const { open: openForm } = useForms();
 
   const salesOnly = useMemo(() => (data ?? []).filter((o) => !o.isReturn), [data]);
@@ -132,6 +138,73 @@ export function Invoices() {
     } finally {
       setStatusBusyId(null);
     }
+  };
+
+  const toggleSelect = (o: Doc) => {
+    setSelectedIds((cur) => {
+      const next = new Set(cur);
+      if (next.has(o.id)) next.delete(o.id);
+      else next.add(o.id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = (visible: Doc[], checked: boolean) => {
+    setSelectedIds((cur) => {
+      const next = new Set(cur);
+      for (const r of visible) {
+        if (checked) next.add(r.id);
+        else next.delete(r.id);
+      }
+      return next;
+    });
+  };
+
+  const runBulkDispatch = async () => {
+    const targets = salesOnly.filter((o) => selectedIds.has(o.id) && o.status !== "cancelled");
+    if (!targets.length) return;
+    if (!bulkMrId && !bulkTransport.trim()) {
+      setToast("Select a delivery salesman or enter transport details to bulk dispatch.");
+      return;
+    }
+    const pendingCount = targets.filter((o) => o.status === "pending").length;
+    if (pendingCount > 0 && !confirm(`${pendingCount} pending order(s) will be auto-billed using FIFO stock and dispatched. Continue?`)) return;
+    const mr = salesmen.find((u) => u.id === bulkMrId);
+    setBulkBusy(true);
+    let ok = 0;
+    const failed: string[] = [];
+    for (let i = 0; i < targets.length; i += 5) {
+      const chunk = targets.slice(i, i + 5);
+      await Promise.all(
+        chunk.map(async (o) => {
+          try {
+            await api("setOrderStatus", {
+              orderId: o.id,
+              status: "dispatched",
+              ...(bulkMrId ? { deliveryMrId: bulkMrId, deliveryMrName: mr?.name ?? "" } : {}),
+              ...(bulkTransport.trim() ? { transport: bulkTransport.trim() } : {}),
+              ...(bulkLrNo.trim() ? { lrNo: bulkLrNo.trim() } : {}),
+              ...(bulkNote.trim() ? { note: bulkNote.trim() } : {}),
+            });
+            ok += 1;
+          } catch (e: unknown) {
+            failed.push(`${o.billNo || `#${o.orderNo}`}: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }),
+      );
+    }
+    setBulkBusy(false);
+    notifyChanged("orders", "parties", "products", "batches");
+    setSelectedIds(new Set());
+    setBulkTransport("");
+    setBulkLrNo("");
+    setBulkNote("");
+    refresh();
+    setToast(
+      failed.length
+        ? `Dispatched ${ok}/${targets.length}. Failed: ${failed[0]}`
+        : `Dispatched ${ok} orders${mr ? ` · assigned to ${mr.name}` : ""} ✓`,
+    );
   };
 
   const statusSelectCls = (st?: string) =>
@@ -282,9 +355,69 @@ export function Invoices() {
         <StatCard label="Pending app orders" value={salesOnly.filter((o) => o.status === "pending").length} icon={Wallet} tone="amber" delay={0.15} />
       </div>
       {error && <ErrorBox error={error} />}
+      {selectedIds.size > 0 && (
+        <Card className="mb-3 border-emerald-300 bg-emerald-50/80 p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1 text-xs font-extrabold text-white">
+              <Truck className="size-3.5" /> {selectedIds.size} selected
+            </span>
+            <select
+              aria-label="Bulk delivery salesman"
+              value={bulkMrId}
+              onChange={(e) => setBulkMrId(e.target.value)}
+              className="input h-9 w-auto min-w-48 bg-white py-1 text-xs font-semibold"
+            >
+              <option value="">— Select delivery salesman —</option>
+              {salesmen.map((u) => (
+                <option key={u.id} value={u.id}>{u.name}</option>
+              ))}
+            </select>
+            <input
+              value={bulkTransport}
+              onChange={(e) => setBulkTransport(e.target.value)}
+              placeholder="Transport / courier (optional)"
+              className="input h-9 w-44 bg-white py-1 text-xs"
+            />
+            <input
+              value={bulkLrNo}
+              onChange={(e) => setBulkLrNo(e.target.value)}
+              placeholder="LR no."
+              className="input h-9 w-28 bg-white py-1 text-xs"
+            />
+            <input
+              value={bulkNote}
+              onChange={(e) => setBulkNote(e.target.value)}
+              placeholder="Note"
+              className="input h-9 w-36 bg-white py-1 text-xs"
+            />
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={runBulkDispatch}
+              className="btn-primary h-9 px-3.5 text-xs"
+            >
+              {bulkBusy ? <span className="size-3.5 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Truck className="size-3.5" />}
+              Dispatch selected ({selectedIds.size})
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => setSelectedIds(new Set())}
+              className="btn-ghost ml-auto h-9 px-2.5 text-xs"
+              title="Clear selection"
+            >
+              <X className="size-3.5" /> Clear
+            </button>
+          </div>
+        </Card>
+      )}
       <DataTable
         rows={data ? rows : null}
         columns={cols}
+        selectedIds={selectedIds}
+        onToggleSelect={toggleSelect}
+        onToggleSelectAll={toggleSelectAll}
+        isSelectable={(o) => o.status !== "cancelled"}
         onRowClick={(o) => openForm("order", o)}
         onRowEnter={(o) => openForm("order", o)}
         exportName={`invoices_${from}_${to}`}
@@ -508,6 +641,7 @@ function OrderDetailDrawer({
           </div>
           {(() => {
             const taxableAmt = open.isReturn ? Math.abs(Number(open.subTotal) || 0) : (Number(open.subTotal) || 0);
+            const discAmt = open.isReturn ? Math.abs(Number(open.discount) || 0) : (Number(open.discount) || 0);
             const gstAmt = open.isReturn ? Math.abs(Number(open.gst) || 0) : (Number(open.gst) || 0);
             const hasStoredRoundOff = open.rawTotal != null;
             const rawTot = hasStoredRoundOff
@@ -518,7 +652,10 @@ function OrderDetailDrawer({
               ? (open.isReturn ? -Number(open.roundOff || 0) : Number(open.roundOff || 0))
               : Math.round((netRounded - rawTot) * 100) / 100;
             return (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className={clsx("grid grid-cols-2 gap-3", discAmt > 0.005 ? "sm:grid-cols-5" : "sm:grid-cols-4")}>
+                {discAmt > 0.005 && (
+                  <div className="rounded-xl bg-amber-50 p-3"><div className="text-xs text-amber-800">Discount</div><div className="font-extrabold text-amber-900">− {inr(discAmt)}</div></div>
+                )}
                 <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Taxable</div><div className="font-extrabold">{inr(taxableAmt)}</div></div>
                 <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">GST</div><div className="font-extrabold">{inr(gstAmt)}</div></div>
                 <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Round off</div><div className="font-extrabold">{roundOffAmt > 0 ? `+${roundOffAmt.toFixed(2)}` : roundOffAmt.toFixed(2)}</div></div>

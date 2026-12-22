@@ -73,7 +73,9 @@ export async function printInvoice(o: Doc) {
       <td class="r">${m2(it.rate)}</td><td class="r">${m2(grossVal)}</td><td class="r">${m2(it.discPct)}</td><td class="r">${m2(taxableVal)}</td>
       <td class="r">${m2(it.gstPct)}</td><td class="r">${m2(gstVal)}</td><td class="r"><b>${m2(amtVal)}</b></td></tr>`;
   }).join("");
+  const grossTotal = Math.abs(items.reduce((s, it) => s + Math.abs(it.gross ?? (Number(it.qty) || 0) * (Number(it.rate) || 0)), 0));
   const taxable = Math.abs(items.reduce((s, it) => s + (Number(it.taxable ?? (Number(it.gross) || 0) - (Number(it.discount) || 0)) || 0), 0));
+  const discountTotal = Math.abs(Number(o.discount) || Math.max(0, Math.round((grossTotal - taxable) * 100) / 100));
   const gst = Math.abs(Number(o.gst) || items.reduce((s, it) => s + (Number(it.gst) || 0), 0));
   const slabs = new Map<number, { taxable: number; gst: number }>();
   items.forEach((it) => {
@@ -126,7 +128,7 @@ ${out.length ? `<div style="margin-top:8px"><b>Outstanding bills</b><table>${out
 <div><b>Terms &amp; Conditions</b><ol class="small" style="padding-left:16px;margin:4px 0">${terms.map((t) => `<li>${esc(t)}</li>`).join("")}</ol>
 <div class="small" style="margin-top:6px"><b>Bank:</b> ${esc(c.bankName || "")} &nbsp; <b>A/C:</b> ${esc(c.bankAccount || "")}<br><b>IFSC:</b> ${esc(c.ifsc || "")} &nbsp; <b>Branch:</b> ${esc(c.branch || "")}</div>
 ${o.remarks ? `<div class="small" style="margin-top:6px"><b>Remarks:</b> ${esc(o.remarks)}</div>` : ""}</div>
-<div><table class="tot"><tr><td>Taxable</td><td class="r">${m2(taxable)}</td></tr><tr><td>GST</td><td class="r">${m2(gst)}</td></tr>
+<div><table class="tot">${discountTotal > 0.005 ? `<tr><td>Gross</td><td class="r">${m2(grossTotal)}</td></tr><tr><td>Discount</td><td class="r">− ${m2(discountTotal)}</td></tr>` : ""}<tr><td>Taxable</td><td class="r">${m2(taxable)}</td></tr><tr><td>GST</td><td class="r">${m2(gst)}</td></tr>
 <tr><td>Round off</td><td class="r">${roundOff > 0 ? `+${m2(roundOff)}` : m2(roundOff)}</td></tr><tr><td class="grand">Net amount</td><td class="r grand">₹${m2(netRounded)}</td></tr></table>
 <div class="small" style="margin-top:4px">Rupees ${words(netRounded)} only</div>
 <div class="sign">For, ${esc(c.companyName || "")}<br><br><span class="small">Authorised signatory</span></div></div>
@@ -313,7 +315,9 @@ function buildTaxInvoicePdfBlob(o: Doc, c: Record<string, unknown>, p: Record<st
   const items = (o.items ?? []) as Doc[];
   const isRet = !!o.isReturn;
   const isIgst = !!p.gstNo && c.stateCode && String(p.gstNo).slice(0, 2) !== String(c.stateCode);
+  const grossTotal = Math.abs(items.reduce((s, it) => s + Math.abs(it.gross ?? (Number(it.qty) || 0) * (Number(it.rate) || 0)), 0));
   const taxable = Math.abs(items.reduce((s, it) => s + (Number(it.taxable ?? (Number(it.gross) || 0) - (Number(it.discount) || 0)) || 0), 0));
+  const discountTotal = Math.abs(Number(o.discount) || Math.max(0, Math.round((grossTotal - taxable) * 100) / 100));
   const gst = Math.abs(Number(o.gst) || items.reduce((s, it) => s + (Number(it.gst) || 0), 0));
   const slabs = new Map<number, { taxable: number; gst: number }>();
   items.forEach((it) => {
@@ -590,23 +594,31 @@ function buildTaxInvoicePdfBlob(o: Doc, c: Record<string, unknown>, p: Record<st
     txt(fitHelv(`Remarks: ${o.remarks}`, col2W - 20, 7), split1 + 10, bBot + 6, 7, false, "475569");
   }
 
-  // Bottom Col 3: Taxable / GST / Round off / Net Amount + Rupees + Signatory
+  // Bottom Col 3: Gross / Discount / Taxable / GST / Round off / Net Amount + Rupees + Signatory
   const col3W = M + innerW - split2;
-  let y3 = bTop - 14;
+  let y3 = bTop - 12;
+  if (discountTotal > 0.005) {
+    txt("Gross", split2 + 12, y3, 8, false, "0f172a");
+    txt(`Rs. ${m2(grossTotal)}`, split2, y3, 8, false, "0f172a", "r", col3W - 10);
+    y3 -= 11;
+    txt("Discount", split2 + 12, y3, 8, false, "b45309");
+    txt(`- Rs. ${m2(discountTotal)}`, split2, y3, 8, false, "b45309", "r", col3W - 10);
+    y3 -= 11;
+  }
   txt("Taxable", split2 + 12, y3, 8.5, false, "0f172a");
   txt(`Rs. ${m2(taxable)}`, split2, y3, 8.5, false, "0f172a", "r", col3W - 10);
-  y3 -= 13;
+  y3 -= 11;
   txt("GST", split2 + 12, y3, 8.5, false, "0f172a");
   txt(`Rs. ${m2(gst)}`, split2, y3, 8.5, false, "0f172a", "r", col3W - 10);
-  y3 -= 13;
+  y3 -= 11;
   txt("Round off", split2 + 12, y3, 8.5, false, "0f172a");
   txt(m2(roundOff), split2, y3, 8.5, false, "0f172a", "r", col3W - 10);
-  y3 -= 6;
+  y3 -= 5;
   drawLine(split2 + 10, y3, M + innerW - 10, y3, "cbd5e1", 0.7);
-  y3 -= 16;
-  txt("Net amount", split2 + 12, y3, 11.5, true, "0c4a6e");
-  txt(`Rs. ${m2(netRounded)}`, split2, y3, 12.5, true, "0c4a6e", "r", col3W - 10);
-  y3 -= 12;
+  y3 -= 14;
+  txt("Net amount", split2 + 12, y3, 11, true, "0c4a6e");
+  txt(`Rs. ${m2(netRounded)}`, split2, y3, 12, true, "0c4a6e", "r", col3W - 10);
+  y3 -= 11;
   for (const wln of wrapHelv(`Rupees ${words(netRounded)} only`, col3W - 22, 7.5).slice(0, 2)) {
     txt(wln, split2 + 12, y3, 7.5, false, "475569");
     y3 -= 9.5;

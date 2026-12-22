@@ -898,14 +898,30 @@ class Batch {
     this.supplierName = '',
   });
 
+  double effectivePtr(Product p) {
+    if (ptr > 0) return ptr;
+    if (mrp > 0 && p.retailMarginPct > 0) {
+      return double.parse((mrp * (1 - p.retailMarginPct / 100)).toStringAsFixed(2));
+    }
+    return p.ptr;
+  }
+
+  double effectivePts(Product p) {
+    if (pts > 0) return pts;
+    final ptrVal = effectivePtr(p);
+    if (ptrVal > 0 && p.wholesaleMarginPct > 0) {
+      return double.parse((ptrVal * (1 - p.wholesaleMarginPct / 100)).toStringAsFixed(2));
+    }
+    return p.pts;
+  }
+
   double rateFor(RateType t, Product p) {
-    final v = switch (t) {
-      RateType.net => netRate,
-      RateType.retail => ptr,
-      RateType.pts => pts,
+    return switch (t) {
+      RateType.net => netRate > 0 ? netRate : p.netRate,
+      RateType.retail => effectivePtr(p),
+      RateType.pts => effectivePts(p),
       RateType.custom => mrp > 0 ? mrp : p.mrp,
     };
-    return v > 0 ? v : p.rateFor(t);
   }
 
   DateTime? get effectiveExpiry {
@@ -974,6 +990,7 @@ class OrderItem {
   final String hsn;
   final String mfg;
   final int shortQty;
+  final List<({String batchId, int qty})> alloc;
 
   const OrderItem({
     required this.productId,
@@ -993,6 +1010,7 @@ class OrderItem {
     this.hsn = '',
     this.mfg = '',
     this.shortQty = 0,
+    this.alloc = const [],
   });
 
   double get gross => qty * rate;
@@ -1039,6 +1057,10 @@ class OrderItem {
         hsn: _s(m['hsn']),
         mfg: _s(m['mfg']),
         shortQty: _i(m['shortQty']),
+        alloc: [
+          for (final a in (m['alloc'] as List? ?? const []).whereType<Map>())
+            if (_s(a['batchId']).isNotEmpty && _i(a['qty']) > 0) (batchId: _s(a['batchId']), qty: _i(a['qty'])),
+        ],
       );
 
   Map<String, dynamic> toMap() => {
@@ -1119,6 +1141,7 @@ class SalesOrder {
   final String remarks;
   final String scheme;
   final String source;
+  final bool isReturn;
   final List<OrderEvent> timeline;
   final String transport;
   final String lrNo;
@@ -1150,6 +1173,7 @@ class SalesOrder {
     required this.remarks,
     this.scheme = '',
     this.source = '',
+    this.isReturn = false,
     this.timeline = const [],
     this.transport = '',
     this.lrNo = '',
@@ -1174,6 +1198,9 @@ class SalesOrder {
   }
 
   String get invoiceNo => billNo.isNotEmpty ? billNo : '#$orderNo';
+
+  /// True when [user] is only assigned as delivery salesman for another salesman's party/order.
+  bool isDeliveryOnlyFor(AppUser? user) => user != null && !user.canSeeAll && deliveryMrId == user.id && mrId != user.id;
 
   double get roundedTotal {
     if (roundOff.abs() >= 0.005 || total == total.roundToDouble()) return total.roundToDouble();
@@ -1212,6 +1239,7 @@ class SalesOrder {
       remarks: _s(m['remarks']),
       scheme: _s(m['scheme']),
       source: _s(m['source']),
+      isReturn: m['isReturn'] == true || _s(m['billNo']).startsWith('SR-'),
       timeline: ((m['timeline'] as List?) ?? const []).whereType<Map>().map((e) => OrderEvent.fromMap(Map<String, dynamic>.from(e))).toList(),
       transport: _s(m['transport']),
       lrNo: _s(m['lrNo']),

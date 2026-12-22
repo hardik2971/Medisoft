@@ -245,14 +245,52 @@ export function BillBatchModal({ order, busy, onClose, onConfirm }: {
     return items.map((it) => {
       let rem = (Number(it.qty) || 0) + (Number(it.free) || 0);
       const map: Record<string, number> = {};
-      for (const b of batchesByProd.get(String(it.productId)) ?? []) {
+      const prodBatches = batchesByProd.get(String(it.productId)) ?? [];
+      const batchMap = new Map(prodBatches.map((b) => [b.id, b]));
+
+      // 1) Honor explicit batch allocations (`it.alloc`) if already picked on the order.
+      if (Array.isArray(it.alloc) && it.alloc.length > 0) {
+        for (const a of it.alloc as Doc[]) {
+          if (rem <= 0) break;
+          const bid = String(a.batchId ?? "");
+          const qWant = Math.min(rem, Math.max(0, Math.floor(Number(a.qty) || 0)));
+          if (!bid || qWant <= 0 || !batchMap.has(bid)) continue;
+          map[bid] = (map[bid] ?? 0) + qWant;
+          taken.set(bid, (taken.get(bid) ?? 0) + qWant);
+          rem -= qWant;
+        }
+      } else if (it.batchId && batchMap.has(String(it.batchId))) {
+        // 2) Honor pre-selected single batch (`it.batchId`) first before falling back to FIFO.
+        const bid = String(it.batchId);
+        const b = batchMap.get(bid)!;
+        if (batchExpiryMs(b) >= now) {
+          const avail = (Number(b.stock) || 0) - (taken.get(bid) ?? 0);
+          const q = avail > 0 ? Math.min(avail, rem) : 0;
+          if (q > 0) {
+            map[bid] = q;
+            taken.set(bid, (taken.get(bid) ?? 0) + q);
+            rem -= q;
+          } else if (prodBatches.length === 1 || avail <= 0) {
+            // If user explicitly chose this batch even with 0 stock, keep it pre-selected unless other stock exists.
+            const hasPositiveAlt = prodBatches.some((x) => x.id !== bid && batchExpiryMs(x) >= now && (Number(x.stock) || 0) - (taken.get(x.id) ?? 0) > 0);
+            if (!hasPositiveAlt) {
+              map[bid] = rem;
+              taken.set(bid, (taken.get(bid) ?? 0) + rem);
+              rem = 0;
+            }
+          }
+        }
+      }
+
+      // 3) Spill any remaining qty to nearest-expiry FIFO batches.
+      for (const b of prodBatches) {
         if (rem <= 0) break;
         if (batchExpiryMs(b) < now) continue;
         const avail = (Number(b.stock) || 0) - (taken.get(b.id) ?? 0);
         if (avail <= 0) continue;
         const q = Math.min(avail, rem);
         if (q > 0) {
-          map[b.id] = q;
+          map[b.id] = (map[b.id] ?? 0) + q;
           taken.set(b.id, (taken.get(b.id) ?? 0) + q);
           rem -= q;
         }

@@ -28,10 +28,14 @@ interface Props<T> {
   toolbar?: ReactNode;
   initialSort?: { key: string; dir: "asc" | "desc" };
   footer?: (rows: T[]) => ReactNode;
+  selectedIds?: Set<string>;
+  onToggleSelect?: (row: T) => void;
+  onToggleSelectAll?: (visibleRows: T[], checked: boolean) => void;
+  isSelectable?: (row: T) => boolean;
 }
 
 /** Client-side table: instant search across all columns, sort, paging, CSV export. */
-export function DataTable<T extends Record<string, any>>({ rows, columns, onRowClick, onRowEnter, pageSize = 25, searchPlaceholder = "Search…", exportName, toolbar, initialSort, footer }: Props<T>) {
+export function DataTable<T extends Record<string, any>>({ rows, columns, onRowClick, onRowEnter, pageSize = 25, searchPlaceholder = "Search…", exportName, toolbar, initialSort, footer, selectedIds, onToggleSelect, onToggleSelectAll, isSelectable }: Props<T>) {
   const [q, setQ] = useState("");
   const [sort, setSort] = useState(initialSort ?? null);
   const [page, setPage] = useState(0);
@@ -104,6 +108,23 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
         <table className="w-full border-separate border-spacing-0">
           <thead>
             <tr>
+              {onToggleSelect && (
+                <th className="th w-9 text-center">
+                  {onToggleSelectAll && (() => {
+                    const selectable = slice.filter((r) => !isSelectable || isSelectable(r));
+                    const allChecked = selectable.length > 0 && selectable.every((r) => selectedIds?.has(String(r.id)));
+                    return (
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible rows"
+                        checked={allChecked}
+                        onChange={(e) => onToggleSelectAll(selectable, e.target.checked)}
+                        className="size-4 cursor-pointer accent-emerald-600"
+                      />
+                    );
+                  })()}
+                </th>
+              )}
               {columns.map((c) => (
                 <th
                   key={c.key}
@@ -129,7 +150,7 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
           <tbody>
             {!rows &&
               Array.from({ length: 8 }).map((_, i) => (
-                <tr key={i}>{columns.map((c) => <td key={c.key} className="td"><Skeleton className="h-4 w-full max-w-40" /></td>)}</tr>
+                <tr key={i}>{onToggleSelect && <td className="td w-9" />}{columns.map((c) => <td key={c.key} className="td"><Skeleton className="h-4 w-full max-w-40" /></td>)}</tr>
               ))}
             {slice.map((r, i) => (
               <motion.tr
@@ -161,10 +182,24 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
                 }}
                 className={clsx(
                   "transition-colors hover:bg-emerald-50/80 focus:outline-none",
+                  selectedIds?.has(String(r.id)) && "bg-emerald-50/70",
                   activeRow === i && "bg-emerald-200/80 text-emerald-950 ring-1 ring-inset ring-emerald-500/70 hover:bg-emerald-200/90 focus:bg-emerald-200/90",
                   onRowClick && "cursor-pointer",
                 )}
               >
+                {onToggleSelect && (
+                  <td className="td w-9 text-center" onClick={(e) => e.stopPropagation()}>
+                    {(!isSelectable || isSelectable(r)) && (
+                      <input
+                        type="checkbox"
+                        aria-label="Select row"
+                        checked={!!selectedIds?.has(String(r.id))}
+                        onChange={() => onToggleSelect(r)}
+                        className="size-4 cursor-pointer accent-emerald-600"
+                      />
+                    )}
+                  </td>
+                )}
                 {columns.map((c) => (
                   <td key={c.key} className={clsx("td", c.align === "right" && "text-right tabular-nums", c.align === "center" && "text-center")}>
                     {c.render ? c.render(r) : String(val(c, r) ?? "—")}

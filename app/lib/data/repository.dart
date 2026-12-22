@@ -364,6 +364,20 @@ class Repo {
           if (entries.isNotEmpty) map[pid] = entries;
         }
       }
+      if (map.isEmpty) {
+        final os = await _orders.where('partyId', isEqualTo: partyId).orderBy('createdAt', descending: true).limit(30).get();
+        for (final od in os.docs) {
+          final o = SalesOrder.fromDoc(od);
+          if (o.status == OrderStatus.cancelled) continue;
+          for (final it in o.items) {
+            if (it.productId.isEmpty || it.rate <= 0) continue;
+            final list = map.putIfAbsent(it.productId, () => []);
+            if (list.length < 5) {
+              list.add(ProductHistoryEntry(orderId: o.id, orderNo: o.orderNo, date: o.createdAt, qty: it.qty, free: it.free, rate: it.rate));
+            }
+          }
+        }
+      }
     } catch (_) {
       // Fall back cleanly to per-product queries.
     }

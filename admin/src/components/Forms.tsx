@@ -953,7 +953,9 @@ interface Line {
   discPct: number;
   gstPct?: number;
   rate?: number;
+  savedRate?: number;
   customRate?: boolean;
+  freeCustom?: boolean;
   ptrToNet?: boolean;
   batchId?: string;
   alloc?: Array<{ batchId: string; qty: number }>;
@@ -972,7 +974,8 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     [settingsQ.data],
   );
   const startDraft = preset.draft as OrderDraft | undefined;
-  const draftIdRef = useRef<string>(startDraft?.id || `draft-${Date.now()}`);
+  const initPartyId = initial?.partyId ?? startDraft?.partyId ?? preset.partyId ?? "";
+  const draftIdRef = useRef<string>(startDraft?.id || (initPartyId ? `draft_${initPartyId}` : `draft-${Date.now()}`));
   const [drafts, setDrafts] = useState<OrderDraft[]>(() => loadOrderDrafts());
   const [partyId, setPartyId] = useState<string>(initial?.partyId ?? startDraft?.partyId ?? preset.partyId ?? "");
   const [mrId, setMrId] = useState<string>(initial?.mrId ?? startDraft?.mrId ?? "");
@@ -990,6 +993,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const isEditingSold = !!initial && ["billed", "ready", "dispatched", "delivered"].includes(String(initial.status));
   const canPickBatch = isEditingSold || isPendingOrder || (!initial && directBill);
   const [splitEditIdx, setSplitEditIdx] = useState<number | null>(null);
+  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [lines, setLines] = useState<Line[]>(() =>
     initial
       ? (initial.items ?? []).map((i: Doc) => ({
@@ -999,7 +1003,9 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           discPct: i.discPct ?? 0,
           gstPct: i.gstPct != null ? Number(i.gstPct) : undefined,
           rate: i.customRate || initial?.rateType === "custom" ? Number(i.rate) || undefined : undefined,
+          savedRate: Number(i.rate) > 0 ? Number(i.rate) : undefined,
           customRate: !!i.customRate || initial?.rateType === "custom",
+          freeCustom: (Number(i.free) || 0) > 0,
           ptrToNet: !!i.ptrToNet,
           batchId: i.batchId || (Array.isArray(i.alloc) && i.alloc[0]?.batchId ? String(i.alloc[0].batchId) : undefined),
           alloc: Array.isArray(i.alloc) && i.alloc.length > 0
@@ -1058,7 +1064,22 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     setDrPast([]);
     setExtraHist({});
     if (!partyId) return;
-    if (!initial && !startDraft && party) { setMrId(party.mrId || ""); setRateType(["retail", "pts"].includes(party.rateType) ? party.rateType : "net"); setPtrToNet(false); }
+    if (!initial && !startDraft && party) {
+      draftIdRef.current = `draft_${party.id}`;
+      const existingPartyDraft = loadOrderDrafts().find((d) => d.partyId === party.id);
+      if (existingPartyDraft && lines.length === 0 && existingPartyDraft.lines.length > 0) {
+        draftIdRef.current = existingPartyDraft.id;
+        setMrId(existingPartyDraft.mrId || party.mrId || "");
+        setRateType(["retail", "pts"].includes(existingPartyDraft.rateType) ? existingPartyDraft.rateType : "net");
+        setPtrToNet(existingPartyDraft.ptrToNet);
+        setRemarks(existingPartyDraft.remarks);
+        setLines(existingPartyDraft.lines);
+      } else {
+        setMrId(party.mrId || "");
+        setRateType(["retail", "pts"].includes(party.rateType) ? party.rateType : "net");
+        setPtrToNet(false);
+      }
+    }
     getDocs(query(collection(db, "partyProductHistory"), where("partyId", "==", partyId), orderBy("lastDate", "desc"), limit(1000)))
       .then((s) => setPast(s.docs.map((x) => ({ id: x.id, ...x.data() }))))
       .catch(() => setPast([]));
@@ -1154,21 +1175,39 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const schFree = sch ? Number(sch[2]) : 0;
   const schemeFree = (qty: number) => (ptrToNet ? 0 : schBuy > 0 && qty >= schBuy ? Math.floor(qty / schBuy) * schFree : 0);
   const schemeProportionalRate = (base: number) => (schBuy > 0 && base > 0 ? r2((base * schBuy) / (schBuy + schFree)) : base);
-  const ptrAdjustedNet = (p?: Doc) => {
-    const ptr = Number(p?.ptr) || 0;
+  const batchRateInfo = (p?: Doc, batchId?: string) => {
+    const batches = p ? (batchesByProd.get(p.id) ?? []) : [];
+    const selectedBatch = batchId ? batches.find((b) => b.id === batchId) : undefined;
+    const latestActiveBatch = [...batches]
+      .filter((b) => Number(b.stock) > 0 && batchExpiryMs(b) >= Date.now())
+      .sort((a, b) => (toDate(b.createdAt)?.getTime() ?? 0) - (toDate(a.createdAt)?.getTime() ?? 0) || batchExpiryMs(a) - batchExpiryMs(b))[0];
+    const refBatch = selectedBatch ?? latestActiveBatch;
+    const mrp = Number(refBatch?.mrp) || Number(p?.mrp) || 0;
+    const rm = Number(p?.retailMarginPct) || 0;
+    const ptr = Number(refBatch?.ptr) || (mrp > 0 && rm > 0 ? r2(mrp * (1 - rm / 100)) : 0) || Number(p?.ptr) || 0;
+    const wm = Number(p?.wholesaleMarginPct) || 0;
+    const pts = Number(refBatch?.pts) || (ptr > 0 && wm > 0 ? r2(ptr * (1 - wm / 100)) : 0) || Number(p?.pts) || 0;
+    const netRate = Number(refBatch?.netRate) || Number(p?.netRate) || 0;
+    return { mrp, ptr, pts, netRate };
+  };
+
+  const ptrAdjustedNet = (p?: Doc, batchId?: string) => {
+    const { ptr } = batchRateInfo(p, batchId);
     if (!schBuy || ptr <= 0) return 0;
     return r2((ptr * schBuy) / (schBuy + schFree));
   };
-  const rateOf = (p?: Doc) => {
-    if (ptrToNet) return ptrAdjustedNet(p) || Number(p?.netRate) || 0;
+  const rateOf = (p?: Doc, batchId?: string) => {
+    const r = batchRateInfo(p, batchId);
+    if (ptrToNet) return ptrAdjustedNet(p, batchId) || r.netRate;
     if (rateType === "custom") return p ? defaultNewRate(p.id) : 0;
-    return Number(rateType === "net" ? p?.netRate : rateType === "pts" ? p?.pts : p?.ptr) || 0;
+    return Number(rateType === "net" ? r.netRate : rateType === "pts" ? r.pts : r.ptr) || 0;
   };
   const lineRateOf = (l: Line) => {
     const p = prodMap.get(l.productId);
     if (l.customRate || rateType === "custom") return l.rate ?? defaultNewRate(l.productId);
-    if (ptrToNet || l.ptrToNet) return ptrAdjustedNet(p) || Number(p?.netRate) || 0;
-    const base = rateOf(p);
+    if (l.savedRate != null && l.savedRate > 0) return l.savedRate;
+    if (ptrToNet || l.ptrToNet) return ptrAdjustedNet(p, l.batchId) || batchRateInfo(p, l.batchId).netRate;
+    const base = rateOf(p, l.batchId);
     if (schBuy > 0 && l.qty < schBuy) return schemeProportionalRate(base);
     return base;
   };
@@ -1188,8 +1227,10 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     () =>
       filteredSaleProducts.map((p) => {
         const lr = lastRateInfo(p.id);
-        const mrpVal = Number(p.mrp) || 0;
-        const rateTag = lr.from === "last" && lr.rate > 0
+        const br = batchRateInfo(p);
+        const mrpVal = br.mrp || Number(p.mrp) || 0;
+        const allowLastRate = rateType !== "retail" && rateType !== "pts";
+        const rateTag = allowLastRate && lr.from === "last" && lr.rate > 0
           ? `Prev ${inr(lr.rate)}`
           : `${ptrToNet ? "Net (sch.)" : (RATE_LABEL[rateType] ?? "Net")} ${inr(rateOf(p))}`;
         return {
@@ -1209,14 +1250,22 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   };
   const calc = (l: Line) => {
     const gross = l.qty * lineRateOf(l);
-    const taxable = gross - (gross * l.discPct) / 100;
-    return { taxable, gst: (taxable * lineGstOf(l)) / 100 };
+    const disc = (gross * l.discPct) / 100;
+    const taxable = gross - disc;
+    return { gross, disc, taxable, gst: (taxable * lineGstOf(l)) / 100 };
   };
-  const totals = lines.reduce((a, l) => { const c = calc(l); return { taxable: a.taxable + c.taxable, gst: a.gst + c.gst }; }, { taxable: 0, gst: 0 });
+  const totals = lines.reduce(
+    (a, l) => {
+      const c = calc(l);
+      return { gross: a.gross + c.gross, discount: a.discount + c.disc, taxable: a.taxable + c.taxable, gst: a.gst + c.gst };
+    },
+    { gross: 0, discount: 0, taxable: 0, gst: 0 },
+  );
 
   // Auto-save draft whenever a new order has party & items so accidental Back/Close never loses it.
   useEffect(() => {
     if (initial || !partyId || lines.length === 0) return;
+    draftIdRef.current = `draft_${partyId}`;
     saveOrderDraft({
       id: draftIdRef.current,
       partyId,
@@ -1238,13 +1287,14 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     if (!prod || !isProductSaleAllowed(prod, saleControls, mrId || undefined)) {
       return setErr(`${prod?.name ?? "Product"} is blocked or not enabled for sale.`);
     }
-    let prev = lastRateInfo(productId);
-    if (prev.from !== "last") {
+    const preferStandardRate = rateType === "retail" || rateType === "pts";
+    let prev = preferStandardRate ? { rate: 0, from: "mrp" as const } : lastRateInfo(productId);
+    if (!preferStandardRate && prev.from !== "last") {
       const fetched = await fetchDirectHistory(productId);
       const r = Number(fetched?.entries?.[0]?.rate) || 0;
       if (r > 0) prev = { rate: r, from: "last" as const };
     }
-    const hasPrev = prev.from === "last" && prev.rate > 0;
+    const hasPrev = !preferStandardRate && prev.from === "last" && prev.rate > 0;
     const isCustom = hasPrev || rateType === "custom";
     const nr = isCustom ? (hasPrev ? prev.rate : defaultNewRate(productId)) : undefined;
     const effFree = ptrToNet && !hasPrev ? 0 : Math.max(free, schemeFree(qty));
@@ -1252,21 +1302,22 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     setLines((ls) => {
       const idx = ls.findIndex((l) => l.productId === productId);
       const nextLine: Line = idx >= 0
-        ? { ...ls[idx], qty, free: usePtrToNet ? 0 : free, ...(hasPrev && !ls[idx].customRate ? { customRate: true, rate: prev.rate, ptrToNet: false } : {}) }
-        : { productId, qty, free: effFree, discPct: Number(party?.discountPct) || 0, gstPct: prod.gstPct != null ? Number(prod.gstPct) : 5, customRate: isCustom, rate: nr, ptrToNet: usePtrToNet };
+        ? { ...ls[idx], qty, free: usePtrToNet ? 0 : (free > 0 ? free : ls[idx].free), freeCustom: free > 0 || ls[idx].freeCustom, ...(hasPrev && !ls[idx].customRate ? { customRate: true, rate: prev.rate, ptrToNet: false } : {}) }
+        : { productId, qty, free: effFree, freeCustom: free > 0 && schBuy === 0, discPct: Number(party?.discountPct) || 0, gstPct: prod.gstPct != null ? Number(prod.gstPct) : 5, customRate: isCustom, rate: nr, ptrToNet: usePtrToNet };
       return [nextLine, ...ls.filter((l) => l.productId !== productId)];
     });
+    setSelectedIdx(0);
     setPicker("");
   };
   const togglePtrToNet = (on: boolean) => {
     setPtrToNet(on);
     if (on) {
       setRateType("net");
-      setLines((ls) => ls.map((l) => (l.customRate ? l : { ...l, free: 0, ptrToNet: true })));
+      setLines((ls) => ls.map((l) => (l.customRate ? l : { ...l, savedRate: undefined, free: 0, ptrToNet: true })));
     } else {
       setRateType(party?.rateType === "pts" ? "pts" : "retail");
       const rawSch = sch ? (qty: number) => Math.floor(qty / Number(sch[1])) * Number(sch[2]) : () => 0;
-      setLines((ls) => ls.map((l) => (l.customRate ? l : { ...l, ptrToNet: false, free: Math.max(l.free, rawSch(l.qty)) })));
+      setLines((ls) => ls.map((l) => (l.customRate ? l : { ...l, savedRate: undefined, ptrToNet: false, free: Math.max(l.free, rawSch(l.qty)) })));
     }
   };
   const resumeDraft = (d: OrderDraft) => {
@@ -1282,10 +1333,11 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const set = (i: number, k: "qty" | "free" | "discPct", v: number) => setLines((ls) => ls.map((l, j) => {
     if (j !== i) return l;
     if (k === "qty") {
-      const nextFree = ptrToNet ? 0 : (schBuy > 0 && v < schBuy && !l.customRate && rateType !== "custom" ? 0 : schemeFree(v));
+      const useScheme = schBuy > 0 && !ptrToNet && !l.freeCustom && !l.customRate && rateType !== "custom";
+      const nextFree = ptrToNet ? 0 : (useScheme ? (v < schBuy ? 0 : schemeFree(v)) : l.free);
       return { ...l, qty: v, qtyStr: undefined, free: nextFree, freeStr: undefined, alloc: undefined };
     }
-    return { ...l, [k]: v, ...(k === "free" ? { freeStr: undefined, alloc: undefined } : { discStr: undefined }) };
+    return { ...l, [k]: v, ...(k === "free" ? { freeStr: undefined, freeCustom: true, alloc: undefined } : { discStr: undefined }) };
   }));
   const setRaw = (i: number, key: "qtyStr" | "freeStr" | "discStr" | "rateStr", raw: string) => {
     setLines((ls) => ls.map((l, j) => {
@@ -1294,27 +1346,28 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
         const parsed = Number(raw);
         if (raw.trim() === "" || !Number.isFinite(parsed) || parsed <= 0) return { ...l, qtyStr: raw };
         const q = Math.floor(parsed);
-        const nextFree = ptrToNet ? 0 : (schBuy > 0 && q < schBuy && !l.customRate && rateType !== "custom" ? 0 : schemeFree(q));
+        const useScheme = schBuy > 0 && !ptrToNet && !l.freeCustom && !l.customRate && rateType !== "custom";
+        const nextFree = ptrToNet ? 0 : (useScheme ? (q < schBuy ? 0 : schemeFree(q)) : l.free);
         return { ...l, qty: q, qtyStr: raw, free: nextFree, freeStr: undefined, alloc: undefined };
       }
       if (key === "freeStr") {
         const parsed = Math.max(0, Math.floor(Number(raw) || 0));
-        return { ...l, free: raw.trim() === "" ? 0 : parsed, freeStr: raw, alloc: undefined };
+        return { ...l, free: raw.trim() === "" ? 0 : parsed, freeStr: raw, freeCustom: true, alloc: undefined };
       }
       if (key === "discStr") {
         const parsed = Math.min(100, Math.max(0, Number(raw) || 0));
         return { ...l, discPct: raw.trim() === "" ? 0 : parsed, discStr: raw };
       }
       const parsed = Math.max(0, Number(raw) || 0);
-      return { ...l, customRate: true, rate: raw.trim() === "" ? 0 : parsed, rateStr: raw };
+      return { ...l, customRate: true, savedRate: undefined, rate: raw.trim() === "" ? 0 : parsed, rateStr: raw };
     }));
   };
   const applyHistory = (i: number, e: Doc) => {
     const r = Number(e.rate) || 0;
-    setLines((ls) => ls.map((l, j) => (j === i ? { ...l, qty: Number(e.qty) || 1, free: Number(e.free) || 0, qtyStr: undefined, freeStr: undefined, rateStr: undefined, ...(r > 0 ? { customRate: true, rate: r } : {}) } : l)));
+    setLines((ls) => ls.map((l, j) => (j === i ? { ...l, qty: Number(e.qty) || 1, free: Number(e.free) || 0, freeCustom: (Number(e.free) || 0) > 0, qtyStr: undefined, freeStr: undefined, rateStr: undefined, ...(r > 0 ? { customRate: true, savedRate: undefined, rate: r } : {}) } : l)));
   };
   const setLineCustomRate = (i: number, on: boolean, rate?: number) =>
-    setLines((ls) => ls.map((l, j) => (j === i ? { ...l, customRate: on, rate: on ? (rate ?? l.rate ?? defaultNewRate(l.productId)) : undefined, rateStr: undefined } : l)));
+    setLines((ls) => ls.map((l, j) => (j === i ? { ...l, customRate: on, savedRate: undefined, rate: on ? (rate ?? l.rate ?? defaultNewRate(l.productId)) : undefined, rateStr: undefined } : l)));
 
   const submit = async (andGenerateBill = false) => {
     if (!partyId) return setErr("Select a party.");
@@ -1323,7 +1376,10 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     setBusy(true); setErr(null);
     try {
       const payloadItems = lines.map((l) => {
-        const useCustom = !!l.customRate || rateType === "custom";
+        const p = prodMap.get(l.productId);
+        const stdRate = rateOf(p, l.batchId);
+        const keepSavedRate = l.savedRate != null && l.savedRate > 0 && Math.abs(l.savedRate - stdRate) > 0.01;
+        const useCustom = !!l.customRate || rateType === "custom" || keepSavedRate;
         return {
           productId: l.productId,
           qty: Math.max(1, Number(l.qty) || 1),
@@ -1358,7 +1414,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
         const billed = await api<{ billNo?: string }>("setOrderStatus", { orderId: targetOrderId, status: "billed", allocations });
         finalBillNo = billed.billNo || `#${r.orderNo}`;
       }
-      if (!initial) deleteOrderDraft(draftIdRef.current);
+      if (!initial) deleteOrderDraft(draftIdRef.current, partyId);
       notifyChanged("orders", "parties", "products", "batches", "partyProductHistory");
       onDone(
         shouldBill
@@ -1446,13 +1502,14 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                 key={v}
                 role="radio"
                 aria-checked={!ptrToNet && rateType === v}
-                onClick={() => { setPtrToNet(false); setRateType(v); }}
+                onClick={() => { setPtrToNet(false); setRateType(v); setLines((ls) => ls.map((l) => ({ ...l, savedRate: undefined }))); }}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
                     e.preventDefault();
                     const nextIdx = (idx + (e.key === "ArrowRight" ? 1 : -1) + RATE_TYPES.length) % RATE_TYPES.length;
                     setPtrToNet(false);
                     setRateType(RATE_TYPES[nextIdx][0]);
+                    setLines((ls) => ls.map((l) => ({ ...l, savedRate: undefined })));
                     (e.currentTarget.parentElement?.children[nextIdx] as HTMLElement | undefined)?.focus();
                   }
                 }}
@@ -1552,7 +1609,8 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
               const h = histMap.get(l.productId);
               const c = calc(l);
               const stockShown = totalStockOf(p);
-              const mrpShown = Number(p?.mrp) || 0;
+              const br = batchRateInfo(p, l.batchId);
+              const mrpShown = br.mrp || Number(p?.mrp) || 0;
               const infoText = [
                 p?.packing,
                 `${l.customRate || rateType === "custom" ? "Prev" : ptrToNet || l.ptrToNet ? `Net (${party?.scheme})` : (RATE_LABEL[rateType] ?? "Net")} ${inr(lineRateOf(l))}`,
@@ -1561,8 +1619,21 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                 `Stk ${stockShown}`,
               ].filter(Boolean).join(" · ");
               const lineHistOpen = !!openLineHist[l.productId];
+              const isRowSelected = selectedIdx === i;
               return (
-                <motion.div key={`${l.productId}-${i}`} layout initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -16, height: 0 }} className="rounded-lg border border-line bg-white px-2.5 py-1.5 transition-colors focus-within:border-emerald-600 focus-within:bg-emerald-100/90">
+                <motion.div
+                  key={`${l.productId}-${i}`}
+                  layout
+                  initial={{ opacity: 0, x: 16 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -16, height: 0 }}
+                  onClick={() => setSelectedIdx(i)}
+                  onFocusCapture={() => setSelectedIdx(i)}
+                  className={clsx(
+                    "cursor-pointer rounded-lg border px-2.5 py-1.5 transition-colors focus-within:border-emerald-600 focus-within:bg-emerald-100/90",
+                    isRowSelected ? "border-emerald-600 bg-emerald-100/90 ring-1 ring-emerald-400" : "border-line bg-white hover:border-emerald-300",
+                  )}
+                >
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="min-w-[220px] flex-1">
                       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
@@ -1703,7 +1774,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                             <span className="font-bold text-sky-900">Batch:</span>
                             <select
                               value={l.batchId ?? ""}
-                              onChange={(e) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, batchId: e.target.value || undefined, alloc: undefined } : x)))}
+                              onChange={(e) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, batchId: e.target.value || undefined, savedRate: undefined, alloc: undefined } : x)))}
                               className="h-7 rounded-md border border-line bg-white px-2 text-xs font-semibold outline-none focus:border-brand-400"
                             >
                               <option value="">Auto (nearest expiry FIFO)</option>
@@ -1804,7 +1875,10 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           const netRounded = Math.round(rawTot);
           const roundOff = Math.round((netRounded - rawTot) * 100) / 100;
           return (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:col-span-7">
+            <div className={clsx("grid grid-cols-2 gap-2 lg:col-span-7", totals.discount > 0.005 ? "sm:grid-cols-5" : "sm:grid-cols-4")}>
+              {totals.discount > 0.005 && (
+                <div className="rounded-xl bg-amber-50 px-3 py-1.5"><div className="text-[10.5px] text-amber-800">Discount</div><div className="text-sm font-extrabold text-amber-900 tabular-nums">− {inr(totals.discount)}</div></div>
+              )}
               <div className="rounded-xl bg-slate-50 px-3 py-1.5"><div className="text-[10.5px] text-muted">Taxable</div><div className="text-sm font-extrabold tabular-nums">{inr(totals.taxable)}</div></div>
               <div className="rounded-xl bg-slate-50 px-3 py-1.5"><div className="text-[10.5px] text-muted">GST</div><div className="text-sm font-extrabold tabular-nums">{inr(totals.gst)}</div></div>
               <div className="rounded-xl bg-slate-50 px-3 py-1.5"><div className="text-[10.5px] text-muted">Round off</div><div className="text-sm font-extrabold tabular-nums">{roundOff > 0 ? `+${roundOff.toFixed(2)}` : roundOff.toFixed(2)}</div></div>
@@ -1823,7 +1897,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
               <span className="text-muted">{draftsOpen ? "▾" : "▸"}</span>
             </button>
             {lines.length > 0 && (
-              <button type="button" onClick={() => { deleteOrderDraft(draftIdRef.current); setLines([]); setRemarks(""); }} className="text-xs font-semibold text-rose-700 hover:underline">
+              <button type="button" onClick={() => { deleteOrderDraft(draftIdRef.current, partyId); setLines([]); setRemarks(""); }} className="text-xs font-semibold text-rose-700 hover:underline">
                 Discard current
               </button>
             )}

@@ -1,0 +1,308 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:neosoft_mr/core/theme/app_theme.dart';
+import 'package:neosoft_mr/data/models/models.dart';
+import 'package:neosoft_mr/data/providers.dart';
+import 'package:neosoft_mr/data/repository.dart';
+import 'package:neosoft_mr/features/orders/place_order_screen.dart';
+
+class _FakeRepo implements Repo {
+  _FakeRepo(this.histories);
+  final Map<String, List<ProductHistoryEntry>> histories;
+
+  @override
+  Future<Map<String, List<ProductHistoryEntry>>> allPartyProductHistories(
+    String partyId, {
+    List<String> doctorPartyIds = const [],
+  }) async =>
+      histories;
+
+  @override
+  Future<List<ProductHistoryEntry>> productHistory(
+    String partyId,
+    String productId, {
+    List<String> doctorPartyIds = const [],
+  }) async =>
+      histories[productId] ?? const [];
+
+  @override
+  Future<void> saveOrderDraft(OrderDraft d) async {}
+
+  @override
+  Future<void> deleteOrderDraft(String id) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  const ptrParty = Party(
+    id: 'party-1',
+    name: 'SHREEJI MEDICAL',
+    areaName: 'Surat',
+    mrId: 'mr-1',
+    mrName: 'Pradip',
+    rateType: RateType.retail,
+  );
+
+  const product = Product(
+    id: 'pr-1',
+    name: 'METHYPORT-LITE',
+    company: 'MEDIPORT PHARMA PVT LTD',
+    packing: '10x10',
+    mrp: 150,
+    ptr: 100,
+    pts: 90,
+    netRate: 80,
+    gstPct: 5,
+    retailMarginPct: 20,
+    stock: 40,
+  );
+
+  final batch1 = Batch(
+    id: 'b-1',
+    productId: 'pr-1',
+    productName: 'METHYPORT-LITE',
+    batchNo: 'B101',
+    expiryLabel: '12/27',
+    mrp: 150,
+    ptr: 105,
+    stock: 20,
+  );
+
+  final batch2 = Batch(
+    id: 'b-2',
+    productId: 'pr-1',
+    productName: 'METHYPORT-LITE',
+    batchNo: 'B202',
+    expiryLabel: '06/28',
+    mrp: 200,
+    ptr: 0, // Derived from MRP 200 * (1 - 20/100) = 160
+    stock: 20,
+  );
+
+  test('Batch effectivePtr computes direct PTR or derives from MRP and retailMarginPct', () {
+    expect(batch1.effectivePtr(product), 105);
+    expect(batch2.effectivePtr(product), 160);
+    expect(batch1.rateFor(RateType.retail, product), 105);
+    expect(batch2.rateFor(RateType.retail, product), 160);
+  });
+
+  testWidgets('Salesman does not see PTS, sees last history, and batch selection updates PTR', (tester) async {
+    const salesman = AppUser(
+      id: 'mr-1',
+      name: 'Pradip',
+      username: 'pradip',
+      email: 'pradip@test.com',
+      mobile: '',
+      role: UserRole.mr,
+      areaIds: [],
+      companyList: [],
+      active: true,
+    );
+
+    final fakeRepo = _FakeRepo({
+      'pr-1': [
+        ProductHistoryEntry(
+          orderId: 'o-1',
+          orderNo: 101,
+          date: DateTime(2026, 12, 10),
+          qty: 5,
+          free: 1,
+          rate: 95,
+        ),
+      ],
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          repoProvider.overrideWithValue(fakeRepo),
+          authStateProvider.overrideWith((ref) => Stream.value(null)),
+          currentUserProvider.overrideWith((ref) => Stream.value(salesman)),
+          partiesProvider.overrideWith((ref) => Stream.value([ptrParty])),
+          productsProvider.overrideWith((ref) => Stream.value([product])),
+          saleControlsProvider.overrideWith((ref) => Stream.value(const SaleControls())),
+          stockBatchesProvider.overrideWith((ref) => Stream.value([batch1, batch2])),
+          orderDraftsProvider.overrideWithValue(const []),
+          productBatchesProvider('pr-1').overrideWith((ref) => Stream.value([batch1, batch2])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const PlaceOrderScreen(partyId: 'party-1'),
+        ),
+      ),
+    );
+
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    // PTS segment hidden for salesman; Net rate & PTR visible.
+    expect(find.text('Net rate'), findsOneWidget);
+    expect(find.text('PTR'), findsOneWidget);
+    expect(find.text('PTS'), findsNothing);
+
+    // Product last history is displayed directly under the party card.
+    expect(find.textContaining('Product last history (1)'), findsOneWidget);
+    expect(find.textContaining('METHYPORT-LITE · 5+1 @ ₹95.00'), findsOneWidget);
+
+    // Tap the last history chip -> adds inline directly with NO qty/batch popup and NO purchase rate.
+    await tester.tap(find.textContaining('METHYPORT-LITE · 5+1 @ ₹95.00'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // Uses active batch B101's PTR (₹105) cleanly without showing batch chips or Pur rate on the order card.
+    expect(find.textContaining('PTR ₹105'), findsOneWidget);
+    expect(find.textContaining('B101'), findsNothing);
+    expect(find.textContaining('Pur ₹'), findsNothing);
+
+    // No modal Quantity dialog or bottom sheet popped up.
+    expect(find.text('Quantity'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('Admin user sees PTS segment on PlaceOrderScreen', (tester) async {
+    const admin = AppUser(
+      id: 'admin-1',
+      name: 'Admin',
+      username: 'admin',
+      email: 'admin@test.com',
+      mobile: '',
+      role: UserRole.admin,
+      areaIds: [],
+      companyList: [],
+      active: true,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          repoProvider.overrideWithValue(_FakeRepo(const {})),
+          authStateProvider.overrideWith((ref) => Stream.value(null)),
+          currentUserProvider.overrideWith((ref) => Stream.value(admin)),
+          partiesProvider.overrideWith((ref) => Stream.value([ptrParty])),
+          productsProvider.overrideWith((ref) => Stream.value([product])),
+          saleControlsProvider.overrideWith((ref) => Stream.value(const SaleControls())),
+          stockBatchesProvider.overrideWith((ref) => Stream.value([batch1, batch2])),
+          orderDraftsProvider.overrideWithValue(const []),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const PlaceOrderScreen(partyId: 'party-1'),
+        ),
+      ),
+    );
+
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.text('Net rate'), findsOneWidget);
+    expect(find.text('PTR'), findsOneWidget);
+    expect(find.text('PTS'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  test('Only one draft per party is kept in orderDraftsProvider', () async {
+    final container = ProviderContainer(
+      overrides: [
+        repoProvider.overrideWithValue(_FakeRepo(const {})),
+        authStateProvider.overrideWith((ref) => Stream.value(null)),
+        remoteOrderDraftsProvider.overrideWith((ref) => Stream.value([
+              OrderDraft(
+                id: 'old-p1',
+                partyId: 'party-1',
+                partyName: 'SHREEJI MEDICAL',
+                mrId: 'mr-1',
+                items: const [OrderItem(productId: 'pr-1', productName: 'ITEM A', qty: 1, rate: 10, gstPct: 5)],
+                updatedAt: DateTime(2026, 12, 20),
+              ),
+              OrderDraft(
+                id: 'remote-p2',
+                partyId: 'party-2',
+                partyName: 'OMKAR MEDICAL',
+                mrId: 'mr-1',
+                items: const [OrderItem(productId: 'pr-2', productName: 'ITEM B', qty: 2, rate: 20, gstPct: 5)],
+                updatedAt: DateTime(2026, 12, 21),
+              ),
+            ])),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(remoteOrderDraftsProvider.future);
+    final notifier = container.read(localOrderDraftsProvider.notifier);
+    notifier.upsert(OrderDraft(
+      id: 'new-p1',
+      partyId: 'party-1',
+      partyName: 'SHREEJI MEDICAL',
+      mrId: 'mr-1',
+      items: const [OrderItem(productId: 'pr-1', productName: 'ITEM A', qty: 5, rate: 10, gstPct: 5)],
+      updatedAt: DateTime(2026, 12, 22),
+    ));
+
+    final drafts = container.read(orderDraftsProvider);
+    expect(drafts.length, 2);
+    expect(drafts.where((d) => d.partyId == 'party-1').single.id, 'new-p1');
+    expect(drafts.where((d) => d.partyId == 'party-2').single.id, 'remote-p2');
+  });
+
+  testWidgets('New order auto-opens Select party with focus, then Add product after party selection', (tester) async {
+    const salesman = AppUser(
+      id: 'mr-1',
+      name: 'Pradip',
+      username: 'pradip',
+      email: 'pradip@test.com',
+      mobile: '',
+      role: UserRole.mr,
+      areaIds: [],
+      companyList: [],
+      active: true,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          repoProvider.overrideWithValue(_FakeRepo(const {})),
+          authStateProvider.overrideWith((ref) => Stream.value(null)),
+          currentUserProvider.overrideWith((ref) => Stream.value(salesman)),
+          partiesProvider.overrideWith((ref) => Stream.value([ptrParty])),
+          productsProvider.overrideWith((ref) => Stream.value([product])),
+          saleControlsProvider.overrideWith((ref) => Stream.value(const SaleControls())),
+          stockBatchesProvider.overrideWith((ref) => Stream.value([batch1])),
+          orderDraftsProvider.overrideWithValue(const []),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const PlaceOrderScreen(),
+        ),
+      ),
+    );
+
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // Party picker opened automatically and search field has autofocus.
+    expect(find.text('Select party'), findsAtLeastNWidgets(2));
+    final partySearch = tester.widget<TextField>(find.byType(TextField).first);
+    expect(partySearch.autofocus, isTrue);
+
+    // Selecting a party immediately opens Add product picker with autofocus.
+    await tester.tap(find.text('SHREEJI MEDICAL').last);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('Add product'), findsAtLeastNWidgets(2));
+    final prodSearch = tester.widget<TextField>(find.byType(TextField).first);
+    expect(prodSearch.autofocus, isTrue);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+}

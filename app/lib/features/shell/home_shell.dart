@@ -13,6 +13,7 @@ class HomeShell extends StatelessWidget {
     (Icons.space_dashboard_outlined, Icons.space_dashboard_rounded, 'Home'),
     (Icons.medical_services_outlined, Icons.medical_services_rounded, 'Doctors'),
     (Icons.receipt_long_outlined, Icons.receipt_long_rounded, 'Orders'),
+    (Icons.local_shipping_outlined, Icons.local_shipping_rounded, 'Delivery'),
     (Icons.storefront_outlined, Icons.storefront_rounded, 'Parties'),
     (Icons.grid_view_outlined, Icons.grid_view_rounded, 'More'),
   ];
@@ -50,7 +51,7 @@ class HomeShell extends StatelessWidget {
                           children: [
                             AnimatedContainer(
                               duration: const Duration(milliseconds: 200),
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                               decoration: BoxDecoration(
                                 color: sel ? AppColors.primarySoft : Colors.transparent,
                                 borderRadius: BorderRadius.circular(10),

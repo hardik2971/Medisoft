@@ -71,7 +71,8 @@ final routerProvider = Provider<GoRouter>((ref) {
         branches: [
           StatefulShellBranch(routes: [GoRoute(path: '/home', pageBuilder: (c, s) => fadeThroughPage(s, const DashboardScreen()))]),
           StatefulShellBranch(routes: [GoRoute(path: '/doctors', pageBuilder: (c, s) => fadeThroughPage(s, const DoctorsScreen()))]),
-          StatefulShellBranch(routes: [GoRoute(path: '/orders', pageBuilder: (c, s) => fadeThroughPage(s, const OrdersScreen()))]),
+          StatefulShellBranch(routes: [GoRoute(path: '/orders', pageBuilder: (c, s) => fadeThroughPage(s, const OrdersScreen(mode: OrdersViewMode.orders)))]),
+          StatefulShellBranch(routes: [GoRoute(path: '/delivery', pageBuilder: (c, s) => fadeThroughPage(s, const OrdersScreen(mode: OrdersViewMode.delivery)))]),
           StatefulShellBranch(routes: [GoRoute(path: '/parties', pageBuilder: (c, s) => fadeThroughPage(s, const PartiesScreen()))]),
           StatefulShellBranch(routes: [GoRoute(path: '/more', pageBuilder: (c, s) => fadeThroughPage(s, const MoreScreen()))]),
         ],

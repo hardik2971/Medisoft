@@ -532,13 +532,15 @@ class PickerField extends StatelessWidget {
 }
 
 class SearchBox extends StatelessWidget {
-  const SearchBox({super.key, required this.onChanged, this.hint = 'Search'});
+  const SearchBox({super.key, required this.onChanged, this.hint = 'Search', this.autofocus = false});
   final ValueChanged<String> onChanged;
   final String hint;
+  final bool autofocus;
   @override
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
         child: TextField(
+          autofocus: autofocus,
           onChanged: onChanged,
           style: const TextStyle(fontSize: 13.5),
           decoration: InputDecoration(
@@ -719,20 +721,21 @@ class _DateFieldState extends State<DateField> {
 }
 
 /// Generic searchable bottom-sheet picker.
-Future<T?> showPickerSheet<T>(BuildContext context, {required String title, required List<T> items, required String Function(T) label, String Function(T)? subtitle}) {
+Future<T?> showPickerSheet<T>(BuildContext context, {required String title, required List<T> items, required String Function(T) label, String Function(T)? subtitle, bool autofocus = false}) {
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: true,
-    builder: (ctx) => _PickerSheet<T>(title: title, items: items, label: label, subtitle: subtitle),
+    builder: (ctx) => _PickerSheet<T>(title: title, items: items, label: label, subtitle: subtitle, autofocus: autofocus),
   );
 }
 
 class _PickerSheet<T> extends StatefulWidget {
-  const _PickerSheet({required this.title, required this.items, required this.label, this.subtitle});
+  const _PickerSheet({required this.title, required this.items, required this.label, this.subtitle, this.autofocus = false});
   final String title;
   final List<T> items;
   final String Function(T) label;
   final String Function(T)? subtitle;
+  final bool autofocus;
   @override
   State<_PickerSheet<T>> createState() => _PickerSheetState<T>();
 }
@@ -742,28 +745,34 @@ class _PickerSheetState<T> extends State<_PickerSheet<T>> {
   @override
   Widget build(BuildContext context) {
     final list = widget.items.where((e) => widget.label(e).toLowerCase().contains(q.toLowerCase())).toList();
-    return SizedBox(
-      height: MediaQuery.sizeOf(context).height * 0.78,
-      child: Column(
-        children: [
-          Text(widget.title, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
-          const SizedBox(height: 8),
-          SearchBox(onChanged: (v) => setState(() => q = v)),
-          Expanded(
-            child: list.isEmpty
-                ? const EmptyState(icon: Icons.search_off_rounded, title: 'Nothing found')
-                : ListView.separated(
-                    itemCount: list.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (_, i) => ListTile(
-                      leading: Avatar(name: widget.label(list[i]), size: 36, gradient: AppColors.primaryGradient),
-                      title: Text(widget.label(list[i]), style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                      subtitle: widget.subtitle == null ? null : Text(widget.subtitle!(list[i]), style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
-                      onTap: () => Navigator.pop(context, list[i]),
+    final viewH = MediaQuery.sizeOf(context).height;
+    final kbH = MediaQuery.viewInsetsOf(context).bottom;
+    final sheetH = (viewH - kbH - 48).clamp(220.0, viewH * 0.78);
+    return Padding(
+      padding: EdgeInsets.only(bottom: kbH),
+      child: SizedBox(
+        height: sheetH,
+        child: Column(
+          children: [
+            Text(widget.title, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 8),
+            SearchBox(autofocus: widget.autofocus, onChanged: (v) => setState(() => q = v)),
+            Expanded(
+              child: list.isEmpty
+                  ? const EmptyState(icon: Icons.search_off_rounded, title: 'Nothing found')
+                  : ListView.separated(
+                      itemCount: list.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (_, i) => ListTile(
+                        leading: Avatar(name: widget.label(list[i]), size: 36, gradient: AppColors.primaryGradient),
+                        title: Text(widget.label(list[i]), style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                        subtitle: widget.subtitle == null ? null : Text(widget.subtitle!(list[i]), style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                        onTap: () => Navigator.pop(context, list[i]),
+                      ),
                     ),
-                  ),
-          ),
-        ],
+            ),
+          ],
+        ),
       ),
     );
   }

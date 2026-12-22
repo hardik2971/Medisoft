@@ -72,13 +72,32 @@ class LocalDraftsNotifier extends Notifier<List<OrderDraft>> {
   List<OrderDraft> build() => const [];
 
   void upsert(OrderDraft d) {
-    state = [d, ...state.where((x) => x.id != d.id)];
-    ref.read(repoProvider).saveOrderDraft(d);
+    final staleIds = [
+      for (final x in state)
+        if (x.id != d.id && d.partyId.isNotEmpty && x.partyId == d.partyId) x.id,
+    ];
+    state = [
+      d,
+      ...state.where((x) => x.id != d.id && !(d.partyId.isNotEmpty && x.partyId == d.partyId)),
+    ];
+    final repo = ref.read(repoProvider);
+    for (final sid in staleIds) {
+      repo.deleteOrderDraft(sid);
+    }
+    repo.saveOrderDraft(d);
   }
 
-  void remove(String id) {
-    state = state.where((x) => x.id != id).toList();
-    ref.read(repoProvider).deleteOrderDraft(id);
+  void remove(String id, {String? partyId}) {
+    final extraIds = [
+      for (final x in state)
+        if (x.id != id && partyId != null && partyId.isNotEmpty && x.partyId == partyId) x.id,
+    ];
+    state = state.where((x) => x.id != id && !(partyId != null && partyId.isNotEmpty && x.partyId == partyId)).toList();
+    final repo = ref.read(repoProvider);
+    repo.deleteOrderDraft(id);
+    for (final eid in extraIds) {
+      repo.deleteOrderDraft(eid);
+    }
   }
 }
 
@@ -92,12 +111,16 @@ final remoteOrderDraftsProvider = StreamProvider.autoDispose<List<OrderDraft>>((
 final orderDraftsProvider = Provider<List<OrderDraft>>((ref) {
   final local = ref.watch(localOrderDraftsProvider);
   final remote = ref.watch(remoteOrderDraftsProvider).valueOrNull ?? const <OrderDraft>[];
-  final seen = <String>{};
+  final all = [...local, ...remote].where((d) => d.items.isNotEmpty).toList()
+    ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  final seenIds = <String>{};
+  final seenParties = <String>{};
   final merged = <OrderDraft>[];
-  for (final d in [...local, ...remote]) {
-    if (d.items.isNotEmpty && seen.add(d.id)) merged.add(d);
+  for (final d in all) {
+    if (!seenIds.add(d.id)) continue;
+    if (d.partyId.isNotEmpty && !seenParties.add(d.partyId)) continue;
+    merged.add(d);
   }
-  merged.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
   return merged;
 });
 

@@ -634,63 +634,361 @@ export function Doctors() {
     { key: "visitCount", label: "Visits", align: "right", value: (d) => Number(d.visitCount) || 0 },
     { key: "lastVisitAt", label: "Last visit", value: (d) => d.lastVisitAt?.seconds ?? 0, render: (d) => fmtDate(d.lastVisitAt) },
   ];
+  const linkedPartyDocs = (d: Doc) => {
+    const seen = new Set<string>();
+    const out: Doc[] = [];
+    const addDoc = (p?: Doc) => { if (p && p.active !== false && !seen.has(p.id)) { seen.add(p.id); out.push(p); } };
+    (parties.data ?? []).filter((p) => p.active !== false && p.relatedDoctorId === d.id).forEach(addDoc);
+    if (Array.isArray(d.relatedPartyIds)) d.relatedPartyIds.forEach((id: string) => addDoc(ptMap.get(id)));
+    if (d.relatedPartyId) addDoc(ptMap.get(d.relatedPartyId));
+    return out;
+  };
   const myRules = (rules.data ?? []).filter((r) => r.drCode === open?.id);
+  const openLinkedDocs = open ? linkedPartyDocs(open) : [];
   return (
     <>
       <PageHeader title="Doctors" icon={Stethoscope} tone="violet" subtitle="Doctor master with linked parties and commission rules"
         actions={<><button className="btn-ghost" onClick={() => openForm("visit")}><MapPinPlus className="size-4" /> Add visit</button><button className="btn-primary" onClick={() => openForm("doctor")}><UserPlus className="size-4" /> Add doctor</button></>} />
       {error && <ErrorBox error={error} />}
       <DataTable rows={data ? rows : null} columns={cols} onRowClick={setOpen} exportName="doctors" initialSort={{ key: "name", dir: "asc" }} searchPlaceholder="Search doctor, area, party…" />
-      <Drawer open={!!open} onClose={() => setOpen(null)} width={680} title={open?.name} subtitle={open && `${open.areaName || "—"} · ${myRules.length} commission rules`}>
+      <Drawer open={!!open} onClose={() => setOpen(null)} width={760} title={open?.name} subtitle={open && `${open.areaName || "—"} · ${myRules.length} commission rules`}>
         {open && (
-          <div className="space-y-5">
-            <div className="flex gap-2">
-              <button className="btn-primary flex-1" onClick={() => { const d = open; setOpen(null); openForm("visit", null, { doctorId: d.id }); }}><MapPinPlus className="size-4" /> Add visit</button>
-              <button className="btn-ghost" onClick={() => { const d = open; setOpen(null); openForm("doctor", d); }}><Pencil className="size-4" /> Edit doctor</button>
-            </div>
-            <div>
-              <KV label="Doctor code" value={open.code} />
-              <KV label="Degree" value={open.degree} />
-              <KV label="Mobile" value={open.mobile} />
-              <KV label="Linked parties" value={linkedParties(open).length ? <div className="flex flex-wrap gap-1.5">{linkedParties(open).map((n) => <Badge key={n} color="blue">{n}</Badge>)}</div> : ""} />
-              <KV label="Default commission" value={open.commissionPct ? `${open.commissionPct}%` : ""} />
-              <KV label="Birthdate" value={open.birthDate ? fmtDate(open.birthDate) : ""} />
-              <KV label="Anniversary" value={open.anniversaryDate ? fmtDate(open.anniversaryDate) : ""} />
-            </div>
-            {(open.certificatePhoto || open.letterheadPhoto) && (
-              <div>
-                <div className="mb-2 text-xs font-extrabold tracking-wide text-muted uppercase">Documents</div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {open.certificatePhoto && (
-                    <a href={open.certificatePhoto} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl border border-line bg-slate-50 p-2 hover:border-brand-300">
-                      <div className="mb-1 text-xs font-bold text-ink">Certificate</div>
-                      <img src={open.certificatePhoto} alt="Certificate" className="h-36 w-full rounded-lg bg-white object-contain" />
-                    </a>
-                  )}
-                  {open.letterheadPhoto && (
-                    <a href={open.letterheadPhoto} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl border border-line bg-slate-50 p-2 hover:border-brand-300">
-                      <div className="mb-1 text-xs font-bold text-ink">Letterhead</div>
-                      <img src={open.letterheadPhoto} alt="Letterhead" className="h-36 w-full rounded-lg bg-white object-contain" />
-                    </a>
-                  )}
-                </div>
-              </div>
-            )}
-            <div className="overflow-x-auto rounded-xl border border-line">
-              <table className="w-full text-sm">
-                <thead><tr><th className="th cursor-default">Party</th><th className="th cursor-default">Product</th><th className="th cursor-default text-right">%</th></tr></thead>
-                <tbody>
-                  {myRules.slice(0, 300).map((r) => (
-                    <tr key={r.id}><td className="td">{ptMap.get(r.partyId)?.name ?? r.partyId}</td><td className="td">{pMap.get(r.productId)?.name ?? r.productId}</td><td className="td text-right font-bold">{r.pct}%</td></tr>
-                  ))}
-                </tbody>
-              </table>
-              {!myRules.length && <Empty title="No product-level rules" />}
-            </div>
-          </div>
+          <DoctorDrawerBody
+            doctor={open}
+            linkedDocs={openLinkedDocs}
+            fallbackNames={linkedParties(open)}
+            myRules={myRules}
+            ptMap={ptMap}
+            pMap={pMap}
+            onVisit={() => { const d = open; setOpen(null); openForm("visit", null, { doctorId: d.id }); }}
+            onEdit={() => { const d = open; setOpen(null); openForm("doctor", d); }}
+            onPlaceOrder={(partyId) => { setOpen(null); openForm("order", null, { partyId }); }}
+          />
         )}
       </Drawer>
     </>
+  );
+}
+
+const isDrSelfDoc = (p: Doc) => {
+  const n = String(p.name ?? "").toUpperCase().trim();
+  return String(p.partyType ?? "").toLowerCase() === "doctor" || n.endsWith("- SELF") || n.endsWith(" SELF");
+};
+
+function DoctorDrawerBody({
+  doctor: open,
+  linkedDocs,
+  fallbackNames,
+  myRules,
+  ptMap,
+  pMap,
+  onVisit,
+  onEdit,
+  onPlaceOrder,
+}: {
+  doctor: Doc;
+  linkedDocs: Doc[];
+  fallbackNames: string[];
+  myRules: Doc[];
+  ptMap: Map<string, Doc>;
+  pMap: Map<string, Doc>;
+  onVisit: () => void;
+  onEdit: () => void;
+  onPlaceOrder: (partyId: string) => void;
+}) {
+  const [tab, setTab] = useState<"biz" | "products" | "inactive" | "ledger" | "rules">("biz");
+  const [ledgerFilter, setLedgerFilter] = useState<"all" | "dr" | "medical">("all");
+  const [orderPartyId, setOrderPartyId] = useState<string>(() => linkedDocs[0]?.id ?? "");
+  const [orders, setOrders] = useState<Doc[] | null>(null);
+  const [payments, setPayments] = useState<Doc[] | null>(null);
+
+  useEffect(() => {
+    setOrderPartyId(linkedDocs[0]?.id ?? "");
+  }, [open.id, linkedDocs]);
+
+  useEffect(() => {
+    const ids = linkedDocs.map((p) => p.id);
+    if (!ids.length) { setOrders([]); setPayments([]); return; }
+    let alive = true;
+    setOrders(null);
+    setPayments(null);
+    (async () => {
+      const allOrders: Doc[] = [];
+      const allPays: Doc[] = [];
+      for (let i = 0; i < ids.length; i += 10) {
+        const chunk = ids.slice(i, i + 10);
+        const [os, ps] = await Promise.all([
+          getDocs(query(collection(db, "orders"), where("partyId", "in", chunk))),
+          getDocs(query(collection(db, "payments"), where("partyId", "in", chunk))),
+        ]);
+        allOrders.push(...os.docs.map((d) => ({ id: d.id, ...d.data() }) as Doc));
+        allPays.push(...ps.docs.map((d) => ({ id: d.id, ...d.data() }) as Doc));
+      }
+      if (!alive) return;
+      allOrders.sort((a, b) => (toDate(b.billedAt ?? b.createdAt)?.getTime() ?? 0) - (toDate(a.billedAt ?? a.createdAt)?.getTime() ?? 0));
+      allPays.sort((a, b) => (toDate(b.date)?.getTime() ?? 0) - (toDate(a.date)?.getTime() ?? 0));
+      setOrders(allOrders);
+      setPayments(allPays);
+    })().catch(() => { if (alive) { setOrders([]); setPayments([]); } });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open.id]);
+
+  const drDocs = linkedDocs.filter(isDrSelfDoc);
+  const medDocs = linkedDocs.filter((p) => !isDrSelfDoc(p));
+  const drIdSet = new Set(drDocs.map((p) => p.id));
+  const drOs = drDocs.reduce((s, p) => s + (Number(p.outstanding) || 0), 0);
+  const medOs = medDocs.reduce((s, p) => s + (Number(p.outstanding) || 0), 0);
+
+  const monthBiz = useMemo(() => {
+    const map = new Map<string, { bills: number; total: number }>();
+    for (const o of orders ?? []) {
+      if (o.status === "cancelled" || o.isReturn) continue;
+      const dt = toDate(o.billedAt ?? o.createdAt);
+      if (!dt) continue;
+      const mk = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+      const cur = map.get(mk) ?? { bills: 0, total: 0 };
+      map.set(mk, { bills: cur.bills + 1, total: cur.total + Math.round(Number(o.total) || 0) });
+    }
+    return [...map.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  }, [orders]);
+
+  const productGroups = useMemo(() => {
+    const map = new Map<string, { productId: string; productName: string; entries: Array<{ dt: Date; qty: number; free: number; rate: number; partyName: string }> }>();
+    for (const o of orders ?? []) {
+      if (o.status === "cancelled" || o.isReturn) continue;
+      const dt = toDate(o.billedAt ?? o.createdAt);
+      if (!dt) continue;
+      for (const it of (o.items ?? []) as Doc[]) {
+        const pid = String(it.productId ?? "");
+        if (!pid) continue;
+        const g = map.get(pid) ?? { productId: pid, productName: String(it.productName || pMap.get(pid)?.name || pid), entries: [] };
+        g.entries.push({ dt, qty: Number(it.qty) || 0, free: Number(it.free) || 0, rate: Number(it.rate) || 0, partyName: String(o.partyName ?? "") });
+        map.set(pid, g);
+      }
+    }
+    const arr = [...map.values()];
+    arr.forEach((g) => g.entries.sort((a, b) => b.dt.getTime() - a.dt.getTime()));
+    arr.sort((a, b) => (b.entries[0]?.dt.getTime() ?? 0) - (a.entries[0]?.dt.getTime() ?? 0));
+    return arr;
+  }, [orders, pMap]);
+
+  const inactive90 = useMemo(() => {
+    const cutoff = Date.now() - 90 * 86400_000;
+    return productGroups.filter((g) => g.entries[0] && g.entries[0].dt.getTime() < cutoff);
+  }, [productGroups]);
+
+  const ledgerRows = useMemo(() => {
+    const list: Array<{ dt: Date; title: string; partyName: string; isDr: boolean; debit: number; credit: number }> = [];
+    for (const o of orders ?? []) {
+      if (o.status === "cancelled" || !["billed", "ready", "dispatched", "delivered"].includes(String(o.status))) continue;
+      const dt = toDate(o.billedAt ?? o.createdAt);
+      if (!dt) continue;
+      list.push({
+        dt,
+        title: `Bill ${o.billNo || "#" + o.orderNo}`,
+        partyName: String(o.partyName ?? ""),
+        isDr: drIdSet.has(String(o.partyId)),
+        debit: o.isReturn ? 0 : Math.round(Number(o.total) || 0),
+        credit: o.isReturn ? Math.abs(Math.round(Number(o.total) || 0)) : 0,
+      });
+    }
+    for (const p of payments ?? []) {
+      if (p.approval === "rejected") continue;
+      const dt = toDate(p.date);
+      if (!dt) continue;
+      list.push({
+        dt,
+        title: `Receipt (${p.mode || "Cash"})`,
+        partyName: String(p.partyName ?? ""),
+        isDr: drIdSet.has(String(p.partyId)),
+        debit: 0,
+        credit: Number(p.amount) || 0,
+      });
+    }
+    list.sort((a, b) => b.dt.getTime() - a.dt.getTime());
+    return list.filter((e) => ledgerFilter === "all" || (ledgerFilter === "dr" ? e.isDr : !e.isDr));
+  }, [orders, payments, drIdSet, ledgerFilter]);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <button className="btn-ghost border border-line" onClick={onVisit}><MapPinPlus className="size-4" /> Add visit</button>
+        <button className="btn-ghost border border-line" onClick={onEdit}><Pencil className="size-4" /> Edit doctor</button>
+        {linkedDocs.length === 1 && (
+          <button className="btn-primary ml-auto" onClick={() => onPlaceOrder(linkedDocs[0].id)}><ShoppingCart className="size-4" /> Place order</button>
+        )}
+        {linkedDocs.length > 1 && (
+          <div className="ml-auto flex items-center gap-1.5">
+            <select value={orderPartyId} onChange={(e) => setOrderPartyId(e.target.value)} className="input h-9 w-48 py-1 text-xs font-semibold">
+              {linkedDocs.map((p) => <option key={p.id} value={p.id}>{isDrSelfDoc(p) ? "Dr" : "Med"} · {p.name}</option>)}
+            </select>
+            <button className="btn-primary h-9 px-3 text-xs" onClick={() => orderPartyId && onPlaceOrder(orderPartyId)}><ShoppingCart className="size-4" /> Place order</button>
+          </div>
+        )}
+      </div>
+
+      {/* Outstanding split: Dr + Medical party */}
+      {linkedDocs.length > 0 && (
+        <div className="grid grid-cols-3 gap-2">
+          <div className="rounded-xl border border-violet-200 bg-violet-50/50 p-2.5">
+            <div className="text-[11px] font-bold text-violet-700">Dr (SELF) O/S</div>
+            <div className="text-base font-extrabold text-ink tabular-nums">{inr(drOs)}</div>
+          </div>
+          <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-2.5">
+            <div className="text-[11px] font-bold text-sky-700">Medical Party O/S</div>
+            <div className="text-base font-extrabold text-ink tabular-nums">{inr(medOs)}</div>
+          </div>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-2.5">
+            <div className="text-[11px] font-bold text-emerald-700">Combined O/S</div>
+            <div className="text-base font-extrabold text-ink tabular-nums">{inr(drOs + medOs)}</div>
+          </div>
+        </div>
+      )}
+
+      <div>
+        <KV label="Doctor code" value={open.code} />
+        <KV label="Degree" value={open.degree} />
+        <KV label="Mobile" value={open.mobile} />
+        <KV label="Linked parties" value={fallbackNames.length ? <div className="flex flex-wrap gap-1.5">{linkedDocs.length ? linkedDocs.map((p) => <Badge key={p.id} color={isDrSelfDoc(p) ? "violet" : "blue"}>{p.name} · {inr(p.outstanding)}</Badge>) : fallbackNames.map((n) => <Badge key={n} color="blue">{n}</Badge>)}</div> : ""} />
+        <KV label="Default commission" value={open.commissionPct ? `${open.commissionPct}%` : ""} />
+        <KV label="Birthdate" value={open.birthDate ? fmtDate(open.birthDate) : ""} />
+        <KV label="Anniversary" value={open.anniversaryDate ? fmtDate(open.anniversaryDate) : ""} />
+      </div>
+
+      {(open.certificatePhoto || open.letterheadPhoto) && (
+        <div>
+          <div className="mb-2 text-xs font-extrabold tracking-wide text-muted uppercase">Documents</div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {open.certificatePhoto && (
+              <a href={open.certificatePhoto} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl border border-line bg-slate-50 p-2 hover:border-brand-300">
+                <div className="mb-1 text-xs font-bold text-ink">Certificate</div>
+                <img src={open.certificatePhoto} alt="Certificate" className="h-36 w-full rounded-lg bg-white object-contain" />
+              </a>
+            )}
+            {open.letterheadPhoto && (
+              <a href={open.letterheadPhoto} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl border border-line bg-slate-50 p-2 hover:border-brand-300">
+                <div className="mb-1 text-xs font-bold text-ink">Letterhead</div>
+                <img src={open.letterheadPhoto} alt="Letterhead" className="h-36 w-full rounded-lg bg-white object-contain" />
+              </a>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Analytics & Ledger tabs */}
+      <div className="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1 text-xs font-bold">
+        {([
+          ["biz", "Month-wise Biz"],
+          ["products", `Product History (${productGroups.length})`],
+          ["inactive", `90d Inactive (${inactive90.length})`],
+          ["ledger", "Party Ledger"],
+          ["rules", `Commission (${myRules.length})`],
+        ] as const).map(([k, lbl]) => (
+          <button key={k} type="button" onClick={() => setTab(k)} className={clsx("rounded-lg px-2.5 py-1.5 transition", tab === k ? "bg-white text-brand-700 shadow-sm" : "text-muted hover:text-ink")}>
+            {lbl}
+          </button>
+        ))}
+      </div>
+
+      {tab === "biz" && (
+        <div className="overflow-x-auto rounded-xl border border-line">
+          <table className="w-full text-sm">
+            <thead><tr><th className="th">Month</th><th className="th text-center">Bills</th><th className="th text-right">Business</th></tr></thead>
+            <tbody>
+              {monthBiz.map(([mk, v]) => (
+                <tr key={mk}><td className="td font-semibold">{mk}</td><td className="td text-center">{v.bills}</td><td className="td text-right font-bold tabular-nums">{inrShort(v.total)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+          {orders === null ? <div className="p-4 text-center text-xs text-muted">Loading…</div> : !monthBiz.length && <Empty title="No monthly business yet" />}
+        </div>
+      )}
+
+      {tab === "products" && (
+        <div className="space-y-2">
+          {productGroups.map((g) => (
+            <div key={g.productId} className="rounded-xl border border-line bg-white p-3">
+              <div className="mb-1.5 flex items-center justify-between"><span className="font-bold text-ink">{g.productName}</span><Badge color="green">{g.entries.length} orders</Badge></div>
+              <div className="space-y-1 text-xs">
+                {g.entries.slice(0, 6).map((e, k) => (
+                  <div key={k} className="flex items-center justify-between gap-2 text-muted">
+                    <span>{fmtDate(e.dt)} · <b className="text-ink">{e.qty}{e.free ? `+${e.free}` : ""}</b> @ <b className="text-ink">{inr(e.rate)}</b></span>
+                    <span className="truncate">{e.partyName}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+          {orders !== null && !productGroups.length && <Empty title="No product sale history" />}
+        </div>
+      )}
+
+      {tab === "inactive" && (
+        <div className="overflow-x-auto rounded-xl border border-line">
+          <table className="w-full text-sm">
+            <thead><tr><th className="th">Product</th><th className="th">Last Ordered</th><th className="th text-right">Rate</th><th className="th text-right">Gap</th></tr></thead>
+            <tbody>
+              {inactive90.map((g) => {
+                const last = g.entries[0];
+                const days = Math.floor((Date.now() - last.dt.getTime()) / 86400_000);
+                return (
+                  <tr key={g.productId}>
+                    <td className="td font-semibold">{g.productName}</td>
+                    <td className="td text-xs text-muted">{fmtDate(last.dt)} ({last.qty}{last.free ? `+${last.free}` : ""})</td>
+                    <td className="td text-right tabular-nums">{inr(last.rate)}</td>
+                    <td className="td text-right"><Badge color="red">{days}d</Badge></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {orders !== null && !inactive90.length && <Empty title="No products inactive > 90 days" />}
+        </div>
+      )}
+
+      {tab === "ledger" && (
+        <div className="space-y-2">
+          <div className="flex gap-1.5 text-xs font-bold">
+            {(["all", "dr", "medical"] as const).map((f) => (
+              <button key={f} type="button" onClick={() => setLedgerFilter(f)} className={clsx("rounded-full border px-3 py-1", ledgerFilter === f ? "border-brand-400 bg-brand-50 text-brand-700" : "border-line bg-white text-muted")}>
+                {f === "all" ? "Both Dr & Medical" : f === "dr" ? "Dr only" : "Medical only"}
+              </button>
+            ))}
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-line">
+            <table className="w-full text-sm">
+              <thead><tr><th className="th">Date</th><th className="th">Particulars</th><th className="th">Party</th><th className="th text-right">Debit / Credit</th></tr></thead>
+              <tbody>
+                {ledgerRows.slice(0, 60).map((r, k) => (
+                  <tr key={k}>
+                    <td className="td text-xs text-muted">{fmtDate(r.dt)}</td>
+                    <td className="td font-semibold">{r.title}</td>
+                    <td className="td text-xs"><Badge color={r.isDr ? "violet" : "blue"}>{r.isDr ? "Dr" : "Med"}</Badge> <span className="ml-1">{r.partyName}</span></td>
+                    <td className={clsx("td text-right font-bold tabular-nums", r.debit > 0 ? "text-rose-700" : "text-emerald-700")}>{r.debit > 0 ? `+ ${inr(r.debit)}` : `− ${inr(r.credit)}`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {orders !== null && !ledgerRows.length && <Empty title="No ledger entries" />}
+          </div>
+        </div>
+      )}
+
+      {tab === "rules" && (
+        <div className="overflow-x-auto rounded-xl border border-line">
+          <table className="w-full text-sm">
+            <thead><tr><th className="th cursor-default">Party</th><th className="th cursor-default">Product</th><th className="th cursor-default text-right">%</th></tr></thead>
+            <tbody>
+              {myRules.slice(0, 300).map((r) => (
+                <tr key={r.id}><td className="td">{ptMap.get(r.partyId)?.name ?? r.partyId}</td><td className="td">{pMap.get(r.productId)?.name ?? r.productId}</td><td className="td text-right font-bold">{r.pct}%</td></tr>
+              ))}
+            </tbody>
+          </table>
+          {!myRules.length && <Empty title="No product-level rules" />}
+        </div>
+      )}
+    </div>
   );
 }
 

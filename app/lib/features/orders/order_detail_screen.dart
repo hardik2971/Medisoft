@@ -30,17 +30,18 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
     final sc = ref.watch(saleControlsProvider).valueOrNull;
     final o = order.valueOrNull;
     final isAdmin = me?.isAdmin == true;
+    final deliveryOnly = o != null && o.isDeliveryOnlyFor(me);
     final next = o?.status.next;
     final myRule = me != null ? sc?.mrRules[me.id] : null;
-    final canAdvance = o != null && next != null && (isAdmin || (next == OrderStatus.billed ? myRule?.canGenerateBill == true : myRule?.canAdvanceStage == true));
+    final canAdvance = o != null && next != null && (isAdmin || (deliveryOnly ? next == OrderStatus.delivered : (next == OrderStatus.billed ? myRule?.canGenerateBill == true : myRule?.canAdvanceStage == true)));
     final canCancel = o != null && isAdmin && o.status != OrderStatus.cancelled && o.status != OrderStatus.delivered;
 
     return PremiumPage(
       title: o == null ? 'Order' : (o.billNo.isNotEmpty ? 'Bill ${o.billNo}' : 'Order #${o.orderNo}'),
       subtitle: o == null ? null : '${o.billNo.isNotEmpty ? 'Order #${o.orderNo} · ' : ''}${fmtDateTime(o.createdAt)}',
       actions: [
-        if (o != null) IconButton(icon: const Icon(Icons.ios_share_rounded), onPressed: () => _share(o)),
-        if (o != null && (o.status == OrderStatus.pending || isAdmin)) IconButton(icon: const Icon(Icons.edit_rounded), onPressed: () => context.push('/order/new', extra: o)),
+        if (o != null && !deliveryOnly) IconButton(icon: const Icon(Icons.ios_share_rounded), onPressed: () => _share(o)),
+        if (o != null && !deliveryOnly && (o.status == OrderStatus.pending || isAdmin)) IconButton(icon: const Icon(Icons.edit_rounded), onPressed: () => context.push('/order/new', extra: o)),
       ],
       bottom: o == null || (!canAdvance && !canCancel)
           ? null
@@ -70,14 +71,14 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: GlassCard(
-                onTap: () => context.push('/party/${o.partyId}'),
+                onTap: deliveryOnly ? null : () => context.push('/party/${o.partyId}'),
                 child: Row(children: [
                   Avatar(name: o.partyName, gradient: AppColors.primaryGradient, heroTag: 'party-${o.partyId}'),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Text(o.partyName, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-                      Text('${o.areaName} · ${o.mrName}', style: const TextStyle(color: AppColors.textMuted)),
+                      Text(deliveryOnly ? '${o.areaName} · Delivery assigned' : '${o.areaName} · ${o.mrName}', style: const TextStyle(color: AppColors.textMuted)),
                     ]),
                   ),
                   Pill(o.status.label.toUpperCase(), color: orderStatusColor(o.status)),
@@ -97,82 +98,166 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
             ),
           ),
 
-          if (o.status.isSold)
+          if (deliveryOnly) ...[
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                 child: GlassCard(
                   padding: const EdgeInsets.all(14),
-                  child: Row(children: [
-                    const IconBubble(icon: Icons.picture_as_pdf_rounded, gradient: AppColors.roseGradient, size: 42),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        const Text('Invoice PDF', style: TextStyle(fontWeight: FontWeight.w800)),
-                        Text('Tax invoice ${o.invoiceNo}', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
-                      ]),
-                    ),
-                    if (_pdfBusy)
-                      const Padding(padding: EdgeInsets.all(12), child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4)))
-                    else ...[
-                      IconButton.filledTonal(tooltip: 'Share PDF', icon: const Icon(Icons.share_rounded, size: 20), onPressed: () => _invoice(o, share: true)),
-                      const SizedBox(width: 6),
-                      IconButton.filled(tooltip: 'Print / preview', icon: const Icon(Icons.print_rounded, size: 20), onPressed: () => _invoice(o, share: false)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const IconBubble(icon: Icons.local_shipping_rounded, gradient: AppColors.primaryGradient, size: 38),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('Delivery · ${o.invoiceNo}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                                Text(o.partyName, style: const TextStyle(color: AppColors.textSecondary, fontWeight: FontWeight.w600, fontSize: 13)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Party, bill number, and product quantities are shown for assigned deliveries. Rates and totals are hidden.',
+                        style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+                      ),
                     ],
-                  ]),
-                ).animate().fadeIn(delay: 160.ms).slideY(begin: 0.08),
+                  ),
+                ),
               ),
             ),
-
-          SliverToBoxAdapter(child: SectionHeader('Items · ${o.rateType.label}${o.scheme.isNotEmpty ? ' · Scheme ${o.scheme}' : ''}')),
-          SliverList.builder(
-            itemCount: o.items.length,
-            itemBuilder: (_, i) {
-              final it = o.items[i];
-              return Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: GlassCard(
-                  padding: const EdgeInsets.all(14),
-                  child: Row(children: [
-                    Text('${i + 1}', style: const TextStyle(color: AppColors.textMuted, fontWeight: FontWeight.w800)),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(it.productName, style: const TextStyle(fontWeight: FontWeight.w700)),
-                        Text('${it.packing}  ${it.qty}${it.free > 0 ? '+${it.free}' : ''} × ₹${it.rate}${it.discPct > 0 ? ' − ${it.discPct}%' : ''} + GST ${it.gstPct}%', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
-                        if (it.batchNo.isNotEmpty || it.expiry.isNotEmpty || it.shortQty > 0) ...[
-                          const SizedBox(height: 6),
-                          Wrap(spacing: 6, runSpacing: 4, children: [
-                            if (it.batchNo.isNotEmpty) Pill('Batch ${it.batchNo}', color: AppColors.accent, icon: Icons.qr_code_2_rounded),
-                            if (it.expiry.isNotEmpty) Pill('Exp ${fmtExpiry(it.expiry)}', color: AppColors.violet, icon: Icons.event_rounded),
-                            if (it.mrp > 0) Pill('MRP ₹${it.mrp}', color: AppColors.textMuted),
-                            if (it.shortQty > 0) Pill('Short ${it.shortQty}', color: AppColors.danger, icon: Icons.warning_amber_rounded),
-                          ]),
-                        ],
-                      ]),
+            SliverToBoxAdapter(child: SectionHeader('Items · ${o.items.length}')),
+            SliverList.builder(
+              itemCount: o.items.length,
+              itemBuilder: (_, i) {
+                final it = o.items[i];
+                final qtyLabel = it.free > 0 ? 'Qty ${it.qty} + ${it.free} free' : 'Qty ${it.qty}';
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: GlassCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${i + 1}', style: const TextStyle(color: AppColors.textMuted, fontWeight: FontWeight.w800)),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(it.productName, style: const TextStyle(fontWeight: FontWeight.w700)),
+                              if (it.packing.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(it.packing, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                                ),
+                              if (it.batchNo.isNotEmpty || it.expiry.isNotEmpty || it.shortQty > 0) ...[
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: [
+                                    if (it.batchNo.isNotEmpty) Pill('Batch ${it.batchNo}', color: AppColors.accent, icon: Icons.qr_code_2_rounded),
+                                    if (it.expiry.isNotEmpty) Pill('Exp ${fmtExpiry(it.expiry)}', color: AppColors.violet, icon: Icons.event_rounded),
+                                    if (it.shortQty > 0) Pill('Short ${it.shortQty}', color: AppColors.danger, icon: Icons.warning_amber_rounded),
+                                  ],
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Pill(qtyLabel, color: AppColors.primaryDeep),
+                      ],
                     ),
-                    Text(inr(it.amount), style: const TextStyle(fontWeight: FontWeight.w800)),
-                  ]),
-                ).stagger(i),
-              );
-            },
-          ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: GlassCard(
-                child: Column(children: [
-                  _row('Sub total', inr(o.subTotal + o.discount)),
-                  _row('Discount', '− ${inr(o.discount)}'),
-                  _row('GST', inr(o.gst)),
-                  _row('Round off', _fmtRoundOff(o.effectiveRoundOff)),
-                  const Divider(height: 22),
-                  _row('Grand total', inrCompact(o.roundedTotal), bold: true),
-                  if (o.remarks.isNotEmpty) ...[const Divider(height: 22), Align(alignment: Alignment.centerLeft, child: Text(o.remarks, style: const TextStyle(color: AppColors.textMuted)))],
-                ]),
-              ).animate().fadeIn(delay: 200.ms),
+                  ).stagger(i),
+                );
+              },
             ),
-          ),
+          ] else ...[
+            if (o.status.isSold)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: GlassCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(children: [
+                      const IconBubble(icon: Icons.picture_as_pdf_rounded, gradient: AppColors.roseGradient, size: 42),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          const Text('Invoice PDF', style: TextStyle(fontWeight: FontWeight.w800)),
+                          Text('Tax invoice ${o.invoiceNo}', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                        ]),
+                      ),
+                      if (_pdfBusy)
+                        const Padding(padding: EdgeInsets.all(12), child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4)))
+                      else ...[
+                        IconButton.filledTonal(tooltip: 'Share PDF', icon: const Icon(Icons.share_rounded, size: 20), onPressed: () => _invoice(o, share: true)),
+                        const SizedBox(width: 6),
+                        IconButton.filled(tooltip: 'Print / preview', icon: const Icon(Icons.print_rounded, size: 20), onPressed: () => _invoice(o, share: false)),
+                      ],
+                    ]),
+                  ).animate().fadeIn(delay: 160.ms).slideY(begin: 0.08),
+                ),
+              ),
+
+            SliverToBoxAdapter(child: SectionHeader('Items · ${o.rateType.label}${o.scheme.isNotEmpty ? ' · Scheme ${o.scheme}' : ''}')),
+            SliverList.builder(
+              itemCount: o.items.length,
+              itemBuilder: (_, i) {
+                final it = o.items[i];
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: GlassCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(children: [
+                      Text('${i + 1}', style: const TextStyle(color: AppColors.textMuted, fontWeight: FontWeight.w800)),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(it.productName, style: const TextStyle(fontWeight: FontWeight.w700)),
+                          Text('${it.packing}  ${it.qty}${it.free > 0 ? '+${it.free}' : ''} × ₹${it.rate}${it.discPct > 0 ? ' − ${it.discPct}%' : ''} + GST ${it.gstPct}%', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                          if (it.batchNo.isNotEmpty || it.expiry.isNotEmpty || it.shortQty > 0) ...[
+                            const SizedBox(height: 6),
+                            Wrap(spacing: 6, runSpacing: 4, children: [
+                              if (it.batchNo.isNotEmpty) Pill('Batch ${it.batchNo}', color: AppColors.accent, icon: Icons.qr_code_2_rounded),
+                              if (it.expiry.isNotEmpty) Pill('Exp ${fmtExpiry(it.expiry)}', color: AppColors.violet, icon: Icons.event_rounded),
+                              if (it.mrp > 0) Pill('MRP ₹${it.mrp}', color: AppColors.textMuted),
+                              if (it.shortQty > 0) Pill('Short ${it.shortQty}', color: AppColors.danger, icon: Icons.warning_amber_rounded),
+                            ]),
+                          ],
+                        ]),
+                      ),
+                      Text(inr(it.amount), style: const TextStyle(fontWeight: FontWeight.w800)),
+                    ]),
+                  ).stagger(i),
+                );
+              },
+            ),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: GlassCard(
+                  child: Column(children: [
+                    _row('Sub total', inr(o.subTotal + o.discount)),
+                    _row('Discount', '− ${inr(o.discount)}'),
+                    _row('GST', inr(o.gst)),
+                    _row('Round off', _fmtRoundOff(o.effectiveRoundOff)),
+                    const Divider(height: 22),
+                    _row('Grand total', inrCompact(o.roundedTotal), bold: true),
+                    if (o.remarks.isNotEmpty) ...[const Divider(height: 22), Align(alignment: Alignment.centerLeft, child: Text(o.remarks, style: const TextStyle(color: AppColors.textMuted)))],
+                  ]),
+                ).animate().fadeIn(delay: 200.ms),
+              ),
+            ),
+          ],
         ],
       ],
     );
@@ -514,6 +599,7 @@ class _BillBatchSheetState extends ConsumerState<_BillBatchSheet> {
 
   void _seedFefo(List<Batch> all) {
     final byProd = <String, List<Batch>>{};
+    final byId = <String, Batch>{for (final b in all) b.id: b};
     for (final b in all) {
       if (b.stock <= 0 || b.expiryLevel == 2) continue;
       (byProd[b.productId] ??= []).add(b);
@@ -529,13 +615,36 @@ class _BillBatchSheetState extends ConsumerState<_BillBatchSheet> {
           () {
             var rem = it.qty + it.free;
             final m = <String, int>{};
+            if (it.alloc.isNotEmpty) {
+              for (final a in it.alloc) {
+                if (rem <= 0) break;
+                if (!byId.containsKey(a.batchId)) continue;
+                final q = a.qty < rem ? a.qty : rem;
+                if (q > 0) {
+                  m[a.batchId] = (m[a.batchId] ?? 0) + q;
+                  taken[a.batchId] = (taken[a.batchId] ?? 0) + q;
+                  rem -= q;
+                }
+              }
+            } else if (it.batchId.isNotEmpty && byId.containsKey(it.batchId)) {
+              final b = byId[it.batchId]!;
+              if (b.expiryLevel != 2) {
+                final avail = b.stock - (taken[b.id] ?? 0);
+                final q = avail > 0 ? (avail < rem ? avail : rem) : rem;
+                if (q > 0) {
+                  m[b.id] = q;
+                  taken[b.id] = (taken[b.id] ?? 0) + q;
+                  rem -= q;
+                }
+              }
+            }
             for (final b in byProd[it.productId] ?? const <Batch>[]) {
               if (rem <= 0) break;
               final avail = b.stock - (taken[b.id] ?? 0);
               if (avail <= 0) continue;
               final q = avail < rem ? avail : rem;
               if (q > 0) {
-                m[b.id] = q;
+                m[b.id] = (m[b.id] ?? 0) + q;
                 taken[b.id] = (taken[b.id] ?? 0) + q;
                 rem -= q;
               }

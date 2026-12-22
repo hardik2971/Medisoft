@@ -31,7 +31,18 @@ export function loadOrderDrafts(): OrderDraft[] {
   try {
     const raw = localStorage.getItem(KEY);
     const arr = raw ? (JSON.parse(raw) as OrderDraft[]) : [];
-    return Array.isArray(arr) ? arr.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)) : [];
+    if (!Array.isArray(arr)) return [];
+    const sorted = [...arr].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    const seenParties = new Set<string>();
+    const deduped: OrderDraft[] = [];
+    for (const d of sorted) {
+      if (d.partyId) {
+        if (seenParties.has(d.partyId)) continue;
+        seenParties.add(d.partyId);
+      }
+      deduped.push(d);
+    }
+    return deduped;
   } catch {
     return [];
   }
@@ -39,7 +50,9 @@ export function loadOrderDrafts(): OrderDraft[] {
 
 export function saveOrderDraft(draft: OrderDraft) {
   try {
-    const list = loadOrderDrafts().filter((d) => d.id !== draft.id);
+    const list = loadOrderDrafts().filter(
+      (d) => d.id !== draft.id && !(draft.partyId && d.partyId === draft.partyId),
+    );
     const next = [draft, ...list].slice(0, 20);
     localStorage.setItem(KEY, JSON.stringify(next));
     notifyDrafts();
@@ -48,9 +61,11 @@ export function saveOrderDraft(draft: OrderDraft) {
   }
 }
 
-export function deleteOrderDraft(id: string) {
+export function deleteOrderDraft(id: string, partyId?: string) {
   try {
-    const next = loadOrderDrafts().filter((d) => d.id !== id);
+    const next = loadOrderDrafts().filter(
+      (d) => d.id !== id && !(partyId && d.partyId === partyId),
+    );
     localStorage.setItem(KEY, JSON.stringify(next));
     notifyDrafts();
   } catch {

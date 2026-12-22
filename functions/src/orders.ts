@@ -7,6 +7,23 @@ import { billBelongsToAccount, bookAccount, entryBase } from "./books";
 interface InItem { productId: string; batchId?: string; qty: number; free: number; discPct: number; gstPct?: number; rate?: number; customRate?: boolean; ptrToNet?: boolean; alloc?: Array<{ batchId: string; qty: number }> }
 
 /**
+ * Tax Party (`tax_party` / GSTIN present) + Retail with Bank Transfer (`retail_bank`) -> SLT001, SLT002...
+ * Retail Party (`retail_party`) -> SLR001, SLR002...
+ */
+function invoiceSeriesForParty(party: Record<string, unknown> | undefined): { prefix: "SLT" | "SLR"; counterDoc: string } {
+  const gstNo = str(party?.gstNo);
+  const taxCat = str(party?.taxCategory);
+  const isTaxOrBank = !!gstNo || taxCat === "tax_party" || taxCat === "retail_bank";
+  return isTaxOrBank
+    ? { prefix: "SLT", counterDoc: "counters/invoices_slt" }
+    : { prefix: "SLR", counterDoc: "counters/invoices_slr" };
+}
+
+function formatBillNo(prefix: "SLT" | "SLR", n: number): string {
+  return `${prefix}${String(n).padStart(3, "0")}`;
+}
+
+/**
  * placeOrder — create or update (pending only) a sales order.
  * Rates are ALWAYS taken from the product master server-side, so a rate change in the master
  * automatically applies to every new order regardless of what the app had cached.
@@ -97,8 +114,11 @@ export const placeOrder = onCall(async (req) => {
   const me = await caller(req);
   const d = (req.data ?? {}) as Record<string, unknown>;
   const partyId = str(d.partyId);
-  // "net" = net rate, "retail" = PTR, "pts" = PTS (price to stockist), "custom" = Prev rate (last party rate / MRP / custom)
+  // "net" = net rate, "retail" = PTR, "pts" = PTS (price to stockist, admin only), "custom" = Prev rate (last party rate / MRP / custom)
   const rateType = d.rateType === "retail" || d.rateType === "ptr" ? "retail" : d.rateType === "pts" ? "pts" : d.rateType === "custom" ? "custom" : "net";
+  if (!me.isAdmin && rateType === "pts") {
+    throw new HttpsError("permission-denied", "Only admin can create PTS orders.");
+  }
   const orderId = str(d.orderId);
   const items = (Array.isArray(d.items) ? d.items : []) as InItem[];
   if (!partyId) throw new HttpsError("invalid-argument", "Party is required.");
@@ -178,7 +198,8 @@ export const placeOrder = onCall(async (req) => {
     const saleControlSnap = await tx.get(db.doc("settings/saleControls"));
     const counterRef = db.doc("counters/orders");
     const counterSnap = orderId ? null : await tx.get(counterRef);
-    const invCounterRef = db.doc("counters/invoices");
+    const invSeries = invoiceSeriesForParty(party);
+    const invCounterRef = db.doc(invSeries.counterDoc);
     const invCounterSnap = directBill ? await tx.get(invCounterRef) : null;
 
     // If editing an already-billed/dispatched/delivered app order OR generating a direct bill, preload batch & product stocks.
@@ -203,13 +224,13 @@ export const placeOrder = onCall(async (req) => {
       const r = num(((hd?.entries as Array<Record<string, unknown>> | undefined)?.[0])?.rate);
       if (pid && r > 0 && !sibBestRateByProd.has(pid)) sibBestRateByProd.set(pid, r);
     }
-    const effectiveMrId = onBehalf?.mrId || str(existing?.mrId) || (!existing ? str(party.mrId) : "") || me.uid;
-    const effectiveMrName = onBehalf?.mrName || str(existing?.mrName) || (!existing && str(party.mrId) ? str(party.mrName) : "") || me.name;
+    const effectiveMrId = onBehalf?.mrId || str(existing?.mrId) || (!existing && me.canSeeAll ? str(party.mrId) : "") || me.uid;
+    const effectiveMrName = onBehalf?.mrName || str(existing?.mrName) || (!existing && me.canSeeAll && str(party.mrId) ? str(party.mrName) : "") || me.name;
     const sc = (saleControlSnap.data() ?? {}) as Record<string, any>;
     const globalMode = str(sc.mode) === "onlySelected" ? "onlySelected" : "all";
     const globalAllowed = new Set<string>(Array.isArray(sc.allowedProductIds) ? sc.allowedProductIds.map(String) : []);
     const globalBlockedCos = new Set<string>(Array.isArray(sc.blockedCompanies) ? sc.blockedCompanies.map((c: unknown) => str(c).toLowerCase()) : []);
-    const mrRule = (sc.mrRules?.[effectiveMrId] ?? {}) as Record<string, any>;
+    const mrRule = (sc.mrRules?.[me.isAdmin ? effectiveMrId : me.uid] ?? {}) as Record<string, any>;
     if (!me.isAdmin) {
       const partyMode = str(mrRule.partyMode);
       if (partyMode === "own" && str(party.mrId) !== me.uid) {
@@ -253,8 +274,11 @@ export const placeOrder = onCall(async (req) => {
       const b = bid ? batches.get(bid) : undefined;
       const validBatch = b && str(b.productId) === pid ? b : undefined;
       const qty = Math.max(1, Math.floor(num(it.qty, 1)));
+      const batchPtr = validBatch
+        ? (num(validBatch.ptr) || (num(validBatch.mrp) > 0 && num(p.retailMarginPct) > 0 ? round2(num(validBatch.mrp) * (1 - num(p.retailMarginPct) / 100)) : 0) || num(p.ptr))
+        : num(p.ptr);
       const baseStandardRate = validBatch
-        ? num(rateType === "net" ? (num(validBatch.netRate) || p.netRate) : rateType === "pts" ? (num(validBatch.pts) || p.pts) : (num(validBatch.ptr) || p.ptr))
+        ? num(rateType === "net" ? (num(validBatch.netRate) || p.netRate) : rateType === "pts" ? (num(validBatch.pts) || p.pts) : batchPtr)
         : num(rateType === "net" ? p.netRate : rateType === "pts" ? p.pts : p.ptr);
       const isPtrToNet = it.ptrToNet === true && schemeBuy > 0;
       const useCustom = rateType === "custom" || it.customRate === true;
@@ -265,8 +289,7 @@ export const placeOrder = onCall(async (req) => {
       const discPct = Math.min(100, Math.max(0, num(it.discPct)));
       let rate: number;
       if (isPtrToNet) {
-        const ptr = validBatch ? (num(validBatch.ptr) || num(p.ptr)) : num(p.ptr);
-        rate = round2((ptr * schemeBuy) / (schemeBuy + schemeFree));
+        rate = round2((batchPtr * schemeBuy) / (schemeBuy + schemeFree));
       } else if (underSchemeMin) {
         rate = round2((baseStandardRate * schemeBuy) / (schemeBuy + schemeFree));
       } else if (useCustom) {
@@ -394,7 +417,7 @@ export const placeOrder = onCall(async (req) => {
       }
     }
 
-    const directBillNo = directBill ? `A-${num(invCounterSnap?.data()?.next, 1)}` : "";
+    const directBillNo = directBill ? formatBillNo(invSeries.prefix, num(invCounterSnap?.data()?.next, 1)) : "";
     const orderStatus = directBill ? "billed" : (str(existing?.status) || "pending");
     const order = {
       orderNo,
@@ -591,7 +614,8 @@ export const setOrderStatus = onCall(async (req) => {
     const writeDeliveryNotification = (billLabel: string) => {
       if (!hasDeliveryMr || !nextDeliveryMrId || nextDeliveryMrId === str(o.deliveryMrId)) return;
       const notifRef = db.collection("notifications").doc();
-      const netAmt = Math.round(num(o.total));
+      const isOwnOrder = nextDeliveryMrId === str(o.mrId);
+      const netAmt = isOwnOrder ? Math.round(num(o.total)) : 0;
       tx.set(notifRef, {
         userId: nextDeliveryMrId,
         userName: nextDeliveryMrName,
@@ -604,7 +628,9 @@ export const setOrderStatus = onCall(async (req) => {
         areaName: str(o.areaName),
         total: netAmt,
         title: `Delivery assigned · ${billLabel}`,
-        message: `You have to deliver order ${billLabel} for ${str(o.partyName)}${o.areaName ? ` (${str(o.areaName)})` : ""} · Rs. ${netAmt.toLocaleString("en-IN")}.`,
+        message: isOwnOrder
+          ? `You have to deliver order ${billLabel} for ${str(o.partyName)}${o.areaName ? ` (${str(o.areaName)})` : ""} · Rs. ${netAmt.toLocaleString("en-IN")}.`
+          : `You have to deliver ${billLabel} for ${str(o.partyName)}${o.areaName ? ` (${str(o.areaName)})` : ""}.`,
         read: false,
         createdAt: FieldValue.serverTimestamp(),
         createdBy: me.name,
@@ -645,17 +671,29 @@ export const setOrderStatus = onCall(async (req) => {
     const pids = [...new Set(items.map((i) => str(i.productId)))];
     const prodSnaps = allocate ? await tx.getAll(...pids.map((id) => db.doc(`products/${id}`))) : [];
     const batchSnaps = allocate ? await Promise.all(pids.map((id) => tx.get(db.collection("batches").where("productId", "==", id)))) : [];
-    const counterSnap = willSold && !o.billNo ? await tx.get(db.doc("counters/invoices")) : null;
+    const needNewBillNo = willSold && !o.billNo;
+    const partySnapForBill = needNewBillNo && o.partyId ? await tx.get(db.doc(`parties/${o.partyId}`)) : null;
+    const billSeries = needNewBillNo ? invoiceSeriesForParty(partySnapForBill?.data()) : null;
+    const counterSnap = billSeries ? await tx.get(db.doc(billSeries.counterDoc)) : null;
 
     // ---------- stock
     if (allocate) {
       const now = Date.now();
       const prods = new Map(prodSnaps.map((p) => [p.id, (p.data() ?? {}) as Record<string, any>]));
+      const batchById = new Map<string, Record<string, any>>();
+      for (const s of batchSnaps) {
+        for (const d of s.docs) batchById.set(d.id, { id: d.id, ...d.data() });
+      }
       const pool = new Map(pids.map((id, i) => [id, batchSnaps[i].docs
         .map((d) => ({ id: d.id, ...d.data() }) as Record<string, any>)
         .filter((b) => batchExpiryMs(b) >= now)
         .sort((a, b) => (num(a.stock) > 0 ? 0 : 1) - (num(b.stock) > 0 ? 0 : 1) || batchExpiryMs(a) - batchExpiryMs(b))]));
       const taken = new Map<string, number>();
+      const oRateType = str(o.rateType);
+      const schMatch = /^\s*(\d+)\s*\+\s*(\d+)\s*$/.exec(str(o.scheme));
+      const schBuy = schMatch ? Number(schMatch[1]) : 0;
+      const schFree = schMatch ? Number(schMatch[2]) : 0;
+      let rateUpdated = false;
       items = items.map((it, idx) => {
         const pid = str(it.productId);
         const p = prods.get(pid) ?? {};
@@ -673,11 +711,53 @@ export const setOrderStatus = onCall(async (req) => {
           stockOf: (b) => num(b.stock),
           fallbackProd: p,
         });
-        return { ...it, ...res };
+        const merged: Record<string, any> = { ...it, ...res };
+        const pickedBatchId = str((res.alloc?.[0] as Record<string, unknown> | undefined)?.batchId ?? it.batchId);
+        const pickedBatch = pickedBatchId ? batchById.get(pickedBatchId) : undefined;
+        if (pickedBatch && !it.customRate && (oRateType === "retail" || oRateType === "ptr" || oRateType === "pts" || it.ptrToNet === true)) {
+          const bPtr = num(pickedBatch.ptr) || (num(pickedBatch.mrp) > 0 && num(p.retailMarginPct) > 0 ? round2(num(pickedBatch.mrp) * (1 - num(p.retailMarginPct) / 100)) : 0) || num(p.ptr);
+          const bPts = num(pickedBatch.pts) || (bPtr > 0 && num(p.wholesaleMarginPct) > 0 ? round2(bPtr * (1 - num(p.wholesaleMarginPct) / 100)) : 0) || num(p.pts);
+          let nextRate = oRateType === "pts" ? bPts : bPtr;
+          if (it.ptrToNet === true && schBuy > 0 && bPtr > 0) {
+            nextRate = round2((bPtr * schBuy) / (schBuy + schFree));
+          } else if (schBuy > 0 && num(it.qty) < schBuy && nextRate > 0) {
+            nextRate = round2((nextRate * schBuy) / (schBuy + schFree));
+          }
+          if (nextRate > 0) {
+            const qty = Math.max(1, num(it.qty, 1));
+            const discPct = Math.min(100, Math.max(0, num(it.discPct)));
+            const gstPct = Math.max(0, Math.min(28, num(it.gstPct, 5)));
+            const lineGross = qty * nextRate;
+            const lineDisc = (lineGross * discPct) / 100;
+            const lineTaxable = lineGross - lineDisc;
+            const lineGst = (lineTaxable * gstPct) / 100;
+            merged.rate = nextRate;
+            merged.gross = round2(lineGross);
+            merged.discount = round2(lineDisc);
+            merged.taxable = round2(lineTaxable);
+            merged.gst = round2(lineGst);
+            merged.amount = round2(lineTaxable + lineGst);
+            rateUpdated = true;
+          }
+        }
+        return merged;
       });
       taken.forEach((q, id) => tx.update(db.doc(`batches/${id}`), { stock: FieldValue.increment(-q) }));
       items.forEach((it) => tx.update(db.doc(`products/${it.productId}`), { stock: FieldValue.increment(-(num(it.qty) + num(it.free))) }));
       update.items = items;
+      if (rateUpdated) {
+        const grossSum = round2(items.reduce((s, l) => s + num(l.gross, num(l.qty) * num(l.rate)), 0));
+        const discSum = round2(items.reduce((s, l) => s + num(l.discount, (num(l.qty) * num(l.rate) * num(l.discPct)) / 100), 0));
+        const gstSum = round2(items.reduce((s, l) => s + num(l.gst), 0));
+        const rawTotal = round2(items.reduce((s, l) => s + num(l.amount), 0));
+        const nextTotal = Math.round(rawTotal);
+        update.subTotal = round2(grossSum - discSum);
+        update.discount = discSum;
+        update.gst = gstSum;
+        update.rawTotal = rawTotal;
+        update.total = nextTotal;
+        update.roundOff = round2(nextTotal - rawTotal);
+      }
     }
     if (restore) {
       items.forEach((it) => {
@@ -688,15 +768,16 @@ export const setOrderStatus = onCall(async (req) => {
     }
 
     // ---------- money
+    const orderTotal = update.total != null ? num(update.total) : num(o.total);
     let delta = 0;
-    if (!wasSold && willSold) delta = num(o.total);
-    if (wasSold && !willSold) delta = -num(o.total);
+    if (!wasSold && willSold) delta = orderTotal;
+    if (wasSold && !willSold) delta = -orderTotal;
     if (delta !== 0) tx.update(db.doc(`parties/${o.partyId}`), { outstanding: FieldValue.increment(delta) });
 
-    if (counterSnap) {
+    if (counterSnap && billSeries) {
       const n = num(counterSnap.data()?.next, 1);
       tx.set(counterSnap.ref, { next: n + 1 }, { merge: true });
-      update.billNo = `A-${n}`;
+      update.billNo = formatBillNo(billSeries.prefix, n);
       resultBillNo = update.billNo as string;
       update.billedAt = Timestamp.now();
     }
@@ -719,7 +800,7 @@ export const setOrderStatus = onCall(async (req) => {
       docId: orderId,
       entryType: "Edit",
       partyName: str(o.partyName),
-      amount: num(o.total),
+      amount: orderTotal,
       prevAmount: num(o.total),
       note: `Status -> ${status}${note ? ` (${note})` : ""}`,
       invDate: (update.billedAt as Timestamp | undefined) ?? (o.createdAt as Timestamp | undefined),
