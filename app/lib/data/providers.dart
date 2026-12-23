@@ -18,8 +18,40 @@ final authStateProvider = StreamProvider<User?>((ref) => FirebaseAuth.instance.a
 final currentUserProvider = StreamProvider<AppUser?>((ref) {
   final user = ref.watch(authStateProvider).valueOrNull;
   if (user == null) return Stream.value(null);
-  return ref.watch(repoProvider).userStream(user.uid);
+  return _retryOnPermissionDenied(ref, () => ref.watch(repoProvider).userStream(user.uid));
 });
+
+/// Guards authenticated Firestore streams so they only subscribe once an active user is loaded,
+/// cleanly reset on account switch, and auto-retry transient `permission-denied` after token refresh.
+Stream<T> guardedAuthStream<T>(Ref ref, Stream<T> Function() create, {T? whenSignedOut}) {
+  final me = ref.watch(currentUserProvider);
+  if (me.isLoading) return const Stream.empty();
+  final u = me.valueOrNull;
+  if (u == null || !u.active) {
+    return whenSignedOut != null ? Stream<T>.value(whenSignedOut) : const Stream.empty();
+  }
+  return _retryOnPermissionDenied(ref, create);
+}
+
+Stream<T> _retryOnPermissionDenied<T>(Ref ref, Stream<T> Function() create) async* {
+  for (var attempt = 0; attempt < 3; attempt++) {
+    try {
+      await for (final v in create()) {
+        yield v;
+      }
+      return;
+    } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied' && attempt < 2) {
+        try {
+          await ref.read(repoProvider).auth.currentUser?.getIdToken(true);
+        } catch (_) {}
+        await Future<void>.delayed(Duration(milliseconds: 400 * (attempt + 1)));
+        continue;
+      }
+      rethrow;
+    }
+  }
+}
 
 /// For MR role, list queries are scoped to their own uid; admins/managers see everyone (null).
 final scopeMrIdProvider = Provider<String?>((ref) {
@@ -28,40 +60,49 @@ final scopeMrIdProvider = Provider<String?>((ref) {
   return u.id;
 });
 
-final areasProvider = StreamProvider<List<Area>>((ref) => ref.watch(repoProvider).areas());
-final doctorsProvider = StreamProvider<List<Doctor>>((ref) => ref.watch(repoProvider).doctors());
-final partiesProvider = StreamProvider<List<Party>>((ref) => ref.watch(repoProvider).parties());
-final productsProvider = StreamProvider<List<Product>>((ref) => ref.watch(repoProvider).products());
-final saleControlsProvider = StreamProvider<SaleControls>((ref) => ref.watch(repoProvider).saleControls());
-final usersProvider = StreamProvider<List<AppUser>>((ref) => ref.watch(repoProvider).users());
-final companiesProvider = StreamProvider<List<Company>>((ref) => ref.watch(repoProvider).companies());
-final categoriesProvider = StreamProvider<List<String>>((ref) => ref.watch(repoProvider).productCategories());
+final areasProvider = StreamProvider<List<Area>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).areas(), whenSignedOut: const []));
+final doctorsProvider = StreamProvider<List<Doctor>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).doctors(), whenSignedOut: const []));
+final partiesProvider = StreamProvider<List<Party>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).parties(), whenSignedOut: const []));
+final productsProvider = StreamProvider<List<Product>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).products(), whenSignedOut: const []));
+final saleControlsProvider = StreamProvider<SaleControls>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).saleControls(), whenSignedOut: const SaleControls()));
+final usersProvider = StreamProvider<List<AppUser>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).users(), whenSignedOut: const []));
+final companiesProvider = StreamProvider<List<Company>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).companies(), whenSignedOut: const []));
+final categoriesProvider = StreamProvider<List<String>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).productCategories(), whenSignedOut: const []));
 
-final doctorProvider = StreamProvider.family<Doctor?, String>((ref, id) => ref.watch(repoProvider).doctor(id));
-final partyProvider = StreamProvider.family<Party?, String>((ref, id) => ref.watch(repoProvider).party(id));
-final orderProvider = StreamProvider.family<SalesOrder?, String>((ref, id) => ref.watch(repoProvider).order(id));
+final doctorProvider = StreamProvider.family<Doctor?, String>((ref, id) => guardedAuthStream(ref, () => ref.watch(repoProvider).doctor(id), whenSignedOut: null));
+final partyProvider = StreamProvider.family<Party?, String>((ref, id) => guardedAuthStream(ref, () => ref.watch(repoProvider).party(id), whenSignedOut: null));
+final orderProvider = StreamProvider.family<SalesOrder?, String>((ref, id) => guardedAuthStream(ref, () => ref.watch(repoProvider).order(id), whenSignedOut: null));
+final partyOrdersProvider = StreamProvider.autoDispose.family<List<SalesOrder>, String>((ref, id) {
+  final scope = ref.watch(scopeMrIdProvider);
+  final now = DateTime.now();
+  return guardedAuthStream(
+    ref,
+    () => ref.watch(repoProvider).orders(partyId: id, mrId: scope, from: DateTime(now.year - 2, now.month, now.day), to: now),
+    whenSignedOut: const [],
+  );
+});
 
 final todayTourPlanProvider = StreamProvider<TourPlanDay?>((ref) {
   final u = ref.watch(currentUserProvider).valueOrNull;
-  if (u == null) return Stream.value(null);
-  return ref.watch(repoProvider).tourPlanDay(u.id, DateTime.now());
+  if (u == null || !u.active) return Stream.value(null);
+  return _retryOnPermissionDenied(ref, () => ref.watch(repoProvider).tourPlanDay(u.id, DateTime.now()));
 });
 
 final dashboardProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) => ref.watch(repoProvider).dashboard());
 
 // ---------------- Stock batches / near expiry
-final productBatchesProvider = StreamProvider.autoDispose.family<List<Batch>, String>((ref, productId) => ref.watch(repoProvider).batchesFor(productId));
-final stockBatchesProvider = StreamProvider.autoDispose<List<Batch>>((ref) => ref.watch(repoProvider).batchesInStock());
+final productBatchesProvider = StreamProvider.autoDispose.family<List<Batch>, String>((ref, productId) => guardedAuthStream(ref, () => ref.watch(repoProvider).batchesFor(productId), whenSignedOut: const []));
+final stockBatchesProvider = StreamProvider.autoDispose<List<Batch>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).batchesInStock(), whenSignedOut: const []));
 
 // ---------------- Targets & office expense
 final targetsProvider = FutureProvider.autoDispose.family<Map<String, dynamic>, String>((ref, month) => ref.watch(repoProvider).targets(month));
-final expenseCategoriesProvider = StreamProvider<List<ExpenseCategory>>((ref) => ref.watch(repoProvider).expenseCategories());
+final expenseCategoriesProvider = StreamProvider<List<ExpenseCategory>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).expenseCategories(), whenSignedOut: const []));
 
 /// Month's expense entries — MRs only see (and may only query) their own.
 final expensesProvider = StreamProvider.autoDispose.family<List<Expense>, String>((ref, month) {
   final u = ref.watch(currentUserProvider).valueOrNull;
-  if (u == null) return Stream.value(const []);
-  return ref.watch(repoProvider).expenses(month, createdBy: u.canSeeAll ? null : u.id);
+  if (u == null || !u.active) return Stream.value(const []);
+  return _retryOnPermissionDenied(ref, () => ref.watch(repoProvider).expenses(month, createdBy: u.canSeeAll ? null : u.id));
 });
 
 final invoiceSettingsProvider = FutureProvider.autoDispose<InvoiceSettings>((ref) => ref.watch(repoProvider).invoiceSettings());
@@ -103,10 +144,8 @@ class LocalDraftsNotifier extends Notifier<List<OrderDraft>> {
 
 final localOrderDraftsProvider = NotifierProvider<LocalDraftsNotifier, List<OrderDraft>>(LocalDraftsNotifier.new);
 final remoteOrderDraftsProvider = StreamProvider.autoDispose<List<OrderDraft>>((ref) {
-  final uid = ref.watch(authStateProvider).valueOrNull?.uid;
-  if (uid == null) return Stream.value(const []);
   final scope = ref.watch(scopeMrIdProvider);
-  return ref.watch(repoProvider).orderDrafts(scope);
+  return guardedAuthStream(ref, () => ref.watch(repoProvider).orderDrafts(scope), whenSignedOut: const []);
 });
 final orderDraftsProvider = Provider<List<OrderDraft>>((ref) {
   final local = ref.watch(localOrderDraftsProvider);
@@ -125,7 +164,7 @@ final orderDraftsProvider = Provider<List<OrderDraft>>((ref) {
 });
 
 final notificationsProvider = StreamProvider.autoDispose<List<AppNotification>>((ref) {
-  final uid = ref.watch(authStateProvider).valueOrNull?.uid;
-  if (uid == null) return Stream.value(const []);
-  return ref.watch(repoProvider).notifications(uid);
+  final uid = ref.watch(currentUserProvider).valueOrNull?.id;
+  if (uid == null || uid.isEmpty) return Stream.value(const []);
+  return guardedAuthStream(ref, () => ref.watch(repoProvider).notifications(uid), whenSignedOut: const []);
 });

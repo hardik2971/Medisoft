@@ -34,6 +34,7 @@ export interface ReportResult {
   headerMeta?: Array<{ label: string; value: string }>;
   tAccount?: { sections: TAccountSection[] };
   gstJson?: unknown;
+  doctors?: Array<Record<string, unknown>>;
 }
 
 export interface ReportParams {

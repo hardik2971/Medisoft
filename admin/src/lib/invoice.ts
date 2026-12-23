@@ -24,6 +24,20 @@ function words(n: number): string {
   return parts.join(" ");
 }
 
+function outstandingFromDocs(partyData: Record<string, unknown>, billsDocs: Array<{ data: () => Record<string, any> }>) {
+  const out: { date: string; amount: number; no: string }[] = [];
+  let left = Number(partyData.outstanding) || 0;
+  for (const d of billsDocs) {
+    const b = d.data();
+    if (left <= 0.5) break;
+    if (!SOLD.includes(String(b.status ?? "")) || b.isReturn || (Number(b.total) || 0) <= 0) continue;
+    const amt = Math.min(Number(b.total) || 0, left);
+    out.push({ date: fmtDate(b.createdAt), amount: amt, no: String(b.billNo || `#${b.orderNo}`) });
+    left -= amt;
+  }
+  return out;
+}
+
 async function fetchInvoiceDetails(o: Doc, partyOverride?: Doc | null) {
   const [setS, partyS, billsS] = await Promise.all([
     getDoc(doc(db, "settings", "invoice")),
@@ -34,27 +48,16 @@ async function fetchInvoiceDetails(o: Doc, partyOverride?: Doc | null) {
   ]);
   const c = (setS.data() ?? {}) as Record<string, unknown>;
   const p = (partyOverride ?? partyS?.data() ?? {}) as Record<string, unknown>;
-  const out: { date: string; amount: number; no: string }[] = [];
-  let left = Number(p.outstanding) || 0;
-  for (const d of billsS?.docs ?? []) {
-    const b = d.data();
-    if (left <= 0.5) break;
-    if (!SOLD.includes(b.status) || b.isReturn || (Number(b.total) || 0) <= 0) continue;
-    const amt = Math.min(Number(b.total) || 0, left);
-    out.push({ date: fmtDate(b.createdAt), amount: amt, no: b.billNo || `#${b.orderNo}` });
-    left -= amt;
-  }
-  return { c, p, out };
+  return { c, p, out: outstandingFromDocs(p, billsS?.docs ?? []) };
 }
 
-/** Opens a print-ready TAX INVOICE (A4 landscape) for an order — modelled on the Mediport bill format. */
-export async function printInvoice(o: Doc) {
-  const win = window.open("", "_blank");
-  if (!win) throw new Error("Allow pop-ups to print the invoice.");
-  win.document.write("<p style='font-family:sans-serif;padding:24px'>Preparing invoice…</p>");
-
-  const { c, p, out } = await fetchInvoiceDetails(o);
-
+function renderInvoiceWrapHtml(
+  o: Doc,
+  c: Record<string, unknown>,
+  p: Record<string, unknown>,
+  out: { date: string; amount: number; no: string }[],
+  withPageBreak = false,
+): string {
   const items = (o.items ?? []) as Doc[];
   const isRet = !!o.isReturn;
   const isIgst = !!p.gstNo && c.stateCode && String(p.gstNo).slice(0, 2) !== String(c.stateCode);
@@ -68,7 +71,7 @@ export async function printInvoice(o: Doc) {
     const expCell = alloc ? alloc.map((a: Doc) => esc(fmtExpiry(a.expiry))).filter(Boolean).join("<br/>") : esc(fmtExpiry(it.expiry));
     const batchCell = alloc ? alloc.map((a: Doc) => `${esc(a.batchNo)} (${a.qty})`).join("<br/>") : esc(it.batchNo);
     return `<tr>
-      <td>${i + 1}</td><td class="l"><b>${esc(it.productName)}</b></td><td>${esc(it.hsn)}</td><td>${esc((it.mfg || "").split(" ")[0])}</td><td>${esc(it.packing)}</td>
+      <td>${i + 1}</td><td class="l"><b>${esc(it.productName)}</b></td><td>${esc(it.hsn)}</td><td>${esc(it.packing)}</td>
       <td>${expCell}</td><td>${batchCell}</td><td class="r">${m2(it.mrp)}</td><td class="r">${qtyVal}</td><td class="r">${it.free || ""}</td>
       <td class="r">${m2(it.rate)}</td><td class="r">${m2(grossVal)}</td><td class="r">${m2(it.discPct)}</td><td class="r">${m2(taxableVal)}</td>
       <td class="r">${m2(it.gstPct)}</td><td class="r">${m2(gstVal)}</td><td class="r"><b>${m2(amtVal)}</b></td></tr>`;
@@ -91,34 +94,16 @@ export async function printInvoice(o: Doc) {
   const date = toDate(o.billedAt ?? o.createdAt);
   const terms = String(c.terms ?? "").split("\n").filter(Boolean);
 
-  win.document.open();
-  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Invoice ${esc(o.billNo || o.orderNo)} · ${esc(o.partyName)}</title>
-<style>
-@page{size:A4 landscape;margin:8mm}
-*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#0f172a;margin:0}
-.wrap{border:1.5px solid #1e3a5f;border-radius:6px;overflow:hidden}
-.top{display:grid;grid-template-columns:1.25fr 1fr;border-bottom:1.5px solid #1e3a5f}
-.co{padding:10px 12px;background:linear-gradient(135deg,#e0f2fe,#ecfdf5)}
-.co h1{margin:0;font-size:22px;letter-spacing:.5px;color:#0c4a6e}.co .tag{color:#047857;font-style:italic;font-size:11px}
-.pt{padding:10px 12px;border-left:1.5px solid #1e3a5f}.pt h2{margin:0 0 2px;font-size:14px}
-.meta{display:grid;grid-template-columns:1fr auto auto;gap:12px;padding:6px 12px;background:#1e3a5f;color:#fff;font-weight:bold}
-table{width:100%;border-collapse:collapse}th{background:#f1f5f9;font-size:10px;border-bottom:1px solid #94a3b8;padding:5px 4px}
-td{padding:4px;border-bottom:1px solid #e2e8f0;text-align:center;font-size:10.5px}td.l{text-align:left}td.r,th.r{text-align:right}
-.bottom{display:grid;grid-template-columns:1.2fr 1fr 1fr;border-top:1.5px solid #1e3a5f}
-.bottom>div{padding:8px 12px}.bottom>div+div{border-left:1px solid #cbd5e1}
-.tot td{border:none;padding:2px 4px}.grand{font-size:18px;font-weight:bold;color:#0c4a6e}
-.small{font-size:10px;color:#475569}.sign{text-align:right;margin-top:26px;font-weight:bold}
-@media screen{body{background:#e2e8f0;padding:20px}.wrap{background:#fff;max-width:1180px;margin:auto;box-shadow:0 10px 40px rgba(0,0,0,.15)}}
-</style></head><body><div class="wrap">
+  return `<div class="wrap${withPageBreak ? " page-break" : ""}">
 <div class="top"><div class="co"><h1>${esc(c.companyName || "")}</h1><div class="tag">${esc(c.tagline || "")}</div>
 <div>${esc(c.address || "")}</div><div>${c.phone ? `Ph: ${esc(c.phone)}` : ""} ${c.email ? ` · ${esc(c.email)}` : ""}</div>
 <div><b>GSTIN:</b> ${esc(c.gstNo || "")} &nbsp; <b>DL No.:</b> ${esc(c.dlNo || "")}</div></div>
 <div class="pt"><div class="small">Bill to</div><h2>${esc(o.partyName)}</h2><div>${esc(p.address || "")}${p.areaName ? `, ${esc(p.areaName)}` : ""}</div>
 <div>${p.mobile ? `Ph: ${esc(p.mobile)}` : ""}</div><div><b>GSTIN:</b> ${esc(p.gstNo || "—")} &nbsp; <b>PAN:</b> ${esc(p.panNo || "—")}</div>
 <div><b>DL No.:</b> ${esc([p.dlNo1, p.dlNo2].filter(Boolean).join(", ") || "—")}</div></div></div>
-<div class="meta"><div>${isRet ? "SALE RETURN / CREDIT NOTE" : "TAX INVOICE"} &nbsp;·&nbsp; Inv. No.: ${esc(o.billNo || "#" + o.orderNo)}${isRet ? ` · ${esc(String(o.returnType || "normal").toUpperCase())}` : " / Credit"} &nbsp;·&nbsp; Deliver by: ${esc(o.deliveryMrName || o.mrName || "")}</div>
+<div class="meta"><div>${isRet ? "SALE RETURN / CREDIT NOTE" : "TAX INVOICE"} &nbsp;·&nbsp; Inv. No.: ${esc(o.billNo || "#" + o.orderNo)}${isRet ? ` · ${esc(String(o.returnType || "normal").toUpperCase())}` : " / Credit"} &nbsp;·&nbsp; Deliver by: ${esc(o.deliveryMrName || p.mrName || o.mrName || "")}</div>
 <div>Date: ${date ? fmtDate(date) : ""}</div><div>Outstanding: ₹${m2(p.outstanding)}</div></div>
-<table><thead><tr><th>Sr</th><th style="text-align:left">Product</th><th>HSN</th><th>Mfg</th><th>Pack</th><th>Exp</th><th>Batch</th><th class="r">MRP</th><th class="r">Qty</th><th class="r">Free</th><th class="r">Rate</th><th class="r">Amount</th><th class="r">Disc%</th><th class="r">Taxable</th><th class="r">GST%</th><th class="r">GST Amt</th><th class="r">Net Amt</th></tr></thead>
+<table><thead><tr><th>Sr</th><th style="text-align:left">Product</th><th>HSN</th><th>Pack</th><th>Exp</th><th>Batch</th><th class="r">MRP</th><th class="r">Qty</th><th class="r">Free</th><th class="r">Rate</th><th class="r">Amount</th><th class="r">Disc%</th><th class="r">Taxable</th><th class="r">GST%</th><th class="r">GST Amt</th><th class="r">Net Amt</th></tr></thead>
 <tbody>${rows}</tbody></table>
 <div class="bottom">
 <div><b>Total items: ${items.length}</b> &nbsp; Qty: ${items.reduce((s, i) => s + (Number(i.qty) || 0), 0)} + ${items.reduce((s, i) => s + (Number(i.free) || 0), 0)} free
@@ -132,9 +117,70 @@ ${o.remarks ? `<div class="small" style="margin-top:6px"><b>Remarks:</b> ${esc(o
 <tr><td>Round off</td><td class="r">${roundOff > 0 ? `+${m2(roundOff)}` : m2(roundOff)}</td></tr><tr><td class="grand">Net amount</td><td class="r grand">₹${m2(netRounded)}</td></tr></table>
 <div class="small" style="margin-top:4px">Rupees ${words(netRounded)} only</div>
 <div class="sign">For, ${esc(c.companyName || "")}<br><br><span class="small">Authorised signatory</span></div></div>
-</div></div>
-<script>setTimeout(()=>window.print(),350)</script></body></html>`);
-  win.document.close();
+</div></div>`;
+}
+
+/** Opens one print window containing one or multiple TAX INVOICE pages (A4 landscape). */
+export async function printInvoices(orders: Doc[], existingWin?: Window | null) {
+  if (!orders.length) throw new Error("Select at least one bill or order to print.");
+  const win = existingWin && !existingWin.closed ? existingWin : window.open("", "_blank");
+  if (!win) throw new Error("Allow pop-ups to print invoices.");
+  win.document.open();
+  win.document.write(`<p style='font-family:sans-serif;padding:24px'>Preparing ${orders.length} ${orders.length === 1 ? "invoice" : "invoices"}…</p>`);
+
+  try {
+    const uniquePartyIds = [...new Set(orders.map((o) => String(o.partyId || "")).filter(Boolean))];
+    const [setS, ...partyResults] = await Promise.all([
+      getDoc(doc(db, "settings", "invoice")),
+      ...uniquePartyIds.map(async (pid) => {
+        const [pSnap, bSnap] = await Promise.all([
+          getDoc(doc(db, "parties", pid)),
+          getDocs(query(collection(db, "orders"), where("partyId", "==", pid), orderBy("createdAt", "desc"), limit(40))),
+        ]);
+        const pData = (pSnap.data() ?? {}) as Record<string, unknown>;
+        return [pid, { p: pData, out: outstandingFromDocs(pData, bSnap.docs) }] as const;
+      }),
+    ]);
+    const c = (setS.data() ?? {}) as Record<string, unknown>;
+    const partyCache = new Map(partyResults);
+    const bodyHtml = orders
+      .map((o, i) => {
+        const hit = partyCache.get(String(o.partyId || ""));
+        return renderInvoiceWrapHtml(o, c, hit?.p ?? {}, hit?.out ?? [], i < orders.length - 1);
+      })
+      .join("\n");
+    const title = orders.length === 1 ? `Invoice ${esc(orders[0].billNo || orders[0].orderNo)} · ${esc(orders[0].partyName)}` : `${orders.length} Invoices`;
+
+    win.document.open();
+    win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
+<style>
+@page{size:A4 landscape;margin:8mm}
+*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#0f172a;margin:0}
+.wrap{border:1.5px solid #1e3a5f;border-radius:6px;overflow:hidden}
+.page-break{page-break-after:always;break-after:page}
+.top{display:grid;grid-template-columns:1.25fr 1fr;border-bottom:1.5px solid #1e3a5f}
+.co{padding:10px 12px;background:linear-gradient(135deg,#e0f2fe,#ecfdf5)}
+.co h1{margin:0;font-size:22px;letter-spacing:.5px;color:#0c4a6e}.co .tag{color:#047857;font-style:italic;font-size:11px}
+.pt{padding:10px 12px;border-left:1.5px solid #1e3a5f}.pt h2{margin:0 0 2px;font-size:14px}
+.meta{display:grid;grid-template-columns:1fr auto auto;gap:12px;padding:6px 12px;background:#1e3a5f;color:#fff;font-weight:bold}
+table{width:100%;border-collapse:collapse}th{background:#f1f5f9;font-size:10px;border-bottom:1px solid #94a3b8;padding:5px 4px}
+td{padding:4px;border-bottom:1px solid #e2e8f0;text-align:center;font-size:10.5px}td.l{text-align:left}td.r,th.r{text-align:right}
+.bottom{display:grid;grid-template-columns:1.2fr 1fr 1fr;border-top:1.5px solid #1e3a5f}
+.bottom>div{padding:8px 12px}.bottom>div+div{border-left:1px solid #cbd5e1}
+.tot td{border:none;padding:2px 4px}.grand{font-size:18px;font-weight:bold;color:#0c4a6e}
+.small{font-size:10px;color:#475569}.sign{text-align:right;margin-top:26px;font-weight:bold}
+@media screen{body{background:#e2e8f0;padding:20px;display:grid;gap:20px}.wrap{background:#fff;width:100%;max-width:1180px;margin:auto;box-shadow:0 10px 40px rgba(0,0,0,.15)}}
+</style></head><body>${bodyHtml}<script>setTimeout(()=>window.print(),350)</script></body></html>`);
+    win.document.close();
+  } catch (e) {
+    win.close();
+    throw e;
+  }
+}
+
+/** Opens a print-ready TAX INVOICE (A4 landscape) for an order — modelled on the Mediport bill format. */
+export async function printInvoice(o: Doc, existingWin?: Window | null) {
+  return printInvoices([o], existingWin);
 }
 
 /** Opens a print-ready Purchase Return / Debit Note with positive figures. */
@@ -336,9 +382,8 @@ function buildTaxInvoicePdfBlob(o: Doc, c: Record<string, unknown>, p: Record<st
 
   const cols: Array<{ key: string; label: string; w: number; align: "l" | "c" | "r" }> = [
     { key: "sr", label: "Sr", w: 22, align: "c" },
-    { key: "prod", label: "Product", w: 140, align: "l" },
+    { key: "prod", label: "Product", w: 186, align: "l" },
     { key: "hsn", label: "HSN", w: 46, align: "c" },
-    { key: "mfg", label: "Mfg", w: 46, align: "c" },
     { key: "pack", label: "Pack", w: 44, align: "c" },
     { key: "exp", label: "Exp", w: 34, align: "c" },
     { key: "batch", label: "Batch", w: 66, align: "c" },
@@ -434,7 +479,7 @@ function buildTaxInvoicePdfBlob(o: Doc, c: Record<string, unknown>, p: Record<st
     const metaH = 19;
     const metaB = hdrB - metaH; // 472
     fillRect(M, metaB, innerW, metaH, "1e3a5f");
-    const metaLeft = `${isRet ? "SALE RETURN / CREDIT NOTE" : "TAX INVOICE"}   |   Inv. No.: ${billLabel}${isRet ? ` (${String(o.returnType || "normal").toUpperCase()})` : " / Credit"}   |   Deliver by: ${o.deliveryMrName || o.mrName || "-"}`;
+    const metaLeft = `${isRet ? "SALE RETURN / CREDIT NOTE" : "TAX INVOICE"}   |   Inv. No.: ${billLabel}${isRet ? ` (${String(o.returnType || "normal").toUpperCase()})` : " / Credit"}   |   Deliver by: ${o.deliveryMrName || p.mrName || o.mrName || "-"}`;
     txt(fitHelv(metaLeft, 480, 8.5, true), M + 10, metaB + 6, 8.5, true, "ffffff");
     txt(`Date: ${date ? fmtDate(date) : "-"}`, M + 510, metaB + 6, 8.5, true, "ffffff");
     txt(`Outstanding: Rs. ${m2(p.outstanding)}`, M, metaB + 6, 8.5, true, "ffffff", "r", innerW - 7);
@@ -490,9 +535,8 @@ function buildTaxInvoicePdfBlob(o: Doc, c: Record<string, unknown>, p: Record<st
     let cx = M;
     const vals: Record<string, string> = {
       sr: String(idx + 1),
-      prod: fitHelv(String(it.productName || ""), 134, 8, true),
+      prod: fitHelv(String(it.productName || ""), 180, 8, true),
       hsn: fitHelv(String(it.hsn || "-"), 42, 7.5),
-      mfg: fitHelv(String((it.mfg || "").split(" ")[0] || "-"), 42, 7.5),
       pack: fitHelv(String(it.packing || "-"), 40, 7.5),
       mrp: m2(it.mrp),
       qty: String(qtyVal),

@@ -22,6 +22,7 @@ export const NAV: { group: string; items: NavItem[] }[] = [
     group: "Sales",
     items: [
       { to: "/invoices", label: "Invoices & Orders", icon: Receipt, desc: "Sales bills and app orders" },
+      { to: "/delivery-report", label: "Delivery Report", icon: Truck, desc: "Select delivery person, pending & delivered bills" },
       { to: "/sale-returns", label: "Sale Returns", icon: RotateCcw, desc: "Customer credit notes & return bills" },
       { to: "/receipts", label: "Receipts", icon: HandCoins, desc: "Cash and bank collections" },
       { to: "/outstanding", label: "Outstanding", icon: Wallet, desc: "Party balances by salesman" },

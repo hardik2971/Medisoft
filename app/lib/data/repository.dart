@@ -35,6 +35,9 @@ class Repo {
       email = res['email'] as String;
     }
     await auth.signInWithEmailAndPassword(email: email, password: password);
+    try {
+      await auth.currentUser?.getIdToken(true);
+    } catch (_) {}
   }
 
   Future<void> signOut() => auth.signOut();
@@ -265,13 +268,18 @@ class Repo {
       return buildBase().snapshots().map((s) => s.docs.map(SalesOrder.fromDoc).toList());
     }
 
-    // Include both booked orders (`mrId`) and delivery-assigned orders (`deliveryMrId`).
+    // Include own orders (`mrId`), orders booked by this MR (`bookedById`), and delivery-assigned orders (`deliveryMrId`).
     final c = StreamController<List<SalesOrder>>();
     var byMr = <SalesOrder>[];
     var byDel = <SalesOrder>[];
+    var byBooked = <SalesOrder>[];
     void emit() {
       if (c.isClosed) return;
-      final merged = <String, SalesOrder>{for (final o in byMr) o.id: o, for (final o in byDel) o.id: o}.values.toList()
+      final merged = <String, SalesOrder>{
+        for (final o in byMr) o.id: o,
+        for (final o in byBooked) o.id: o,
+        for (final o in byDel) o.id: o,
+      }.values.toList()
         ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
       c.add(merged);
     }
@@ -282,7 +290,7 @@ class Repo {
       byMr = s.docs.map(SalesOrder.fromDoc).toList();
       emit();
     }, onError: c.addError);
-    // Equality-only query so no extra composite index is required for delivery-assigned orders.
+    // Equality-only queries so no extra composite index is required.
     final sub2 = _orders.where('deliveryMrId', isEqualTo: mrId).snapshots().listen((s) {
       byDel = s.docs
           .map(SalesOrder.fromDoc)
@@ -293,9 +301,20 @@ class Repo {
       byDel = <SalesOrder>[];
       emit();
     });
+    final sub3 = _orders.where('bookedById', isEqualTo: mrId).snapshots().listen((s) {
+      byBooked = s.docs
+          .map(SalesOrder.fromDoc)
+          .where((o) => (partyId == null || o.partyId == partyId) && !o.createdAt.isBefore(startDt) && !o.createdAt.isAfter(endDt))
+          .toList();
+      emit();
+    }, onError: (_) {
+      byBooked = <SalesOrder>[];
+      emit();
+    });
     c.onCancel = () {
       sub1.cancel();
       sub2.cancel();
+      sub3.cancel();
     };
     return c.stream;
   }

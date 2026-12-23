@@ -16,6 +16,9 @@ class _FakeOrdersRepo implements Repo {
       Stream.value(allOrders);
 
   @override
+  Stream<List<Party>> parties() => Stream.value(const []);
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -133,6 +136,27 @@ void main() {
       total: 420,
       createdAt: DateTime.now(),
     ),
+    SalesOrder(
+      id: 'ord-assigned-in-transit',
+      orderNo: 106,
+      billNo: 'SLT005',
+      partyId: 'p-6',
+      partyName: 'IN TRANSIT DELIVERY BILL',
+      areaName: 'Surat',
+      mrId: 'mr-pradip',
+      mrName: 'Pradip',
+      deliveryMrId: 'mr-manish',
+      deliveryMrName: 'Manish',
+      rateType: RateType.net,
+      status: OrderStatus.dispatched,
+      remarks: '',
+      items: const [],
+      subTotal: 500,
+      discount: 0,
+      gst: 25,
+      total: 525,
+      createdAt: DateTime.now(),
+    ),
   ];
 
   testWidgets('Orders tab shows only own booked orders and excludes cross-salesman deliveries', (tester) async {
@@ -180,10 +204,36 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
 
     expect(find.text('ASSIGNED DELIVERY BILL'), findsOneWidget);
+    expect(find.text('IN TRANSIT DELIVERY BILL'), findsOneWidget);
     expect(find.text('OWN UNASSIGNED BILL'), findsNothing);
     expect(find.text('OWN PENDING MEDICAL'), findsNothing);
     expect(find.text('CANCELLED ASSIGNED BILL'), findsNothing);
     expect(find.text('ALREADY DELIVERED BILL'), findsNothing);
+    expect(find.text('In transit'), findsOneWidget);
+
+    // Filter to Billed -> Dispatch only (never Dispatch + Delivered together)
+    await tester.tap(find.text('Billed'));
+    await tester.pump();
+    expect(find.text('ASSIGNED DELIVERY BILL'), findsOneWidget);
+    expect(find.text('IN TRANSIT DELIVERY BILL'), findsNothing);
+    expect(find.text('Select all (1)'), findsOneWidget);
+    await tester.tap(find.text('Select all (1)'));
+    await tester.pump();
+    expect(find.text('Dispatch (1)'), findsOneWidget);
+    expect(find.text('Mark Delivered (1)'), findsNothing);
+
+    await tester.tap(find.text('Clear'));
+    await tester.pump();
+
+    // Filter to In transit -> Mark Delivered only
+    await tester.tap(find.text('In transit'));
+    await tester.pump();
+    expect(find.text('IN TRANSIT DELIVERY BILL'), findsOneWidget);
+    expect(find.text('ASSIGNED DELIVERY BILL'), findsNothing);
+    await tester.tap(find.text('Select all (1)'));
+    await tester.pump();
+    expect(find.text('Dispatch (1)'), findsNothing);
+    expect(find.text('Mark Delivered (1)'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 1));

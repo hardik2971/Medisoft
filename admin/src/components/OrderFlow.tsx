@@ -1,9 +1,10 @@
 import clsx from "clsx";
 import { motion } from "framer-motion";
 import { Check, CheckCircle2, ClipboardCheck, Layers, MessageCircle, PackageCheck, Pencil, Printer, Receipt, RotateCcw, ShoppingCart, Trash2, Truck, XCircle } from "lucide-react";
+import { doc, getDoc } from "firebase/firestore";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { api } from "../firebase";
+import { api, db } from "../firebase";
 import { notifyChanged, useCollection, type Doc } from "../lib/data";
 import { fmtDateTime, fmtExpiry, inr, toDate } from "../lib/format";
 import { printInvoice, shareInvoicePdf } from "../lib/invoice";
@@ -25,7 +26,7 @@ export function OrderFlow({ order, onChanged, onEdit, onDeleted, onMessage, hide
   const [busy, setBusy] = useState(false);
   const [dispatch, setDispatch] = useState(false);
   const [billing, setBilling] = useState(false);
-  const [billedResult, setBilledResult] = useState<{ billNo: string } | null>(null);
+  const [billedResult, setBilledResult] = useState<{ billNo: string; freshOrder?: Doc } | null>(null);
   const cancelled = order.status === "cancelled";
   const idx = ORDER_FLOW.indexOf(order.status);
   const next = !cancelled && idx >= 0 && idx < ORDER_FLOW.length - 1 ? ORDER_FLOW[idx + 1] : null;
@@ -71,7 +72,9 @@ export function OrderFlow({ order, onChanged, onEdit, onDeleted, onMessage, hide
       setBilling(false);
       setDispatch(false);
       if (status === "billed") {
-        setBilledResult({ billNo: res?.billNo || order.billNo || `#${order.orderNo}` });
+        const snap = await getDoc(doc(db, "orders", order.id)).catch(() => null);
+        const freshOrder = snap?.exists() ? ({ id: snap.id, ...snap.data() } as Doc) : undefined;
+        setBilledResult({ billNo: res?.billNo || freshOrder?.billNo || order.billNo || `#${order.orderNo}`, freshOrder });
       } else {
         onChanged();
       }
@@ -175,14 +178,19 @@ export function OrderFlow({ order, onChanged, onEdit, onDeleted, onMessage, hide
               <button
                 type="button"
                 className="btn-primary"
-                onClick={() => printInvoice({ ...order, status: "billed", billNo: billedResult.billNo }).catch((e) => onMessage(e.message))}
+                onClick={() => printInvoice(billedResult.freshOrder ?? { ...order, status: "billed", billNo: billedResult.billNo }).catch((e) => onMessage(e.message))}
               >
                 <Printer className="size-4" /> Generate PDF
               </button>
               <button
                 type="button"
                 className="btn bg-emerald-600 text-white hover:bg-emerald-700"
-                onClick={() => shareWhatsApp(billedResult.billNo)}
+                onClick={() => {
+                  const target = billedResult.freshOrder ?? { ...order, status: "billed", billNo: billedResult.billNo };
+                  shareInvoicePdf(target, partyDoc, true)
+                    .then((mode) => onMessage(mode === "shared" ? "Invoice PDF shared ✓" : "Invoice PDF downloaded & WhatsApp opened — attach PDF in chat ✓"))
+                    .catch((e) => onMessage(e instanceof Error ? e.message : String(e)));
+                }}
               >
                 <MessageCircle className="size-4" /> Share WhatsApp
               </button>

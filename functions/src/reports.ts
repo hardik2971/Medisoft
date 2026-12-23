@@ -89,6 +89,7 @@ const builders: Record<string, Builder> = {
   topProducts: reportSalesmanTopProducts,
   nonBilledParties: reportNoBillParties,
   doctorCommission: reportLegacyDoctorCommission,
+  doctorIncentive: reportLegacyDoctorCommission,
   partyAnalysis: reportMonthPartySale,
   outstanding: (p) => reportOutstanding(p, true),
   visitSummary: reportLegacyVisitSummary,

@@ -27,7 +27,7 @@ const reportDefs = [
   ReportDef('mrManufacturer', 'Salesman + manufacturer', 'Manufacturer sales per salesman', Icons.business_rounded, AppColors.primaryGradient),
   ReportDef('topProducts', 'Top selling products', 'Best sellers by value', Icons.emoji_events_rounded, AppColors.roseGradient),
   ReportDef('nonBilledParties', 'Non-billed parties', 'Parties with no order in range', Icons.person_off_rounded, AppColors.goldGradient),
-  ReportDef('doctorCommission', 'Doctor commission', 'Sales via related parties × commission %', Icons.volunteer_activism_rounded, AppColors.violetGradient),
+  ReportDef('doctorCommission', 'Dr. Incentive', 'Doctor & product-wise incentive amount', Icons.volunteer_activism_rounded, AppColors.violetGradient),
   ReportDef('partyAnalysis', 'Party analysis', 'Monthly sale per party, salesman-wise', Icons.analytics_rounded, AppColors.primaryGradient),
   ReportDef('outstanding', 'Outstanding', 'Salesman-wise party balances', Icons.account_balance_wallet_rounded, AppColors.roseGradient),
   ReportDef('visitSummary', 'Visit summary', 'Doctor calls per salesman', Icons.how_to_reg_rounded, AppColors.primaryGradient),
@@ -49,7 +49,7 @@ class ReportsHubScreen extends StatelessWidget {
                 final r = reportDefs[i];
                 return GlassCard(
                   padding: const EdgeInsets.all(12),
-                  onTap: () => context.push('/reports/${r.type}'),
+                  onTap: () => context.push(r.type == 'doctorCommission' ? '/dr-incentive' : '/reports/${r.type}'),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Hero(tag: 'rep-${r.type}', child: IconBubble(icon: r.icon, gradient: r.gradient, size: 38)),
                     const Spacer(),

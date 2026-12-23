@@ -115,6 +115,12 @@ class _DoctorsScreenState extends ConsumerState<DoctorsScreen> {
         const SliverToBoxAdapter(child: SizedBox(height: 8)),
         AsyncSliver(
           value: doctors,
+          onRetry: () {
+            ref.invalidate(currentUserProvider);
+            ref.invalidate(doctorsProvider);
+            ref.invalidate(partiesProvider);
+            ref.invalidate(areasProvider);
+          },
           builder: (all) {
             final list = all.where((d) {
               if (_callTodayOnly && !d.isCallDueToday) return false;

@@ -108,9 +108,9 @@ class InvoicePdf {
     }
     final slabKeys = slabs.keys.toList()..sort();
 
-    const headers = ['Sr', 'Product', 'HSN', 'Mfg', 'Pack', 'Exp', 'Batch', 'MRP', 'Qty', 'Free', 'Rate', 'Amount', 'Disc%', 'Taxable', 'GST%', 'GST Amt', 'Net Amt'];
-    const widths = <double>[2.2, 13, 4.5, 6, 4.5, 4.2, 6, 4.8, 3.4, 3.2, 5, 6, 3.6, 6, 3.4, 5.4, 6.6];
-    const rightFrom = 7; // numeric columns start at MRP
+    const headers = ['Sr', 'Product', 'HSN', 'Pack', 'Exp', 'Batch', 'MRP', 'Qty', 'Free', 'Rate', 'Amount', 'Disc%', 'Taxable', 'GST%', 'GST Amt', 'Net Amt'];
+    const widths = <double>[2.2, 19, 4.5, 4.5, 4.2, 6, 4.8, 3.4, 3.2, 5, 6, 3.6, 6, 3.4, 5.4, 6.6];
+    const rightFrom = 6; // numeric columns start at MRP
 
     pw.Widget cell(String v, int col, {bool bold = false, PdfColor? bg}) => pw.Container(
           color: bg,
@@ -126,32 +126,31 @@ class InvoicePdf {
           cell('${i + 1}', 0),
           cell(it.productName, 1),
           cell(it.hsn, 2),
-          cell(it.mfg, 3),
-          cell(it.packing, 4),
-          cell(fmtExpiry(it.expiry), 5),
-          cell(it.batchNo, 6),
-          cell(it.mrp > 0 ? _m(it.mrp) : '', 7),
-          cell(_q(it.qty), 8),
-          cell(it.free > 0 ? _q(it.free) : '', 9),
-          cell(_m(it.rate), 10),
-          cell(_m(it.gross), 11),
-          cell(it.discPct > 0 ? _q(it.discPct) : '', 12),
-          cell(_m(it.taxable), 13),
-          cell(_q(it.gstPct), 14),
-          cell(_m(it.gst), 15),
-          cell(_m(it.amount), 16, bold: true),
+          cell(it.packing, 3),
+          cell(fmtExpiry(it.expiry), 4),
+          cell(it.batchNo, 5),
+          cell(it.mrp > 0 ? _m(it.mrp) : '', 6),
+          cell(_q(it.qty), 7),
+          cell(it.free > 0 ? _q(it.free) : '', 8),
+          cell(_m(it.rate), 9),
+          cell(_m(it.gross), 10),
+          cell(it.discPct > 0 ? _q(it.discPct) : '', 11),
+          cell(_m(it.taxable), 12),
+          cell(_q(it.gstPct), 13),
+          cell(_m(it.gst), 14),
+          cell(_m(it.amount), 15, bold: true),
         ]),
       pw.TableRow(children: [
         for (var i = 0; i < headers.length; i++)
           cell(
             switch (i) {
               1 => 'Total (${items.length} items)',
-              8 => _q(items.fold<int>(0, (a, e) => a + e.qty)),
-              9 => _q(items.fold<int>(0, (a, e) => a + e.free)),
-              11 => _m(gross),
-              13 => _m(taxable),
-              15 => _m(gst),
-              16 => _m(net),
+              7 => _q(items.fold<int>(0, (a, e) => a + e.qty)),
+              8 => _q(items.fold<int>(0, (a, e) => a + e.free)),
+              10 => _m(gross),
+              12 => _m(taxable),
+              14 => _m(gst),
+              15 => _m(net),
               _ => '',
             },
             i,

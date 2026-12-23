@@ -4,6 +4,7 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
@@ -14,11 +15,6 @@ import '../../data/providers.dart';
 
 final _partyHistoryProvider = StreamProvider.autoDispose.family<List<Map<String, dynamic>>, String>((ref, id) => ref.watch(repoProvider).partyHistory(id));
 final _partyPaymentsProvider = StreamProvider.autoDispose.family<List<Payment>, String>((ref, id) => ref.watch(repoProvider).payments(id));
-final _partyOrdersProvider = StreamProvider.autoDispose.family<List<SalesOrder>, String>((ref, id) {
-  final now = DateTime.now();
-  // MRs may only read their own orders (security rules), so scope the query for them.
-  return ref.watch(repoProvider).orders(partyId: id, mrId: ref.watch(scopeMrIdProvider), from: DateTime(now.year - 1, now.month, now.day), to: now);
-});
 
 class PartyDetailScreen extends ConsumerStatefulWidget {
   const PartyDetailScreen({super.key, required this.id});
@@ -41,7 +37,7 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
       title: p?.name ?? 'Party',
       subtitle: p == null ? null : '${p.partyType} · ${p.areaName}',
       actions: [
-        if (p != null && showOs) IconButton(tooltip: 'Share outstanding', icon: const Icon(Icons.ios_share_rounded), onPressed: () => shareOutstanding(p)),
+        if (p != null && showOs) IconButton(tooltip: 'Share outstanding', icon: const Icon(Icons.ios_share_rounded), onPressed: () => sharePartyOutstanding(ref, p)),
         if (p != null) IconButton(icon: const Icon(Icons.edit_rounded), onPressed: () => context.push('/party/${p.id}/edit')),
       ],
       fab: p == null
@@ -122,7 +118,7 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
             ),
           ),
           if (_tab == 0) _historyTab(p),
-          if (_tab == 1) _ordersTab(me),
+          if (_tab == 1) _ordersTab(me, p),
           if (_tab == 2) _paymentsTab(p),
         ],
       ],
@@ -132,12 +128,13 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
   /// "Product last history → click & update": each product the party bought, tap to re-order with that qty.
   Widget _historyTab(Party p) => AsyncSliver(
         value: ref.watch(_partyHistoryProvider(widget.id)),
-        builder: (rows) => rows.isEmpty
-            ? const SliverToBoxAdapter(child: EmptyState(icon: Icons.inventory_2_outlined, title: 'No purchase history yet'))
-            : SliverList.builder(
-                itemCount: rows.length,
-                itemBuilder: (_, i) {
-                  final r = rows[i];
+        builder: (rows) {
+          if (rows.isEmpty) return const SliverToBoxAdapter(child: EmptyState(icon: Icons.inventory_2_outlined, title: 'No purchase history yet'));
+          final sorted = [...rows]..sort((a, b) => '${a['productName'] ?? ''}'.toLowerCase().compareTo('${b['productName'] ?? ''}'.toLowerCase()));
+          return SliverList.builder(
+            itemCount: sorted.length,
+            itemBuilder: (_, i) {
+              final r = sorted[i];
                   final entries = List<Map>.from(r['entries'] ?? const []);
                   final last = entries.isEmpty ? null : entries.first;
                   return Padding(
@@ -160,15 +157,31 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
                     ).stagger(i),
                   );
                 },
-              ),
+              );
+        },
       );
 
-  Widget _ordersTab(AppUser? me) => AsyncSliver(
-        value: ref.watch(_partyOrdersProvider(widget.id)),
-        builder: (list) => list.isEmpty
-            ? const SliverToBoxAdapter(child: EmptyState(icon: Icons.receipt_long_outlined, title: 'No orders yet'))
-            : SliverList.builder(itemCount: list.length, itemBuilder: (_, i) => Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 10), child: OrderTile(order: list[i], deliveryOnly: list[i].isDeliveryOnlyFor(me)).stagger(i))),
-      );
+  Widget _ordersTab(AppUser? me, Party p) {
+    final partyMr = p.mrName;
+    return AsyncSliver(
+      value: ref.watch(partyOrdersProvider(widget.id)),
+      builder: (list) {
+        if (list.isEmpty) return const SliverToBoxAdapter(child: EmptyState(icon: Icons.receipt_long_outlined, title: 'No orders yet'));
+        final unpaid = effectiveUnpaidBills(list, p.outstanding);
+        final dueById = {for (final u in unpaid) u.order.id: u.due};
+        return SliverList.builder(
+          itemCount: list.length,
+          itemBuilder: (_, i) {
+            final o = list[i];
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: OrderTile(order: o, salesmanName: partyMr, dueAmount: dueById[o.id], deliveryOnly: o.isDeliveryOnlyFor(me)).stagger(i),
+            );
+          },
+        );
+      },
+    );
+  }
 
   Widget _paymentsTab(Party p) => AsyncSliver(
         value: ref.watch(_partyPaymentsProvider(widget.id)),
@@ -302,36 +315,6 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
           Expanded(child: Text(v, style: const TextStyle(fontWeight: FontWeight.w600))),
         ]);
 
-  /// Compute effective unpaid bills after absorbing historical on-account settlements FIFO against [partyOutstanding].
-  List<({SalesOrder order, double due})> _effectiveUnpaidBills(List<SalesOrder> orders, double partyOutstanding) {
-    final sold = orders.where((o) => o.status.isSold && o.total > 0).toList()
-      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-    final raw = <({SalesOrder order, double due, bool isImported})>[];
-    var rawSum = 0.0;
-    for (final o in sold) {
-      final diff = o.total - o.paidAmount;
-      final d = diff > 0 ? diff : 0.0;
-      if (d > 0.01) {
-        raw.add((order: o, due: d, isImported: o.source.startsWith('NeoSoft')));
-        rawSum += d;
-      }
-    }
-    final netOut = partyOutstanding > 0 ? partyOutstanding : 0.0;
-    var credit = rawSum > netOut ? rawSum - netOut : 0.0;
-    final effective = <({SalesOrder order, double due})>[];
-    for (final b in raw) {
-      if (!b.isImported || credit <= 0.01) {
-        effective.add((order: b.order, due: b.due));
-      } else if (credit >= b.due) {
-        credit -= b.due;
-      } else {
-        effective.add((order: b.order, due: ((b.due - credit) * 100).round() / 100));
-        credit = 0;
-      }
-    }
-    return effective;
-  }
-
   Future<void> _receivePayment(BuildContext context, Party p) async {
     final amt = TextEditingController(text: p.outstanding > 0 ? p.outstanding.toStringAsFixed(2) : '');
     final refNo = TextEditingController();
@@ -345,8 +328,8 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
       isScrollControlled: true,
       builder: (ctx) => Consumer(
         builder: (ctx, sheetRef, _) {
-          final orders = sheetRef.watch(_partyOrdersProvider(p.id)).valueOrNull ?? const <SalesOrder>[];
-          final unpaid = _effectiveUnpaidBills(orders, p.outstanding);
+          final orders = sheetRef.watch(partyOrdersProvider(p.id)).valueOrNull ?? const <SalesOrder>[];
+          final unpaid = effectiveUnpaidBills(orders, p.outstanding);
           final dueById = {for (final u in unpaid) u.order.id: u};
           return StatefulBuilder(
             builder: (ctx, setS) => ConstrainedBox(
@@ -543,13 +526,10 @@ Future<void> sharePaymentReceipt(
   List<PaymentBillAllocation> bills = const [],
   String approval = 'approved',
 }) {
-  final statusLine = approval == 'pending'
-      ? '⏳ *Receipt Recorded (Pending Admin Approval)*'
-      : '✅ *Payment Receipt Confirmed*';
   final refPart = reference.trim().isNotEmpty ? ' (Ref: ${reference.trim()})' : '';
   final lines = <String>[
     '*MEDIPORT PHARMA PVT. LTD.*',
-    statusLine,
+    '✅ *Payment Receipt Confirmed*',
     '────────────────────',
     'Party: *${p.name}*',
     'Date: ${fmtDate(date)}',
@@ -563,27 +543,78 @@ Future<void> sharePaymentReceipt(
   return SharePlus.instance.share(ShareParams(text: lines.join('\n'), subject: 'Payment Receipt — ${p.name}'));
 }
 
-Future<void> shareOutstanding(Party p) => SharePlus.instance.share(ShareParams(
-      text: 'Dear ${p.name},\n'
-          'Your outstanding balance with Mediport Pharma Pvt. Ltd. as on ${fmtDate(DateTime.now())} is *${inr(p.outstanding)}*.\n'
-          'Kindly arrange the payment at the earliest.\nThank you.',
+Future<void> shareOnWhatsApp(String text, {String mobile = '', String? subject}) async {
+  final uri = whatsappUri(text, mobile: mobile);
+  try {
+    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (launched) return;
+  } catch (_) {}
+  await SharePlus.instance.share(ShareParams(text: text, subject: subject));
+}
+
+String buildOutstandingWhatsAppText(Party p, {List<({SalesOrder order, double due})> unpaidBills = const []}) {
+  final b = StringBuffer()
+    ..writeln('Dear ${p.name},')
+    ..writeln('Your outstanding balance with Mediport Pharma Pvt. Ltd. as on ${fmtDate(DateTime.now())} is *${inr(p.outstanding)}*.');
+  if (unpaidBills.isNotEmpty) {
+    b.writeln();
+    b.writeln('*Pending Bills:*');
+    for (final u in unpaidBills) {
+      final o = u.order;
+      final dt = fmtDate(o.billedAt ?? o.createdAt);
+      final isPartial = (o.total - u.due).abs() > 0.01;
+      b.writeln('• $dt · ${o.invoiceNo} — ${inr(u.due)}${isPartial ? ' (of ${inr(o.total)})' : ''}');
+    }
+  }
+  b.writeln();
+  b.writeln('Kindly arrange the payment at the earliest.');
+  b.write('Thank you.');
+  return b.toString();
+}
+
+Future<void> shareOutstanding(Party p, {List<({SalesOrder order, double due})> unpaidBills = const []}) => shareOnWhatsApp(
+      buildOutstandingWhatsAppText(p, unpaidBills: unpaidBills),
+      mobile: p.mobile,
       subject: 'Outstanding — ${p.name}',
-    ));
+    );
+
+Future<void> sharePartyOutstanding(WidgetRef ref, Party p) async {
+  var orders = ref.read(partyOrdersProvider(p.id)).valueOrNull;
+  if (orders == null) {
+    try {
+      final now = DateTime.now();
+      final scope = ref.read(scopeMrIdProvider);
+      orders = await ref
+          .read(repoProvider)
+          .orders(partyId: p.id, mrId: scope, from: DateTime(now.year - 2, now.month, now.day), to: now)
+          .first
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {
+      orders = const [];
+    }
+  }
+  final unpaid = effectiveUnpaidBills(orders, p.outstanding);
+  await shareOutstanding(p, unpaidBills: unpaid);
+}
 
 class OrderTile extends StatelessWidget {
-  const OrderTile({super.key, required this.order, this.showParty = false, this.deliveryOnly = false});
+  const OrderTile({super.key, required this.order, this.showParty = false, this.deliveryOnly = false, this.salesmanName, this.dueAmount, this.onTap});
   final SalesOrder order;
   final bool showParty;
   final bool deliveryOnly;
+  final String? salesmanName;
+  final double? dueAmount;
+  final VoidCallback? onTap;
   @override
   Widget build(BuildContext context) {
     final color = orderStatusColor(order.status);
     final hasBill = order.billNo.isNotEmpty;
     final badgeText = hasBill ? order.billNo : '#${order.orderNo}';
     final subPrefix = hasBill ? '#${order.orderNo} · ' : '';
+    final mr = (salesmanName?.trim().isNotEmpty == true) ? salesmanName!.trim() : order.mrName;
     return GlassCard(
       padding: const EdgeInsets.all(12),
-      onTap: () => context.push('/order/${order.id}'),
+      onTap: onTap ?? () => context.push('/order/${order.id}'),
       child: Row(children: [
         Container(
           constraints: const BoxConstraints(minWidth: 68, minHeight: 38),
@@ -614,7 +645,7 @@ class OrderTile extends StatelessWidget {
             Text(
               deliveryOnly
                   ? '$subPrefix${order.items.length} items · ${fmtDateTime(order.createdAt)} · Delivery'
-                  : (showParty ? '$subPrefix${fmtDateTime(order.createdAt)} · ${order.mrName}' : '$subPrefix${order.items.length} items · ${order.mrName}'),
+                  : (showParty ? '$subPrefix${fmtDateTime(order.createdAt)} · $mr' : '$subPrefix${order.items.length} items · $mr'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5),
@@ -625,6 +656,11 @@ class OrderTile extends StatelessWidget {
         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
           if (!deliveryOnly) ...[
             Text(inrCompact(order.roundedTotal), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
+            if (dueAmount != null && dueAmount! > 0.01)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text('Due ${inr(dueAmount!)}', style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w700, fontSize: 11)),
+              ),
             const SizedBox(height: 4),
           ],
           Pill(order.status.label.toUpperCase(), color: color),

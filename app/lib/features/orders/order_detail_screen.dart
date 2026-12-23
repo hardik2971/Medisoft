@@ -29,11 +29,19 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
     final me = ref.watch(currentUserProvider).valueOrNull;
     final sc = ref.watch(saleControlsProvider).valueOrNull;
     final o = order.valueOrNull;
+    final party = o != null && o.partyId.isNotEmpty ? ref.watch(partyProvider(o.partyId)).valueOrNull : null;
+    final partyMr = party?.mrName.trim() ?? '';
+    final salesmanName = partyMr.isNotEmpty ? partyMr : (o?.mrName ?? '');
     final isAdmin = me?.isAdmin == true;
     final deliveryOnly = o != null && o.isDeliveryOnlyFor(me);
     final next = o?.status.next;
     final myRule = me != null ? sc?.mrRules[me.id] : null;
-    final canAdvance = o != null && next != null && (isAdmin || (deliveryOnly ? next == OrderStatus.delivered : (next == OrderStatus.billed ? myRule?.canGenerateBill == true : myRule?.canAdvanceStage == true)));
+    final canAdvance = o != null &&
+        next != null &&
+        (isAdmin ||
+            (deliveryOnly
+                ? (next == OrderStatus.ready || next == OrderStatus.dispatched || next == OrderStatus.delivered)
+                : (next == OrderStatus.billed ? myRule?.canGenerateBill == true : myRule?.canAdvanceStage == true)));
     final canCancel = o != null && isAdmin && o.status != OrderStatus.cancelled && o.status != OrderStatus.delivered;
 
     return PremiumPage(
@@ -78,7 +86,7 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Text(o.partyName, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-                      Text(deliveryOnly ? '${o.areaName} · Delivery assigned' : '${o.areaName} · ${o.mrName}', style: const TextStyle(color: AppColors.textMuted)),
+                      Text(deliveryOnly ? '${o.areaName} · Delivery assigned' : '${o.areaName} · $salesmanName', style: const TextStyle(color: AppColors.textMuted)),
                     ]),
                   ),
                   Pill(o.status.label.toUpperCase(), color: orderStatusColor(o.status)),

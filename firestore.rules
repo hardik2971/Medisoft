@@ -78,7 +78,7 @@ service cloud.firestore {
 
     // ---------- Server-owned
     match /orders/{id} {
-      allow read: if canSeeAll() || (active() && (resource.data.mrId == request.auth.uid || resource.data.deliveryMrId == request.auth.uid));
+      allow read: if canSeeAll() || (active() && (resource.data.mrId == request.auth.uid || resource.data.deliveryMrId == request.auth.uid || resource.data.bookedById == request.auth.uid));
       allow write: if false;
     }
     match /notifications/{id} {

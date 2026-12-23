@@ -16,6 +16,7 @@ import {
   ReportRow,
   Row,
   snapDocs,
+  SOLD_STATUSES,
   sumKey,
   tsToMs,
 } from "./reportUtils";
@@ -925,44 +926,164 @@ export async function reportLegacyMrManufacturer(p: ReportParams): Promise<Repor
 }
 
 export async function reportLegacyDoctorCommission(p: ReportParams): Promise<ReportResult> {
-  const [orders, drSnap, partySnap, ruleSnap] = await Promise.all([
+  const [orders, drSnap, partySnap, ruleSnap, prodList] = await Promise.all([
     loadOrders(p.from, p.to, p.mrId),
     db.collection("doctors").where("active", "==", true).get(),
     db.collection("parties").where("active", "==", true).get(),
     db.collection("doctorCommissions").get(),
+    loadProducts(),
   ]);
   const doctors = new Map(drSnap.docs.map((d) => [d.id, d.data()]));
-  const drByParty = new Map<string, string>();
-  partySnap.docs.forEach((d) => { const r = str(d.data().relatedDoctorId); if (r) drByParty.set(d.id, r); });
-  drSnap.docs.forEach((d) => { const rp = str(d.data().relatedPartyId); if (rp && !drByParty.has(rp)) drByParty.set(rp, d.id); });
-  const rules = new Map<string, number>();
-  ruleSnap.docs.forEach((d) => { const r = d.data(); rules.set(`${r.doctorId}|${r.partyId}|${r.productId}`, num(r.commissionPct)); });
-  const acc = new Map<string, { sales: number; commission: number; parties: Set<string> }>();
-  for (const o of orders) {
-    const dr = drByParty.get(o.partyId);
-    if (!dr || !doctors.has(dr)) continue;
-    for (const it of (o.items ?? []) as Array<Record<string, unknown>>) {
-      const pct = rules.get(`${dr}|${o.partyId}|${it.productId}`) ?? num(doctors.get(dr)!.commissionPct);
-      const sales = num(it.amount);
-      const a = acc.get(dr) ?? { sales: 0, commission: 0, parties: new Set<string>() };
-      a.sales += sales;
-      a.commission += (sales * pct) / 100;
-      a.parties.add(str(o.partyName));
-      acc.set(dr, a);
+  const partyMap = new Map(partySnap.docs.map((d) => [d.id, d.data()]));
+  const prodMap = byIdMap(prodList);
+
+  const partyToDrs = new Map<string, Set<string>>();
+  const link = (drId: string, partyId: string) => {
+    if (!drId || !partyId || !doctors.has(drId) || !partyMap.has(partyId)) return;
+    const set = partyToDrs.get(partyId) ?? new Set<string>();
+    set.add(drId);
+    partyToDrs.set(partyId, set);
+  };
+  for (const d of drSnap.docs) {
+    const data = d.data();
+    const rp = str(data.relatedPartyId);
+    if (rp) link(d.id, rp);
+    if (Array.isArray(data.relatedPartyIds)) {
+      for (const pid of data.relatedPartyIds) link(d.id, str(pid));
     }
   }
-  const rows: ReportRow[] = [...acc.entries()]
-    .map(([dr, a]) => ({ doctor: str(doctors.get(dr)!.name), party: [...a.parties].slice(0, 3).join(", "), sales: round2(a.sales), pct: a.sales ? round2((a.commission / a.sales) * 100) : 0, commission: round2(a.commission) }))
-    .sort((a, b) => num(b.commission) - num(a.commission));
+  for (const ps of partySnap.docs) {
+    const r = str(ps.data().relatedDoctorId);
+    if (r) link(r, ps.id);
+  }
+
+  const rules = new Map<string, number>();
+  for (const d of ruleSnap.docs) {
+    const r = d.data();
+    const drKey = str(r.drCode || r.doctorId);
+    const pctVal = r.pct != null ? num(r.pct) : num(r.commissionPct);
+    if (drKey) rules.set(`${drKey}|${str(r.partyId)}|${str(r.productId)}`, pctVal);
+  }
+
+  interface ProdAcc { productId: string; productName: string; qty: number; free: number; taxable: number; incentive: number; pctSet: Set<number> }
+  interface DrAcc {
+    sales: number;
+    commission: number;
+    parties: Map<string, string>;
+    orderIds: Set<string>;
+    products: Map<string, ProdAcc>;
+  }
+  const acc = new Map<string, DrAcc>();
+
+  for (const o of orders) {
+    if (!SOLD_STATUSES.has(str(o.status)) && !o.isReturn) continue;
+    const partyId = str(o.partyId);
+    const linked = partyToDrs.get(partyId);
+    if (!linked || linked.size === 0) continue;
+
+    for (const it of (o.items ?? []) as Array<Record<string, unknown>>) {
+      const pid = str(it.productId);
+      const prodDoc = prodMap.get(pid);
+      const pName = str(it.productName || prodDoc?.name || pid || "Product");
+      const gstPct = num(it.gstPct ?? prodDoc?.gstPct);
+      let taxable = 0;
+      if (it.taxable != null) {
+        taxable = num(it.taxable);
+      } else if (it.gross != null) {
+        taxable = num(it.gross) - num(it.discount);
+      } else if (it.gst != null) {
+        taxable = num(it.amount) - num(it.gst);
+      } else {
+        const amt = num(it.amount);
+        taxable = gstPct > 0 ? round2(amt / (1 + gstPct / 100)) : amt;
+      }
+      if (o.isReturn && taxable > 0) taxable = -taxable;
+      const sign = o.isReturn ? -1 : 1;
+      const qty = sign * Math.abs(num(it.qty));
+      const free = sign * Math.abs(num(it.free));
+
+      for (const drId of linked) {
+        const drData = doctors.get(drId);
+        if (!drData) continue;
+        const pct = rules.get(`${drId}|${partyId}|${pid}`) ?? num(drData.commissionPct);
+        const lineIncentive = (taxable * pct) / 100;
+
+        let a = acc.get(drId);
+        if (!a) {
+          a = { sales: 0, commission: 0, parties: new Map(), orderIds: new Set(), products: new Map() };
+          acc.set(drId, a);
+        }
+        a.sales += taxable;
+        a.commission += lineIncentive;
+        a.parties.set(partyId, str(o.partyName || partyMap.get(partyId)?.name || partyId));
+        a.orderIds.add(o.id);
+
+        const pa = a.products.get(pid) ?? { productId: pid, productName: pName, qty: 0, free: 0, taxable: 0, incentive: 0, pctSet: new Set<number>() };
+        pa.qty += qty;
+        pa.free += free;
+        pa.taxable += taxable;
+        pa.incentive += lineIncentive;
+        pa.pctSet.add(pct);
+        a.products.set(pid, pa);
+      }
+    }
+  }
+
+  const doctorDetails = [...acc.entries()]
+    .map(([drId, a]) => {
+      const dr = doctors.get(drId)!;
+      const sales = round2(a.sales);
+      const incentive = round2(a.commission);
+      const pct = Math.abs(sales) > 0.01 ? round2((incentive / sales) * 100) : num(dr.commissionPct);
+      const products = [...a.products.values()]
+        .map((pa) => ({
+          productId: pa.productId,
+          productName: pa.productName,
+          qty: pa.qty,
+          free: pa.free,
+          taxable: round2(pa.taxable),
+          pct: Math.abs(pa.taxable) > 0.01 ? round2((pa.incentive / pa.taxable) * 100) : ([...pa.pctSet][0] ?? 0),
+          incentive: round2(pa.incentive),
+        }))
+        .sort((x, y) => Math.abs(y.incentive) - Math.abs(x.incentive) || x.productName.localeCompare(y.productName));
+      return {
+        drId,
+        drName: str(dr.name),
+        drArea: str(dr.areaName),
+        defaultPct: num(dr.commissionPct),
+        billCount: a.orderIds.size,
+        parties: [...a.parties.entries()].map(([partyId, partyName]) => ({ partyId, partyName })),
+        sales,
+        pct,
+        incentive,
+        products,
+      };
+    })
+    .sort((a, b) => b.incentive - a.incentive || b.sales - a.sales);
+
+  const rows: ReportRow[] = doctorDetails.map((d) => ({
+    doctor: d.drName,
+    party: d.parties.map((x) => x.partyName).slice(0, 3).join(", "),
+    sales: d.sales,
+    pct: d.pct,
+    commission: d.incentive,
+  }));
+
   return {
     columns: [
-      { key: "doctor", label: "Doctor" }, { key: "party", label: "Party" },
-      { key: "sales", label: "Sales", type: "money", align: "right" }, { key: "pct", label: "Comm %", type: "pct", align: "right" },
-      { key: "commission", label: "Commission", type: "money", align: "right" },
+      { key: "doctor", label: "Doctor" },
+      { key: "party", label: "Party" },
+      { key: "sales", label: "Sales (Pre-GST)", type: "money", align: "right" },
+      { key: "pct", label: "Comm %", type: "pct", align: "right" },
+      { key: "commission", label: "Incentive", type: "money", align: "right" },
     ],
     rows,
     chart: rows.slice(0, 10).map((r) => ({ label: str(r.doctor), value: num(r.commission) })),
-    summary: [{ label: "Total commission", value: sumKey(rows, "commission"), type: "money" }, { label: "Linked sales", value: sumKey(rows, "sales"), type: "money" }],
+    summary: [
+      { label: "Total incentive", value: sumKey(rows, "commission"), type: "money" },
+      { label: "Linked sales", value: sumKey(rows, "sales"), type: "money" },
+    ],
+    doctors: doctorDetails,
   };
 }
 

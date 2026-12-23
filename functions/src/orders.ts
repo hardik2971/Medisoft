@@ -173,7 +173,7 @@ export const placeOrder = onCall(async (req) => {
       if (!os.exists) throw new HttpsError("not-found", "Order not found.");
       existing = os.data();
       if (!me.isAdmin && existing!.status !== "pending") throw new HttpsError("failed-precondition", existing!.status === "cancelled" ? "This order is cancelled and can no longer be edited." : `Bill ${existing!.billNo || ""} is already generated — the order can no longer be edited.`.replace("Bill  is", "The bill is"));
-      if (!me.isAdmin && existing!.mrId !== me.uid) throw new HttpsError("permission-denied", "You can only update your own orders.");
+      if (!me.isAdmin && existing!.mrId !== me.uid && str(existing!.bookedById) !== me.uid) throw new HttpsError("permission-denied", "You can only update your own orders.");
     }
 
     const oldPartyId = str(existing?.partyId);
@@ -224,8 +224,8 @@ export const placeOrder = onCall(async (req) => {
       const r = num(((hd?.entries as Array<Record<string, unknown>> | undefined)?.[0])?.rate);
       if (pid && r > 0 && !sibBestRateByProd.has(pid)) sibBestRateByProd.set(pid, r);
     }
-    const effectiveMrId = onBehalf?.mrId || str(existing?.mrId) || (!existing && me.canSeeAll ? str(party.mrId) : "") || me.uid;
-    const effectiveMrName = onBehalf?.mrName || str(existing?.mrName) || (!existing && me.canSeeAll && str(party.mrId) ? str(party.mrName) : "") || me.name;
+    const effectiveMrId = onBehalf?.mrId || str(party.mrId) || str(existing?.mrId) || me.uid;
+    const effectiveMrName = onBehalf?.mrName || (str(party.mrId) ? str(party.mrName) : "") || str(existing?.mrName) || me.name;
     const sc = (saleControlSnap.data() ?? {}) as Record<string, any>;
     const globalMode = str(sc.mode) === "onlySelected" ? "onlySelected" : "all";
     const globalAllowed = new Set<string>(Array.isArray(sc.allowedProductIds) ? sc.allowedProductIds.map(String) : []);
@@ -280,7 +280,7 @@ export const placeOrder = onCall(async (req) => {
       const baseStandardRate = validBatch
         ? num(rateType === "net" ? (num(validBatch.netRate) || p.netRate) : rateType === "pts" ? (num(validBatch.pts) || p.pts) : batchPtr)
         : num(rateType === "net" ? p.netRate : rateType === "pts" ? p.pts : p.ptr);
-      const isPtrToNet = it.ptrToNet === true && schemeBuy > 0;
+      const isPtrToNet = it.ptrToNet === true;
       const useCustom = rateType === "custom" || it.customRate === true;
       const underSchemeMin = schemeBuy > 0 && qty < schemeBuy && !useCustom;
       const free = (isPtrToNet || underSchemeMin)
@@ -289,7 +289,11 @@ export const placeOrder = onCall(async (req) => {
       const discPct = Math.min(100, Math.max(0, num(it.discPct)));
       let rate: number;
       if (isPtrToNet) {
-        rate = round2((batchPtr * schemeBuy) / (schemeBuy + schemeFree));
+        if (schemeBuy > 0 && batchPtr > 0) {
+          rate = round2((batchPtr * schemeBuy) / (schemeBuy + schemeFree));
+        } else {
+          rate = (validBatch ? (num(validBatch.netRate) || num(p.netRate)) : num(p.netRate)) || batchPtr;
+        }
       } else if (underSchemeMin) {
         rate = round2((baseStandardRate * schemeBuy) / (schemeBuy + schemeFree));
       } else if (useCustom) {
@@ -426,6 +430,8 @@ export const placeOrder = onCall(async (req) => {
       areaName: str(party.areaName),
       mrId: effectiveMrId,
       mrName: effectiveMrName,
+      bookedById: str(existing?.bookedById) || me.uid,
+      bookedByName: str(existing?.bookedByName) || me.name,
       rateType,
       items: finalLines,
       productIds: finalLines.map((l) => l.productId),
@@ -578,14 +584,16 @@ export const setOrderStatus = onCall(async (req) => {
   const orderId = str(req.data?.orderId);
   const status = str(req.data?.status);
   if (![...ORDER_FLOW, "cancelled"].includes(status)) throw new HttpsError("invalid-argument", "Bad status.");
+  let mrCanAdvanceStage = true;
   if (!me.isAdmin) {
     const scSnap = await db.doc("settings/saleControls").get();
     const rule = ((scSnap.data()?.mrRules ?? {}) as Record<string, any>)[me.uid] ?? {};
+    mrCanAdvanceStage = rule.canAdvanceStage === true;
     if (status === "billed") {
       if (rule.canGenerateBill !== true) throw new HttpsError("permission-denied", "Admin permission required to generate bills.");
     } else if (status === "cancelled" || status === "pending") {
       throw new HttpsError("permission-denied", "Only admin can cancel or reopen bills.");
-    } else if (rule.canAdvanceStage !== true) {
+    } else if (!mrCanAdvanceStage && !new Set(["ready", "dispatched", "delivered"]).has(status)) {
       throw new HttpsError("permission-denied", "Admin permission required to advance order stages.");
     }
   }
@@ -609,6 +617,9 @@ export const setOrderStatus = onCall(async (req) => {
     const s = await tx.get(ref);
     if (!s.exists) throw new HttpsError("not-found", "Order not found.");
     const o = s.data()!;
+    if (!me.isAdmin && new Set(["ready", "dispatched", "delivered"]).has(status) && !mrCanAdvanceStage && str(o.deliveryMrId) !== me.uid) {
+      throw new HttpsError("permission-denied", "Admin permission required to advance order stages.");
+    }
     resultBillNo = str(o.billNo);
 
     const writeDeliveryNotification = (billLabel: string) => {
@@ -718,8 +729,10 @@ export const setOrderStatus = onCall(async (req) => {
           const bPtr = num(pickedBatch.ptr) || (num(pickedBatch.mrp) > 0 && num(p.retailMarginPct) > 0 ? round2(num(pickedBatch.mrp) * (1 - num(p.retailMarginPct) / 100)) : 0) || num(p.ptr);
           const bPts = num(pickedBatch.pts) || (bPtr > 0 && num(p.wholesaleMarginPct) > 0 ? round2(bPtr * (1 - num(p.wholesaleMarginPct) / 100)) : 0) || num(p.pts);
           let nextRate = oRateType === "pts" ? bPts : bPtr;
-          if (it.ptrToNet === true && schBuy > 0 && bPtr > 0) {
-            nextRate = round2((bPtr * schBuy) / (schBuy + schFree));
+          if (it.ptrToNet === true) {
+            nextRate = schBuy > 0 && bPtr > 0
+              ? round2((bPtr * schBuy) / (schBuy + schFree))
+              : (num(pickedBatch.netRate) || num(p.netRate) || bPtr);
           } else if (schBuy > 0 && num(it.qty) < schBuy && nextRate > 0) {
             nextRate = round2((nextRate * schBuy) / (schBuy + schFree));
           }

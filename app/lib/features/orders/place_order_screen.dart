@@ -182,12 +182,14 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
     final byId = {for (final p in products) p.id: p};
     final isAdmin = ref.read(currentUserProvider).valueOrNull?.isAdmin == true;
     final activeRateType = _sanitizeRate(_rate, isAdmin);
+    final sch = _party != null ? parseScheme(_party!.scheme) : null;
     return _items.map((it) {
       if (it.customRate) return it;
       final p = byId[it.productId];
       if (p == null) return it;
       final b = it.batchId.isNotEmpty ? batchById[it.batchId] : null;
-      if ((_ptrToNet || it.ptrToNet) && _party != null) {
+      final underSchemeMin = activeRateType == RateType.retail && sch != null && it.qty < sch.buy;
+      if ((_ptrToNet || it.ptrToNet || underSchemeMin) && _party != null) {
         return it.copyWith(rate: _ptrAdjustedNet(p, _party!, batch: b), free: 0, ptrToNet: true);
       }
       final nextRate = b != null ? b.rateFor(activeRateType, p) : p.rateFor(activeRateType);
@@ -262,14 +264,17 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
     final lastEntry = _partyHistory[p.id]?.firstOrNull;
     final hasExplicitRate = rateOverride != null && rateOverride > 0;
     final usePrevRate = hasExplicitRate || (!preferStandardRate && lastEntry != null && lastEntry.rate > 0);
+    final sch = parseScheme(_party!.scheme);
+    final underSchemeMin = activeRateType == RateType.retail && sch != null && qty < sch.buy;
+    final useAdjustedNet = _ptrToNet || underSchemeMin;
     final activeMrp = (defaultBatch?.mrp ?? 0) > 0 ? defaultBatch!.mrp : p.mrp;
     final rate = hasExplicitRate
         ? rateOverride
         : usePrevRate
             ? lastEntry!.rate
-            : (_ptrToNet ? _ptrAdjustedNet(p, _party!, batch: defaultBatch) : (defaultBatch != null ? defaultBatch.rateFor(activeRateType, p) : p.rateFor(activeRateType)));
-    final useScheme = !_ptrToNet && !usePrevRate;
-    final effFree = _ptrToNet ? (free ?? 0) : math.max(free ?? 0, useScheme ? schemeFreeFor(_party!.scheme, qty) : 0);
+            : (useAdjustedNet ? _ptrAdjustedNet(p, _party!, batch: defaultBatch) : (defaultBatch != null ? defaultBatch.rateFor(activeRateType, p) : p.rateFor(activeRateType)));
+    final useScheme = !useAdjustedNet && !usePrevRate;
+    final effFree = useAdjustedNet ? 0 : math.max(free ?? 0, useScheme ? schemeFreeFor(_party!.scheme, qty) : 0);
     if (free != null || hasExplicitRate) _freeTouchedIds.add(p.id);
     if (hasExplicitRate) _manualRateIds.add(p.id);
 
@@ -285,7 +290,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
       free: effFree,
       rate: rate,
       customRate: usePrevRate,
-      ptrToNet: _ptrToNet && !usePrevRate,
+      ptrToNet: useAdjustedNet && !usePrevRate,
       discPct: _party!.discountPct,
       gstPct: p.gstPct,
     );
@@ -542,7 +547,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                         (saleControls?.isProductAllowed(prodById[entry.key]!, isAdmin ? null : me?.id) ??
                             (prodById[entry.key]!.active && !prodById[entry.key]!.saleBlocked)))
                       (product: prodById[entry.key]!, latest: entry.value.first),
-                ]..sort((a, b) => b.latest.date.compareTo(a.latest.date));
+                ]..sort((a, b) => a.product.name.toLowerCase().compareTo(b.product.name.toLowerCase()));
                 return GlassCard(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -864,15 +869,20 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
 
   void _applyQty(int v, {bool fromField = false}) {
     final nextQty = v.clamp(1, 99999);
-    final useScheme = !widget.ptrToNet && !widget.item.customRate && !widget.freeTouched && widget.party != null;
-    final nextFree = widget.ptrToNet ? 0 : (useScheme ? schemeFreeFor(widget.party!.scheme, nextQty) : widget.item.free);
+    final sch = widget.party != null ? parseScheme(widget.party!.scheme) : null;
+    final fallbackType = widget.rateType == RateType.custom ? (widget.party?.rateType ?? RateType.net) : widget.rateType;
+    final underSchemeMin = fallbackType == RateType.retail && sch != null && nextQty < sch.buy && !widget.item.customRate;
+    final useScheme = !widget.ptrToNet && !widget.item.ptrToNet && !underSchemeMin && !widget.item.customRate && !widget.freeTouched && widget.party != null;
+    final nextFree = (widget.ptrToNet || widget.item.ptrToNet || underSchemeMin)
+        ? 0
+        : (useScheme ? schemeFreeFor(widget.party!.scheme, nextQty) : widget.item.free);
     if (!fromField || !_qtyFocus.hasFocus) {
       _qtyCtrl.text = '$nextQty';
       if (_qtyFocus.hasFocus) {
         _qtyCtrl.selection = TextSelection.collapsed(offset: _qtyCtrl.text.length);
       }
     }
-    if (useScheme) _freeCtrl.text = '$nextFree';
+    if (useScheme || widget.ptrToNet || widget.item.ptrToNet || underSchemeMin) _freeCtrl.text = '$nextFree';
     widget.onChanged(widget.item.copyWith(qty: nextQty, free: nextFree));
   }
 
@@ -888,7 +898,13 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
     final selectedBatch = it.batchId.isNotEmpty ? prodBatches.where((b) => b.id == it.batchId).firstOrNull : null;
     final activeMrp = (selectedBatch != null && selectedBatch.mrp > 0) ? selectedBatch.mrp : (it.mrp > 0 ? it.mrp : (p?.mrp ?? 0));
     final fallbackType = widget.rateType == RateType.custom ? (widget.party?.rateType ?? RateType.net) : widget.rateType;
-    final rateTag = it.customRate ? 'Prev' : (widget.ptrToNet || it.ptrToNet ? 'Net (sch.)' : fallbackType.short);
+    final sch = widget.party != null ? parseScheme(widget.party!.scheme) : null;
+    final isPropNet = !it.customRate && (widget.ptrToNet || it.ptrToNet || (fallbackType == RateType.retail && sch != null && it.qty < sch.buy));
+    final rateTag = it.customRate
+        ? 'Prev'
+        : isPropNet
+            ? (sch != null ? 'Net (${widget.party!.scheme})' : 'Net')
+            : fallbackType.short;
     final lastGivenRate = widget.history.isNotEmpty && widget.history.first.rate > 0 ? widget.history.first.rate : null;
     final infoParts = [
       if (it.packing.isNotEmpty) it.packing,
@@ -1084,6 +1100,29 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
                     }
                   },
                 ),
+                if (fallbackType == RateType.retail && !it.customRate && p != null)
+                  FilterChip(
+                    visualDensity: VisualDensity.compact,
+                    selected: isPropNet,
+                    label: Text(sch != null ? 'Net (${widget.party!.scheme})' : 'Net', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                    onSelected: (on) {
+                      final bPtr = selectedBatch != null ? selectedBatch.effectivePtr(p) : p.ptr;
+                      if (on) {
+                        final netVal = sch != null && bPtr > 0
+                            ? double.parse(((bPtr * sch.buy) / (sch.buy + sch.free)).toStringAsFixed(2))
+                            : (selectedBatch != null && selectedBatch.netRate > 0 ? selectedBatch.netRate : p.netRate);
+                        _freeCtrl.text = '0';
+                        _rateCtrl.text = _fmtNum(netVal);
+                        widget.onChanged(it.copyWith(ptrToNet: true, free: 0, rate: netVal));
+                      } else {
+                        final std = selectedBatch != null ? selectedBatch.rateFor(RateType.retail, p) : p.ptr;
+                        final schFree = widget.party != null ? schemeFreeFor(widget.party!.scheme, it.qty) : 0;
+                        _freeCtrl.text = '$schFree';
+                        _rateCtrl.text = _fmtNum(std);
+                        widget.onChanged(it.copyWith(ptrToNet: false, free: schFree, rate: std));
+                      }
+                    },
+                  ),
                 if (it.customRate)
                   _miniNumField(
                     label: '₹',

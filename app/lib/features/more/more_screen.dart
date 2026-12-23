@@ -27,6 +27,7 @@ class MoreScreen extends ConsumerWidget {
         'Analytics',
         [
           (Icons.insights_rounded, 'Reports', '/reports', AppColors.primaryGradient),
+          (Icons.volunteer_activism_rounded, 'Dr. Incentive', '/dr-incentive', AppColors.violetGradient),
           (Icons.flag_rounded, 'Targets', '/targets', AppColors.goldGradient),
           (Icons.account_balance_rounded, 'Office Expense', '/expenses', AppColors.violetGradient),
         ]

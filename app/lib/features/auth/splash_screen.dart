@@ -16,10 +16,21 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   void initState() {
     super.initState();
-    Future.delayed(const Duration(milliseconds: 900), () {
-      if (!mounted) return;
-      context.go(FirebaseAuth.instance.currentUser == null ? '/login' : '/home');
-    });
+    _boot();
+  }
+
+  Future<void> _boot() async {
+    final minDelay = Future<void>.delayed(const Duration(milliseconds: 900));
+    User? user = FirebaseAuth.instance.currentUser;
+    try {
+      user ??= await FirebaseAuth.instance.authStateChanges().first.timeout(const Duration(seconds: 3));
+      if (user != null) {
+        await user.getIdToken().timeout(const Duration(seconds: 4));
+      }
+    } catch (_) {}
+    await minDelay;
+    if (!mounted) return;
+    context.go(FirebaseAuth.instance.currentUser == null ? '/login' : '/home');
   }
 
   @override

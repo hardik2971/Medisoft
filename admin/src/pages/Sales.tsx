@@ -1,7 +1,7 @@
 import clsx from "clsx";
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
 import { motion } from "framer-motion";
-import { CheckCircle2, ChevronDown, ChevronRight, FileText, HandCoins, MessageCircle, Pencil, Plus, Printer, Receipt, ReceiptText, RotateCcw, ShoppingCart, Trash2, Truck, Wallet, X, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Eye, FileText, HandCoins, MessageCircle, Pencil, Plus, Printer, Receipt, ReceiptText, RotateCcw, ShoppingCart, Trash2, Truck, Wallet, X, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
@@ -9,13 +9,13 @@ import { BillPaymentModal, cnAvailOf, computeEffectiveBillDues, fetchAccountBill
 
 import { DataTable, DateRange, type Column } from "../components/DataTable";
 import { DateInput } from "../components/DateInput";
-import { GST_SLABS, RATE_LABEL, SearchSelect, useForms } from "../components/Forms";
-import { OrderFlow } from "../components/OrderFlow";
-import { Avatar, Badge, Card, Drawer, ErrorBox, FLOW_LABEL, KV, Modal, ORDER_FLOW, PageHeader, StatCard, statusColor, Toast } from "../components/ui";
+import { GST_SLABS, SearchSelect, useForms } from "../components/Forms";
+import { OrderDetailDrawer } from "../components/OrderDetailDrawer";
+import { Avatar, Badge, Card, Drawer, ErrorBox, FLOW_LABEL, Modal, PageHeader, StatCard, Toast } from "../components/ui";
 import { api, db } from "../firebase";
 import { byId, notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
 import { buildPaymentWhatsAppText, fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, num, toDate, whatsappUrl } from "../lib/format";
-import { printInvoice, shareInvoicePdf } from "../lib/invoice";
+import { printInvoice, printInvoices, shareInvoicePdf } from "../lib/invoice";
 import { deleteOrderDraft, loadOrderDrafts, type OrderDraft } from "../lib/orderDrafts";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -59,10 +59,26 @@ export function Invoices() {
   const [bulkLrNo, setBulkLrNo] = useState("");
   const [bulkNote, setBulkNote] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [printBusy, setPrintBusy] = useState(false);
+  const [billedPrompt, setBilledPrompt] = useState<Doc | null>(null);
+  const [openOrder, setOpenOrder] = useState<Doc | null>(null);
   const { open: openForm } = useForms();
 
+  const openRow = (o: Doc) => {
+    if (String(o.status ?? "pending") === "pending" && !o.billNo) openForm("order", o);
+    else setOpenOrder(o);
+  };
+
   const salesOnly = useMemo(() => (data ?? []).filter((o) => !o.isReturn), [data]);
-  const rows = useMemo(() => salesOnly.filter((o) => status === "all" || o.status === status), [salesOnly, status]);
+  const rows = useMemo(
+    () =>
+      salesOnly.filter((o) => {
+        if (status === "all") return true;
+        if (status === "billed") return o.status !== "pending" && o.status !== "cancelled";
+        return o.status === status;
+      }),
+    [salesOnly, status],
+  );
   const taxableOf = (o: Doc) => (o.subTotal != null ? Number(o.subTotal) || 0 : Math.max(0, (Number(o.total) || 0) - (Number(o.gst) || 0)));
   const sum = (f: (o: Doc) => boolean, k: "total" | "taxable" = "total") =>
     salesOnly.filter(f).reduce((s, o) => s + (k === "taxable" ? taxableOf(o) : (Number(o.total) || 0)), 0);
@@ -103,36 +119,10 @@ export function Invoices() {
       notifyChanged("orders", "parties", "products", "batches");
       setToast(`${o.billNo || res?.billNo || `#${o.orderNo}`} → ${FLOW_LABEL[nextStatus] ?? nextStatus} ✓`);
       refresh();
-    } catch (e: unknown) {
-      setToast(e instanceof Error ? e.message : String(e));
-    } finally {
-      setStatusBusyId(null);
-    }
-  };
-
-  const changeRowDeliverySalesman = async (o: Doc, nextDeliveryMrId: string) => {
-    const curDelId = String(o.deliveryMrId ?? "");
-    if (nextDeliveryMrId === curDelId) return;
-    const mr = salesmen.find((u) => u.id === nextDeliveryMrId);
-    setStatusBusyId(o.id);
-    try {
-      const res = await api<{ deliveryMrIdUpdated?: boolean }>("setOrderStatus", {
-        orderId: o.id,
-        status: String(o.status ?? "billed"),
-        deliveryMrId: nextDeliveryMrId,
-        deliveryMrName: mr?.name ?? "",
-      });
-      if (!res?.deliveryMrIdUpdated) {
-        setToast("Deploy Cloud Functions (`setOrderStatus`) so delivery assignment & notification persist on live Firebase.");
-        return;
+      if (nextStatus === "billed") {
+        const snap = await getDoc(doc(db, "orders", o.id)).catch(() => null);
+        setBilledPrompt(snap?.exists() ? { id: snap.id, ...snap.data() } : { ...o, status: "billed", billNo: res?.billNo || o.billNo });
       }
-      notifyChanged("orders");
-      setToast(
-        nextDeliveryMrId
-          ? `${o.billNo || `#${o.orderNo}`} assigned to ${mr?.name || nextDeliveryMrId} — notification sent ✓`
-          : `${o.billNo || `#${o.orderNo}`} delivery salesman cleared`,
-      );
-      refresh();
     } catch (e: unknown) {
       setToast(e instanceof Error ? e.message : String(e));
     } finally {
@@ -207,76 +197,25 @@ export function Invoices() {
     );
   };
 
-  const statusSelectCls = (st?: string) =>
-    st === "billed"
-      ? "border-sky-200 bg-sky-50 text-sky-800"
-      : st === "ready"
-        ? "border-violet-200 bg-violet-50 text-violet-800"
-        : st === "delivered"
-          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-          : st === "cancelled"
-            ? "border-rose-200 bg-rose-50 text-rose-800"
-            : "border-amber-200 bg-amber-50 text-amber-800";
+  const runBulkPrint = async () => {
+    const targets = rows.filter((o) => selectedIds.has(o.id));
+    if (!targets.length) return;
+    setPrintBusy(true);
+    try {
+      await printInvoices(targets);
+    } catch (e: unknown) {
+      setToast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPrintBusy(false);
+    }
+  };
 
   const cols: Column<Doc>[] = [
     { key: "billNo", label: "Bill / Order", value: (o) => o.billNo || `#${o.orderNo}`, render: (o) => <span className="font-bold text-brand-700">{o.billNo || `#${o.orderNo}`}</span> },
     { key: "createdAt", label: "Date", value: (o) => toDate(o.createdAt)?.getTime() ?? 0, render: (o) => fmtDateTime(o.createdAt) },
     { key: "partyName", label: "Party", render: (o) => <span><span className="font-semibold">{o.partyName}</span>{o.areaName ? <span className="ml-1 text-xs text-muted">({o.areaName})</span> : null}</span> },
-    { key: "mrName", label: "Salesman" },
+    { key: "mrName", label: "Salesman", value: (o) => String(pMap.get(o.partyId)?.mrName || o.mrName || "") },
     { key: "items", label: "Items", align: "center", value: (o) => o.items?.length ?? 0 },
-    {
-      key: "status",
-      label: "Status",
-      value: (o) => o.status,
-      render: (o) => {
-        const isBilledOrLater = ["billed", "ready", "dispatched", "delivered"].includes(String(o.status));
-        const curDeliveryMrId = String(o.deliveryMrId ?? "");
-        const hasCurrent = curDeliveryMrId && salesmen.some((u) => u.id === curDeliveryMrId);
-        return (
-          <div className="flex flex-nowrap items-center gap-1.5" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-            <select
-              aria-label={`Change status for ${o.billNo || `#${o.orderNo}`}`}
-              disabled={statusBusyId === o.id}
-              value={String(o.status ?? "pending")}
-              onChange={(e) => changeRowStatus(o, e.target.value)}
-              className={clsx(
-                "h-7 rounded-full border px-2.5 text-xs font-bold outline-none transition cursor-pointer disabled:opacity-50",
-                statusSelectCls(o.status),
-              )}
-            >
-              {[...ORDER_FLOW, "cancelled"].map((s) => (
-                <option key={s} value={s} className="bg-white text-ink">
-                  {FLOW_LABEL[s] ?? s}
-                </option>
-              ))}
-            </select>
-            {isBilledOrLater && (
-              <select
-                aria-label={`Assign delivery salesman for ${o.billNo || `#${o.orderNo}`}`}
-                disabled={statusBusyId === o.id}
-                value={curDeliveryMrId}
-                onChange={(e) => changeRowDeliverySalesman(o, e.target.value)}
-                title="Assign salesman to deliver this order"
-                className={clsx(
-                  "h-7 max-w-32 rounded-full border px-2 text-xs font-semibold outline-none transition hover:border-brand-300 cursor-pointer disabled:opacity-50",
-                  curDeliveryMrId ? "border-emerald-300 bg-emerald-50 text-emerald-900" : "border-line bg-white text-muted",
-                )}
-              >
-                <option value="">None</option>
-                {curDeliveryMrId && !hasCurrent && (
-                  <option value={curDeliveryMrId}>{o.deliveryMrName || curDeliveryMrId}</option>
-                )}
-                {salesmen.map((u) => (
-                  <option key={u.id} value={u.id} className="bg-white text-ink">
-                    {u.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-        );
-      },
-    },
     { key: "subTotal", label: "Without GST", align: "right", value: (o) => Math.round(taxableOf(o)), render: (o) => <span className="tabular-nums">{inrShort(Math.round(taxableOf(o)))}</span> },
     { key: "total", label: "With GST", align: "right", value: (o) => Math.round(Number(o.total) || 0), render: (o) => <span className="font-bold tabular-nums">{inrShort(Math.round(Number(o.total) || 0))}</span> },
     {
@@ -302,6 +241,15 @@ export function Invoices() {
             aria-label="Share PDF on WhatsApp"
           >
             <MessageCircle className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => openRow(o)}
+            className="grid size-7 place-items-center rounded-lg border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100"
+            title={String(o.status ?? "pending") === "pending" && !o.billNo ? "Open / Generate bill" : "View order history & status"}
+            aria-label="View order history"
+          >
+            <Eye className="size-3.5" />
           </button>
           <button
             type="button"
@@ -352,7 +300,40 @@ export function Invoices() {
         <StatCard label="Sales (With GST)" value={sum((o) => o.status !== "cancelled")} money icon={Receipt} tone="emerald" />
         <StatCard label="Without GST (Taxable)" value={sum((o) => o.status !== "cancelled", "taxable")} money icon={FileText} tone="sky" delay={0.05} />
         <StatCard label="Bills" value={salesOnly.length} icon={CheckCircle2} tone="violet" delay={0.1} />
-        <StatCard label="Pending app orders" value={salesOnly.filter((o) => o.status === "pending").length} icon={Wallet} tone="amber" delay={0.15} />
+        <StatCard
+          label="Pending app orders"
+          value={salesOnly.filter((o) => o.status === "pending").length}
+          hint={status === "pending" ? "Showing pending only (click for all)" : "Click to show pending only"}
+          icon={Wallet}
+          tone="amber"
+          delay={0.15}
+          onClick={() => setStatus((cur) => (cur === "pending" ? "all" : "pending"))}
+        />
+      </div>
+      <div className="mb-3 flex flex-wrap gap-2">
+        {(
+          [
+            ["all", `All (${salesOnly.length})`, Receipt],
+            ["pending", `Pending (App order) (${salesOnly.filter((o) => o.status === "pending").length})`, Wallet],
+            ["billed", `Billed (${salesOnly.filter((o) => o.status !== "pending" && o.status !== "cancelled").length})`, CheckCircle2],
+            ["cancelled", `Cancelled (${salesOnly.filter((o) => o.status === "cancelled").length})`, XCircle],
+          ] as const
+        ).map(([k, label, Icon]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setStatus(k)}
+            className={clsx(
+              "inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-extrabold transition",
+              status === k
+                ? "border-brand-500 bg-brand-600 text-white shadow-sm"
+                : "border-line bg-white text-slate-600 hover:border-brand-300 hover:text-ink",
+            )}
+          >
+            <Icon className="size-4" />
+            {label}
+          </button>
+        ))}
       </div>
       {error && <ErrorBox error={error} />}
       {selectedIds.size > 0 && (
@@ -392,7 +373,7 @@ export function Invoices() {
             />
             <button
               type="button"
-              disabled={bulkBusy}
+              disabled={bulkBusy || printBusy}
               onClick={runBulkDispatch}
               className="btn-primary h-9 px-3.5 text-xs"
             >
@@ -401,7 +382,16 @@ export function Invoices() {
             </button>
             <button
               type="button"
-              disabled={bulkBusy}
+              disabled={bulkBusy || printBusy}
+              onClick={runBulkPrint}
+              className="btn h-9 border border-sky-300 bg-white px-3.5 text-xs font-bold text-sky-800 hover:bg-sky-50"
+            >
+              {printBusy ? <span className="size-3.5 animate-spin rounded-full border-2 border-sky-400 border-t-sky-700" /> : <Printer className="size-3.5" />}
+              Print selected ({selectedIds.size})
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy || printBusy}
               onClick={() => setSelectedIds(new Set())}
               className="btn-ghost ml-auto h-9 px-2.5 text-xs"
               title="Clear selection"
@@ -418,26 +408,70 @@ export function Invoices() {
         onToggleSelect={toggleSelect}
         onToggleSelectAll={toggleSelectAll}
         isSelectable={(o) => o.status !== "cancelled"}
-        onRowClick={(o) => openForm("order", o)}
-        onRowEnter={(o) => openForm("order", o)}
+        onRowDoubleClick={openRow}
+        onRowEnter={openRow}
         exportName={`invoices_${from}_${to}`}
         searchPlaceholder="Search bill no, party, salesman…"
         initialSort={{ key: "createdAt", dir: "desc" }}
-        toolbar={
-          <div className="flex flex-wrap items-center gap-2">
-            <DateRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
-            <select className="input w-auto py-2" value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="all">All statuses</option>
-              {[...ORDER_FLOW, "cancelled"].map((s) => <option key={s} value={s}>{FLOW_LABEL[s]}</option>)}
-            </select>
-          </div>
-        }
+        toolbar={<DateRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />}
         footer={(r) => (
           <span className="font-semibold text-ink">
             Without GST {inrShort(Math.round(r.reduce((s, o) => s + taxableOf(o), 0)))} · With GST {inrShort(Math.round(r.reduce((s, o) => s + (Number(o.total) || 0), 0)))}
           </span>
         )} />
       <Toast message={toast} onDone={() => setToast(null)} />
+      <OrderDetailDrawer
+        order={openOrder}
+        partySalesman={openOrder ? String(pMap.get(openOrder.partyId)?.mrName || "") : ""}
+        onClose={() => setOpenOrder(null)}
+        onMessage={setToast}
+        onChanged={() => { setOpenOrder(null); refresh(); }}
+        onEdit={() => {
+          const cur = openOrder;
+          setOpenOrder(null);
+          if (cur) openForm("order", cur);
+        }}
+      />
+      <Modal
+        open={!!billedPrompt}
+        onClose={() => setBilledPrompt(null)}
+        width={440}
+        title={`Bill generated · ${billedPrompt?.billNo || `#${billedPrompt?.orderNo ?? ""}`}`}
+        subtitle={billedPrompt ? `${billedPrompt.partyName} — ${inr(billedPrompt.total)}` : undefined}
+      >
+        {billedPrompt && (
+          <div className="space-y-4">
+            <div className="flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+              <div className="grid size-11 place-items-center rounded-xl bg-emerald-500 text-white">
+                <CheckCircle2 className="size-6" />
+              </div>
+              <div>
+                <div className="font-extrabold text-ink">Bill {billedPrompt.billNo || `#${billedPrompt.orderNo}`} ready</div>
+                <div className="text-xs text-muted">Print invoice PDF or share directly on WhatsApp.</div>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => printInvoice(billedPrompt).catch((e) => setToast(String(e?.message ?? e)))}
+              >
+                <Printer className="size-4" /> Print PDF
+              </button>
+              <button
+                type="button"
+                className="btn bg-emerald-600 text-white hover:bg-emerald-700"
+                onClick={() => shareRowWhatsAppPdf(billedPrompt)}
+              >
+                <MessageCircle className="size-4" /> Share WhatsApp
+              </button>
+            </div>
+            <button type="button" className="btn-ghost w-full" onClick={() => setBilledPrompt(null)}>
+              Done
+            </button>
+          </div>
+        )}
+      </Modal>
       {drafts.length > 0 && (
         <Card className="mt-5 border-amber-200 bg-amber-50/50 p-4">
           <div className="mb-3 flex items-center justify-between">
@@ -473,6 +507,8 @@ export function SaleReturns() {
   const [returnOpen, setReturnOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const { data, error, refresh } = useRange("orders", "createdAt", from, to);
+  const partiesQ = useCollection("parties");
+  const pMap = useMemo(() => byId(partiesQ.data), [partiesQ.data]);
 
   const returnRows = useMemo(() => (data ?? []).filter((o) => !!o.isReturn), [data]);
   const rows = useMemo(
@@ -486,7 +522,7 @@ export function SaleReturns() {
     { key: "billNo", label: "Credit note / Bill", value: (o) => o.billNo || `#${o.orderNo}`, render: (o) => <span className="font-bold text-brand-700">{o.billNo || `#${o.orderNo}`}</span> },
     { key: "createdAt", label: "Date", value: (o) => toDate(o.createdAt)?.getTime() ?? 0, render: (o) => fmtDateTime(o.createdAt) },
     { key: "partyName", label: "Party", render: (o) => <span><span className="font-semibold">{o.partyName}</span>{o.areaName ? <span className="ml-1 text-xs text-muted">({o.areaName})</span> : null}</span> },
-    { key: "mrName", label: "Salesman" },
+    { key: "mrName", label: "Salesman", value: (o) => String(pMap.get(o.partyId)?.mrName || o.mrName || "") },
     { key: "items", label: "Items", align: "center", value: (o) => o.items?.length ?? 0 },
     {
       key: "returnType",
@@ -549,6 +585,7 @@ export function SaleReturns() {
       />
       <OrderDetailDrawer
         order={open}
+        partySalesman={open ? String(pMap.get(open.partyId)?.mrName || "") : ""}
         onClose={() => setOpen(null)}
         onMessage={setToast}
         onChanged={() => { setOpen(null); refresh(); }}
@@ -560,140 +597,6 @@ export function SaleReturns() {
       />
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
-  );
-}
-
-function OrderDetailDrawer({
-  order: open,
-  onClose,
-  onMessage,
-  onChanged,
-  onEdit,
-  hideRowActions = false,
-}: {
-  order: Doc | null;
-  onClose: () => void;
-  onMessage: (m: string) => void;
-  onChanged: () => void;
-  onEdit?: () => void;
-  hideRowActions?: boolean;
-}) {
-  return (
-    <Drawer open={!!open} onClose={onClose} width={880} title={open ? `${open.isReturn ? "Sales return" : "Invoice"} ${open.billNo || "#" + open.orderNo}` : ""} subtitle={open && `${open.partyName} · ${fmtDateTime(open.createdAt)}`}>
-      {open && (
-        <div className="space-y-5">
-          <div>
-            <KV label="Party" value={open.partyName} />
-            <KV label="Area" value={open.areaName} />
-            <KV label="Salesman" value={open.mrName} />
-            {open.deliveryMrName && <KV label="Deliver by" value={open.deliveryMrName} />}
-            <KV label="Rate type" value={RATE_LABEL[open.rateType] ?? "Net"} />
-            <KV label="Scheme" value={open.scheme} />
-            <KV label="Status" value={<Badge color={statusColor(open.status)}>{FLOW_LABEL[open.status] ?? open.status}</Badge>} />
-            {Number(open.paidAmount) > 0 && (
-              <KV label="Payment" value={<span className="font-semibold">Paid {inr(open.paidAmount)} · Due {inr(Math.max(0, Number(open.total) - Number(open.paidAmount)))}</span>} />
-            )}
-            <KV label="Remarks" value={open.remarks} />
-          </div>
-          <div className="overflow-x-auto rounded-xl border border-line">
-            <table className="w-full text-sm">
-              <thead><tr>{["#", "Product", "Batch / Exp", "MRP", "Qty", "Free", "Rate", "Disc %", "GST %", "Amount"].map((h) => <th key={h} className="th cursor-default">{h}</th>)}</tr></thead>
-              <tbody>
-                {(open.items ?? []).map((it: Doc, i: number) => (
-                  <tr key={i}>
-                    <td className="td text-muted">{i + 1}</td>
-                    <td className="td">
-                      <div className="font-semibold">{it.productName}</div>
-                      <div className="flex items-center gap-1.5 text-xs text-muted">
-                        <span>{it.packing}</span>
-                        {it.returnType && <Badge color={it.returnType === "normal" ? "green" : it.returnType === "expired" ? "amber" : "red"}>{it.returnType}</Badge>}
-                      </div>
-                    </td>
-                    <td className="td text-xs">
-                      {Array.isArray(it.alloc) && it.alloc.length > 1 ? (
-                        <div className="space-y-0.5">
-                          {it.alloc.map((a: Doc, j: number) => (
-                            <div key={j}>
-                              <span className="font-semibold">{a.batchNo}</span> ({num(a.qty)} pcs)
-                              {a.expiry ? <span className="text-muted"> · Exp {fmtExpiry(a.expiry)}</span> : null}
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <>
-                          {it.batchNo || "—"}
-                          {it.expiry && <div className="text-muted">Exp {fmtExpiry(it.expiry)}</div>}
-                        </>
-                      )}
-                      {it.shortQty > 0 && <div className="font-bold text-rose-600">Short {it.shortQty}</div>}
-                    </td>
-                    <td className="td tabular-nums">{it.mrp ? inr(it.mrp) : "—"}</td>
-                    <td className="td tabular-nums">{num(open.isReturn ? Math.abs(Number(it.qty) || 0) : it.qty)}</td>
-                    <td className="td tabular-nums">{num(it.free)}</td>
-                    <td className="td tabular-nums">{inr(it.rate)}</td>
-                    <td className="td tabular-nums">{it.discPct || 0}</td>
-                    <td className="td tabular-nums">{it.gstPct}</td>
-                    <td className="td text-right font-bold tabular-nums">{inr(open.isReturn ? Math.abs(Number(it.amount) || 0) : it.amount)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {(() => {
-            const taxableAmt = open.isReturn ? Math.abs(Number(open.subTotal) || 0) : (Number(open.subTotal) || 0);
-            const discAmt = open.isReturn ? Math.abs(Number(open.discount) || 0) : (Number(open.discount) || 0);
-            const gstAmt = open.isReturn ? Math.abs(Number(open.gst) || 0) : (Number(open.gst) || 0);
-            const hasStoredRoundOff = open.rawTotal != null;
-            const rawTot = hasStoredRoundOff
-              ? Math.abs(Number(open.rawTotal) || 0)
-              : (open.isReturn ? Math.abs(Number(open.total) || 0) : (Number(open.total) || taxableAmt + gstAmt));
-            const netRounded = hasStoredRoundOff ? Math.abs(Number(open.total) || 0) : Math.round(rawTot);
-            const roundOffAmt = hasStoredRoundOff
-              ? (open.isReturn ? -Number(open.roundOff || 0) : Number(open.roundOff || 0))
-              : Math.round((netRounded - rawTot) * 100) / 100;
-            return (
-              <div className={clsx("grid grid-cols-2 gap-3", discAmt > 0.005 ? "sm:grid-cols-5" : "sm:grid-cols-4")}>
-                {discAmt > 0.005 && (
-                  <div className="rounded-xl bg-amber-50 p-3"><div className="text-xs text-amber-800">Discount</div><div className="font-extrabold text-amber-900">− {inr(discAmt)}</div></div>
-                )}
-                <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Taxable</div><div className="font-extrabold">{inr(taxableAmt)}</div></div>
-                <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">GST</div><div className="font-extrabold">{inr(gstAmt)}</div></div>
-                <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Round off</div><div className="font-extrabold">{roundOffAmt > 0 ? `+${roundOffAmt.toFixed(2)}` : roundOffAmt.toFixed(2)}</div></div>
-                <div className={clsx("rounded-xl p-3 text-white", open.isReturn ? "bg-gradient-to-br from-violet-500 to-purple-600" : "bg-gradient-to-br from-emerald-500 to-sky-500")}><div className="text-xs text-white/80">{open.isReturn ? "Return amount" : "Grand total"}</div><div className="font-extrabold">{inrShort(netRounded)}</div></div>
-              </div>
-            );
-          })()}
-          {!open.isReturn ? (
-            <OrderFlow order={open} onMessage={onMessage} onChanged={onChanged} onEdit={onEdit} hideRowActions={hideRowActions} />
-          ) : (
-            <div className="flex flex-wrap justify-between gap-2">
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => printInvoice(open).catch((e) => onMessage(e instanceof Error ? e.message : String(e)))}
-              >
-                <Printer className="size-4" /> Print credit note
-              </button>
-              <button
-                type="button"
-                className="btn-danger"
-                onClick={async () => {
-                  if (!confirm(`Delete sale return ${open.billNo || "#" + open.orderNo}? Stock and party balance will be reversed.`)) return;
-                  try {
-                    await api("deleteOrder", { orderId: open.id });
-                    notifyChanged("orders", "parties", "products", "batches");
-                    onMessage("Sale return deleted ✓");
-                    onChanged();
-                  } catch (e: unknown) { onMessage(e instanceof Error ? e.message : String(e)); }
-                }}
-              >
-                <Trash2 className="size-4" /> Delete sale return
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-    </Drawer>
   );
 }
 

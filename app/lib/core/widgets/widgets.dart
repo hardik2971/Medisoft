@@ -267,7 +267,10 @@ class GradientButton extends StatelessWidget {
         mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          AnimatedSwitcher(
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: AnimatedSwitcher(
             duration: const Duration(milliseconds: 200),
             child: loading
                 ? const SizedBox(
@@ -283,10 +286,13 @@ class GradientButton extends StatelessWidget {
                       if (icon != null) ...[Icon(icon, color: Colors.white, size: 18), const SizedBox(width: 8)],
                       Text(
                         label,
+                        maxLines: 1,
                         style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 14, letterSpacing: 0.1),
                       ),
                     ],
                   ),
+              ),
+            ),
           ),
         ],
       ),
@@ -845,16 +851,28 @@ class ShimmerList extends StatelessWidget {
 
 /// Renders an [AsyncValue] as a sliver with shimmer loading and friendly error state.
 class AsyncSliver<T> extends StatelessWidget {
-  const AsyncSliver({super.key, required this.value, required this.builder});
+  const AsyncSliver({super.key, required this.value, required this.builder, this.onRetry});
   final AsyncValue<T> value;
   final Widget Function(T data) builder;
+  final VoidCallback? onRetry;
   @override
   Widget build(BuildContext context) => value.when(
         data: builder,
         loading: () => const SliverToBoxAdapter(child: ShimmerList()),
         error: (e, _) => SliverFillRemaining(
           hasScrollBody: false,
-          child: EmptyState(icon: Icons.cloud_off_rounded, title: 'Unable to load data', message: friendlyError(e)),
+          child: EmptyState(
+            icon: Icons.cloud_off_rounded,
+            title: 'Unable to load data',
+            message: friendlyError(e),
+            action: onRetry == null
+                ? null
+                : OutlinedButton.icon(
+                    onPressed: onRetry,
+                    icon: const Icon(Icons.refresh_rounded, size: 17),
+                    label: const Text('Retry'),
+                  ),
+          ),
         ),
       );
 }

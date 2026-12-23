@@ -305,4 +305,76 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 1));
   });
+
+  testWidgets('PTR scheme party supports 5 qty proportional Net and A-Z last history', (tester) async {
+    const schemePtrParty = Party(
+      id: 'party-sch',
+      name: 'SCHEME PTR MEDICAL',
+      areaName: 'Surat',
+      mrId: 'mr-1',
+      mrName: 'Pradip',
+      rateType: RateType.retail,
+      scheme: '10+1',
+    );
+    const prodZ = Product(id: 'pr-z', name: 'ZINC TAB', company: 'MEDIPORT PHARMA PVT LTD', ptr: 110, netRate: 80, gstPct: 5, stock: 50);
+    const prodA = Product(id: 'pr-a', name: 'AMOXICILLIN', company: 'MEDIPORT PHARMA PVT LTD', ptr: 110, netRate: 80, gstPct: 5, stock: 50);
+
+    final repo = _FakeRepo({
+      'pr-z': [ProductHistoryEntry(orderId: 'o1', orderNo: 1, date: DateTime(2026, 12, 22), qty: 10, free: 1, rate: 100)],
+      'pr-a': [ProductHistoryEntry(orderId: 'o2', orderNo: 2, date: DateTime(2026, 12, 10), qty: 5, free: 0, rate: 90)],
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          repoProvider.overrideWithValue(repo),
+          authStateProvider.overrideWith((ref) => Stream.value(null)),
+          currentUserProvider.overrideWith((ref) => Stream.value(const AppUser(
+                id: 'mr-1',
+                name: 'Pradip',
+                username: 'pradip',
+                email: 'p@test.com',
+                mobile: '',
+                role: UserRole.mr,
+                areaIds: [],
+                companyList: [],
+                active: true,
+              ))),
+          partiesProvider.overrideWith((ref) => Stream.value([schemePtrParty])),
+          productsProvider.overrideWith((ref) => Stream.value([prodZ, prodA])),
+          saleControlsProvider.overrideWith((ref) => Stream.value(const SaleControls())),
+          stockBatchesProvider.overrideWith((ref) => Stream.value(const [])),
+          orderDraftsProvider.overrideWithValue(const []),
+          productBatchesProvider('pr-a').overrideWith((ref) => Stream.value(const [])),
+          productBatchesProvider('pr-z').overrideWith((ref) => Stream.value(const [])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const PlaceOrderScreen(partyId: 'party-sch'),
+        ),
+      ),
+    );
+
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    // History chips sorted A-Z: AMOXICILLIN comes before ZINC TAB even though ZINC TAB is newer.
+    final aTop = tester.getTopLeft(find.textContaining('AMOXICILLIN')).dy;
+    final zTop = tester.getTopLeft(find.textContaining('ZINC TAB')).dy;
+    expect(aTop <= zTop, isTrue);
+
+    // Tap AMOXICILLIN -> qty 1 < 10 -> auto proportional Net (110 * 10 / 11 = 100) and Net (10+1) chip shown.
+    await tester.ensureVisible(find.textContaining('AMOXICILLIN').first);
+    await tester.tap(find.textContaining('AMOXICILLIN').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.drag(find.byType(CustomScrollView).first, const Offset(0, -400));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.textContaining('Net (10+1)'), findsAtLeastNWidgets(1));
+    expect(find.textContaining('₹100'), findsAtLeastNWidgets(1));
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
 }

@@ -1129,6 +1129,8 @@ class SalesOrder {
   final String mrName;
   final String deliveryMrId;
   final String deliveryMrName;
+  final String bookedById;
+  final String bookedByName;
   final RateType rateType;
   final List<OrderItem> items;
   final double subTotal;
@@ -1161,6 +1163,8 @@ class SalesOrder {
     required this.mrName,
     this.deliveryMrId = '',
     this.deliveryMrName = '',
+    this.bookedById = '',
+    this.bookedByName = '',
     required this.rateType,
     required this.items,
     required this.subTotal,
@@ -1200,7 +1204,7 @@ class SalesOrder {
   String get invoiceNo => billNo.isNotEmpty ? billNo : '#$orderNo';
 
   /// True when [user] is only assigned as delivery salesman for another salesman's party/order.
-  bool isDeliveryOnlyFor(AppUser? user) => user != null && !user.canSeeAll && deliveryMrId == user.id && mrId != user.id;
+  bool isDeliveryOnlyFor(AppUser? user) => user != null && !user.canSeeAll && deliveryMrId == user.id && mrId != user.id && bookedById != user.id;
 
   double get roundedTotal {
     if (roundOff.abs() >= 0.005 || total == total.roundToDouble()) return total.roundToDouble();
@@ -1227,6 +1231,8 @@ class SalesOrder {
       mrName: _s(m['mrName']),
       deliveryMrId: _s(m['deliveryMrId']),
       deliveryMrName: _s(m['deliveryMrName']),
+      bookedById: _s(m['bookedById']),
+      bookedByName: _s(m['bookedByName']),
       rateType: rateTypeFrom(m['rateType']),
       items: ((m['items'] as List?) ?? const []).map((e) => OrderItem.fromMap(Map<String, dynamic>.from(e))).toList(),
       subTotal: _d(m['subTotal']),
@@ -1249,6 +1255,36 @@ class SalesOrder {
       createdAt: _ts(m['createdAt']) ?? DateTime.now(),
     );
   }
+}
+
+/// Computes effective unpaid bills for a party after absorbing historical on-account settlements FIFO against [partyOutstanding].
+List<({SalesOrder order, double due})> effectiveUnpaidBills(List<SalesOrder> orders, double partyOutstanding) {
+  final sold = orders.where((o) => o.status.isSold && !o.isReturn && o.total > 0).toList()
+    ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+  final raw = <({SalesOrder order, double due, bool isImported})>[];
+  var rawSum = 0.0;
+  for (final o in sold) {
+    final diff = o.total - o.paidAmount;
+    final d = diff > 0 ? diff : 0.0;
+    if (d > 0.01) {
+      raw.add((order: o, due: d, isImported: o.source.startsWith('NeoSoft')));
+      rawSum += d;
+    }
+  }
+  final netOut = partyOutstanding > 0 ? partyOutstanding : 0.0;
+  var credit = rawSum > netOut ? rawSum - netOut : 0.0;
+  final effective = <({SalesOrder order, double due})>[];
+  for (final b in raw) {
+    if (!b.isImported || credit <= 0.01) {
+      effective.add((order: b.order, due: b.due));
+    } else if (credit >= b.due) {
+      credit -= b.due;
+    } else {
+      effective.add((order: b.order, due: ((b.due - credit) * 100).round() / 100));
+      credit = 0;
+    }
+  }
+  return effective;
 }
 
 class ProductHistoryEntry {

@@ -116,3 +116,13 @@ class V {
     return num.tryParse(v.trim()) == null ? 'Enter a number' : null;
   }
 }
+
+/// Builds a direct WhatsApp share link (`https://wa.me/...`), normalizing 10-digit Indian mobile numbers with `91`.
+Uri whatsappUri(String text, {String mobile = ''}) {
+  final digits = mobile.replaceAll(RegExp(r'\D'), '');
+  final phone = digits.length == 10
+      ? '91$digits'
+      : (digits.length > 10 && digits.startsWith('0') ? '91${digits.substring(digits.length - 10)}' : digits);
+  final q = Uri.encodeComponent(text);
+  return Uri.parse(phone.isNotEmpty ? 'https://wa.me/$phone?text=$q' : 'https://wa.me/?text=$q');
+}

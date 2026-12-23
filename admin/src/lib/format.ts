@@ -294,9 +294,9 @@ export function buildPaymentWhatsAppText(opts: {
   isSupplier?: boolean;
   remainingOutstanding?: number;
 }) {
-  const statusLine = opts.pending
-    ? (opts.isSupplier ? "⏳ *Payment Submitted (Pending Approval)*" : "⏳ *Receipt Recorded (Pending Admin Approval)*")
-    : (opts.isSupplier ? "✅ *Payment Confirmed*" : "✅ *Payment Receipt Confirmed*");
+  const statusLine = opts.isSupplier
+    ? (opts.pending ? "⏳ *Payment Submitted*" : "✅ *Payment Confirmed*")
+    : "✅ *Payment Receipt Confirmed*";
   const lines = [
     "*MEDIPORT PHARMA PVT. LTD.*",
     statusLine,

@@ -1,5 +1,4 @@
 import clsx from "clsx";
-import { motion } from "framer-motion";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Download, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
@@ -21,6 +20,7 @@ interface Props<T> {
   rows: T[] | null;
   columns: Column<T>[];
   onRowClick?: (row: T) => void;
+  onRowDoubleClick?: (row: T) => void;
   onRowEnter?: (row: T) => void;
   pageSize?: number;
   searchPlaceholder?: string;
@@ -35,13 +35,24 @@ interface Props<T> {
 }
 
 /** Client-side table: instant search across all columns, sort, paging, CSV export. */
-export function DataTable<T extends Record<string, any>>({ rows, columns, onRowClick, onRowEnter, pageSize = 25, searchPlaceholder = "Search…", exportName, toolbar, initialSort, footer, selectedIds, onToggleSelect, onToggleSelectAll, isSelectable }: Props<T>) {
+export function DataTable<T extends Record<string, any>>({ rows, columns, onRowClick, onRowDoubleClick, onRowEnter, pageSize = 25, searchPlaceholder = "Search…", exportName, toolbar, initialSort, footer, selectedIds, onToggleSelect, onToggleSelectAll, isSelectable }: Props<T>) {
   const [q, setQ] = useState("");
   const [sort, setSort] = useState(initialSort ?? null);
   const [page, setPage] = useState(0);
   const [activeRow, setActiveRow] = useState(-1);
   const rowRefs = useRef<(HTMLTableRowElement | null)[]>([]);
+  const lastClickRef = useRef<{ id: string; at: number } | null>(null);
+  const lastTriggerAtRef = useRef(0);
   const val = (c: Column<T>, r: T) => (c.value ? c.value(r) : r[c.key]);
+
+  const fireDoubleClick = (r: T, i: number) => {
+    const now = Date.now();
+    if (now - lastTriggerAtRef.current < 250) return;
+    lastTriggerAtRef.current = now;
+    lastClickRef.current = null;
+    setActiveRow(i);
+    onRowDoubleClick?.(r);
+  };
 
   const filtered = useMemo(() => {
     if (!rows) return [];
@@ -153,15 +164,26 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
                 <tr key={i}>{onToggleSelect && <td className="td w-9" />}{columns.map((c) => <td key={c.key} className="td"><Skeleton className="h-4 w-full max-w-40" /></td>)}</tr>
               ))}
             {slice.map((r, i) => (
-              <motion.tr
+              <tr
                 ref={(el) => { rowRefs.current[i] = el; }}
                 key={(r.id as string) ?? i}
                 tabIndex={0}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.25, delay: Math.min(i, 15) * 0.015 }}
                 onFocus={() => setActiveRow(i)}
-                onClick={() => { setActiveRow(i); onRowClick?.(r); }}
+                onClick={() => {
+                  setActiveRow(i);
+                  onRowClick?.(r);
+                  if (onRowDoubleClick) {
+                    const rowId = String((r.id as string) ?? i);
+                    const now = Date.now();
+                    const prev = lastClickRef.current;
+                    if (prev && prev.id === rowId && now - prev.at <= 450) {
+                      fireDoubleClick(r, i);
+                    } else {
+                      lastClickRef.current = { id: rowId, at: now };
+                    }
+                  }
+                }}
+                onDoubleClick={() => fireDoubleClick(r, i)}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
@@ -169,9 +191,9 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
                   } else if (e.key === "ArrowUp") {
                     e.preventDefault();
                     focusRow(i - 1);
-                  } else if (e.key === "Enter" && e.target === e.currentTarget && (onRowEnter || onRowClick)) {
+                  } else if (e.key === "Enter" && e.target === e.currentTarget && (onRowEnter || onRowDoubleClick || onRowClick)) {
                     e.preventDefault();
-                    (onRowEnter ?? onRowClick)!(r);
+                    (onRowEnter ?? onRowDoubleClick ?? onRowClick)!(r);
                   } else if (e.key === "PageDown" && p < pages - 1) {
                     e.preventDefault();
                     setPage(p + 1);
@@ -184,7 +206,8 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
                   "transition-colors hover:bg-emerald-50/80 focus:outline-none",
                   selectedIds?.has(String(r.id)) && "bg-emerald-50/70",
                   activeRow === i && "bg-emerald-200/80 text-emerald-950 ring-1 ring-inset ring-emerald-500/70 hover:bg-emerald-200/90 focus:bg-emerald-200/90",
-                  onRowClick && "cursor-pointer",
+                  (onRowClick || onRowDoubleClick) && "cursor-pointer",
+                  onRowDoubleClick && "select-none",
                 )}
               >
                 {onToggleSelect && (
@@ -205,7 +228,7 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
                     {c.render ? c.render(r) : String(val(c, r) ?? "—")}
                   </td>
                 ))}
-              </motion.tr>
+              </tr>
             ))}
           </tbody>
         </table>

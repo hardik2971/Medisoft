@@ -65,6 +65,13 @@ void main() {
       ProviderScope(
         overrides: [
           orderProvider('ord-1').overrideWith((ref) => Stream.value(sample)),
+          partyProvider('p-1').overrideWith((ref) => Stream.value(const Party(
+                id: 'p-1',
+                name: 'VINAYAK MEDICAL & GEN STORE',
+                areaName: 'Surat',
+                mrId: 'mr-hardik',
+                mrName: 'Hardik',
+              ))),
           currentUserProvider.overrideWith((ref) => Stream.value(admin)),
           saleControlsProvider.overrideWith((ref) => Stream.value(const SaleControls())),
         ],
@@ -84,12 +91,14 @@ void main() {
 
     await tester.tap(find.text('Open'));
     await tester.pump();
+    await tester.pump();
     await tester.pump(const Duration(seconds: 2));
 
     expect(find.text('Dispatch'), findsNWidgets(2));
     expect(find.text('Placed'), findsOneWidget);
     expect(find.text('Delivered'), findsOneWidget);
     expect(find.text('VINAYAK MEDICAL & GEN STORE'), findsOneWidget);
+    expect(find.text('Surat · Hardik'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('Round off'), 300, scrollable: find.byType(Scrollable).first);
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Round off'), findsOneWidget);
@@ -142,6 +151,7 @@ void main() {
       ProviderScope(
         overrides: [
           orderProvider('ord-2').overrideWith((ref) => Stream.value(sample)),
+          partyProvider('p-1').overrideWith((ref) => Stream.value(null)),
           currentUserProvider.overrideWith((ref) => Stream.value(deliveryUser)),
           saleControlsProvider.overrideWith((ref) => Stream.value(const SaleControls())),
         ],

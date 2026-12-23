@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
@@ -10,15 +9,21 @@ import '../../data/models/models.dart';
 import '../../data/providers.dart';
 import '../parties/party_detail_screen.dart';
 
-/// Outstanding report — salesman-wise, all parties, with share per party or for the whole group.
+/// Outstanding report — salesman-wise, all parties, with clickable bill-wise pending payment history and share per party or group.
 class OutstandingScreen extends ConsumerStatefulWidget {
-  const OutstandingScreen({super.key});
+  const OutstandingScreen({super.key, this.showBack = true});
+  final bool showBack;
   @override
   ConsumerState<OutstandingScreen> createState() => _OutstandingScreenState();
 }
 
 class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
-  final Set<String> _expanded = {};
+  final Set<String> _collapsed = {};
+  final Set<String> _expandedParties = {};
+  String _q = '';
+  String? _areaFilter;
+  String? _mrFilter;
+  bool _sortByName = false;
 
   @override
   Widget build(BuildContext context) {
@@ -30,19 +35,115 @@ class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
     return PremiumPage(
       title: 'Outstanding',
       subtitle: seeAllOs ? 'All parties balances (salesman-wise)' : 'My party balances',
+      showBack: widget.showBack,
       slivers: [
         AsyncSliver(
           value: parties,
           builder: (all) {
-            final due = all.where((p) => p.outstanding > 0 && (seeAllOs || p.mrId == scope)).toList()..sort((a, b) => b.outstanding.compareTo(a.outstanding));
-            if (due.isEmpty) return const SliverFillRemaining(hasScrollBody: false, child: EmptyState(icon: Icons.verified_rounded, title: 'All clear!', message: 'No party has an outstanding balance.'));
+            final allDue = all.where((p) => p.outstanding > 0 && (seeAllOs || p.mrId == scope)).toList();
+            if (allDue.isEmpty) return const SliverFillRemaining(hasScrollBody: false, child: EmptyState(icon: Icons.verified_rounded, title: 'All clear!', message: 'No party has an outstanding balance.'));
+
+            final areaOptions = {for (final p in allDue) if (p.areaName.trim().isNotEmpty) p.areaName.trim()}.toList()..sort();
+            final mrOptions = {for (final p in allDue) p.mrName.trim().isEmpty ? 'Unassigned' : p.mrName.trim()}.toList()..sort();
+            final hasFilter = _q.isNotEmpty || _areaFilter != null || _mrFilter != null;
+
+            final due = allDue.where((p) {
+              if (_areaFilter != null && p.areaName.trim() != _areaFilter) return false;
+              final pMr = p.mrName.trim().isEmpty ? 'Unassigned' : p.mrName.trim();
+              if (_mrFilter != null && pMr != _mrFilter) return false;
+              if (_q.isNotEmpty && !'${p.name} ${p.areaName} $pMr'.toLowerCase().contains(_q)) return false;
+              return true;
+            }).toList()
+              ..sort((a, b) => _sortByName ? a.name.toLowerCase().compareTo(b.name.toLowerCase()) : b.outstanding.compareTo(a.outstanding));
+
             final groups = <String, List<Party>>{};
             for (final p in due) {
-              groups.putIfAbsent(p.mrName.isEmpty ? 'Unassigned' : p.mrName, () => []).add(p);
+              groups.putIfAbsent(p.mrName.trim().isEmpty ? 'Unassigned' : p.mrName.trim(), () => []).add(p);
             }
             final grand = due.fold<double>(0, (s, p) => s + p.outstanding);
             final keys = groups.keys.toList()..sort((a, b) => groups[b]!.fold<double>(0, (s, p) => s + p.outstanding).compareTo(groups[a]!.fold<double>(0, (s, p) => s + p.outstanding)));
+
             return SliverList.list(children: [
+              SearchBox(
+                hint: 'Search party, area, salesman',
+                onChanged: (v) => setState(() => _q = v.trim().toLowerCase()),
+              ),
+              SizedBox(
+                height: 44,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: FilterChip(
+                        avatar: const Icon(Icons.location_on_outlined, size: 15, color: AppColors.primaryDeep),
+                        label: Text(_areaFilter ?? 'All areas'),
+                        selected: _areaFilter != null,
+                        onSelected: areaOptions.isEmpty
+                            ? null
+                            : (_) async {
+                                if (_areaFilter != null) {
+                                  setState(() => _areaFilter = null);
+                                  return;
+                                }
+                                final picked = await showPickerSheet<String>(
+                                  context,
+                                  title: 'Filter by area',
+                                  items: areaOptions,
+                                  label: (a) => a,
+                                  subtitle: (a) => '${allDue.where((p) => p.areaName.trim() == a).length} parties',
+                                );
+                                if (picked != null && mounted) setState(() => _areaFilter = picked);
+                              },
+                      ),
+                    ),
+                    if (mrOptions.length > 1)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: FilterChip(
+                          avatar: const Icon(Icons.badge_outlined, size: 15, color: AppColors.primaryDeep),
+                          label: Text(_mrFilter ?? 'All salesmen'),
+                          selected: _mrFilter != null,
+                          onSelected: (_) async {
+                            if (_mrFilter != null) {
+                              setState(() => _mrFilter = null);
+                              return;
+                            }
+                            final picked = await showPickerSheet<String>(
+                              context,
+                              title: 'Filter by salesman',
+                              items: mrOptions,
+                              label: (m) => m,
+                              subtitle: (m) => '${allDue.where((p) => (p.mrName.trim().isEmpty ? 'Unassigned' : p.mrName.trim()) == m).length} parties',
+                            );
+                            if (picked != null && mounted) setState(() => _mrFilter = picked);
+                          },
+                        ),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: FilterChip(
+                        avatar: const Icon(Icons.sort_rounded, size: 15, color: AppColors.violet),
+                        label: Text(_sortByName ? 'Sort: A–Z' : 'Sort: Highest'),
+                        selected: _sortByName,
+                        onSelected: (v) => setState(() => _sortByName = v),
+                      ),
+                    ),
+                    if (hasFilter)
+                      ActionChip(
+                        avatar: const Icon(Icons.close_rounded, size: 15),
+                        label: const Text('Clear'),
+                        onPressed: () => setState(() {
+                          _q = '';
+                          _areaFilter = null;
+                          _mrFilter = null;
+                        }),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Container(
@@ -58,52 +159,79 @@ class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
                     ),
                     IconButton.filled(
                       style: IconButton.styleFrom(backgroundColor: Colors.white24),
+                      tooltip: 'Share on WhatsApp',
                       icon: const Icon(Icons.ios_share_rounded, color: Colors.white),
-                      onPressed: () => _shareAll(groups),
+                      onPressed: due.isEmpty ? null : () => _shareAll(groups),
                     ),
                   ]),
                 ).stagger(0),
               ),
               const SizedBox(height: 12),
-              for (final (gi, k) in keys.indexed)
+              if (due.isEmpty)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  child: GlassCard(
-                    padding: EdgeInsets.zero,
-                    child: Column(children: [
-                      ListTile(
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                        leading: Avatar(name: k, size: 40),
-                        title: Text(k, style: const TextStyle(fontWeight: FontWeight.w800)),
-                        subtitle: Text('${groups[k]!.length} parties', style: const TextStyle(color: AppColors.textMuted)),
-                        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                          Text(inrCompact(groups[k]!.fold<double>(0, (s, p) => s + p.outstanding)), style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.danger)),
-                          AnimatedRotation(turns: _expanded.contains(k) ? 0.5 : 0, duration: const Duration(milliseconds: 300), child: const Icon(Icons.expand_more_rounded)),
-                        ]),
-                        onTap: () => setState(() => _expanded.contains(k) ? _expanded.remove(k) : _expanded.add(k)),
-                      ),
-                      AnimatedSize(
-                        duration: const Duration(milliseconds: 350),
-                        curve: Curves.easeOutCubic,
-                        child: !_expanded.contains(k)
-                            ? const SizedBox(width: double.infinity)
-                            : Column(children: [
-                                for (final p in groups[k]!)
-                                  ListTile(
-                                    dense: true,
-                                    title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                                    subtitle: Text(p.areaName, style: const TextStyle(color: AppColors.textMuted)),
-                                    onTap: () => context.push('/party/${p.id}'),
-                                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                                      Text(inr(p.outstanding), style: const TextStyle(fontWeight: FontWeight.w700)),
-                                      IconButton(icon: const Icon(Icons.share_rounded, size: 18), onPressed: () => shareOutstanding(p)),
-                                    ]),
-                                  ),
-                              ]),
-                      ),
-                    ]),
-                  ).stagger(gi + 1),
+                  padding: const EdgeInsets.only(top: 24),
+                  child: EmptyState(
+                    icon: Icons.filter_alt_off_rounded,
+                    title: 'No matching parties',
+                    message: 'Try clearing the search or area filter.',
+                    action: TextButton(
+                      onPressed: () => setState(() {
+                        _q = '';
+                        _areaFilter = null;
+                        _mrFilter = null;
+                      }),
+                      child: const Text('Clear filters'),
+                    ),
+                  ),
                 ),
+              for (final (gi, k) in keys.indexed)
+                () {
+                  final groupExpanded = hasFilter || !_collapsed.contains(k);
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    child: GlassCard(
+                      padding: EdgeInsets.zero,
+                      child: Column(children: [
+                        ListTile(
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                          leading: Avatar(name: k, size: 40),
+                          title: Text(k, style: const TextStyle(fontWeight: FontWeight.w800)),
+                          subtitle: Text('${groups[k]!.length} parties', style: const TextStyle(color: AppColors.textMuted)),
+                          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Text(inrCompact(groups[k]!.fold<double>(0, (s, p) => s + p.outstanding)), style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.danger)),
+                            AnimatedRotation(turns: groupExpanded ? 0.5 : 0, duration: const Duration(milliseconds: 300), child: const Icon(Icons.expand_more_rounded)),
+                          ]),
+                          onTap: () => setState(() => _collapsed.contains(k) ? _collapsed.remove(k) : _collapsed.add(k)),
+                        ),
+                        AnimatedSize(
+                          duration: const Duration(milliseconds: 350),
+                          curve: Curves.easeOutCubic,
+                          child: !groupExpanded
+                              ? const SizedBox(width: double.infinity)
+                              : Column(children: [
+                                  for (final p in groups[k]!)
+                                    Column(
+                                      children: [
+                                        ListTile(
+                                          dense: true,
+                                          title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                          subtitle: Text('${p.areaName.isNotEmpty ? '${p.areaName} · ' : ''}Tap for bill dues', style: const TextStyle(color: AppColors.textMuted)),
+                                          onTap: () => setState(() => _expandedParties.contains(p.id) ? _expandedParties.remove(p.id) : _expandedParties.add(p.id)),
+                                          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                                            Text(inr(p.outstanding), style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.danger)),
+                                            IconButton(icon: const Icon(Icons.share_rounded, size: 18, color: AppColors.primaryDeep), tooltip: 'Share on WhatsApp', onPressed: () => sharePartyOutstanding(ref, p)),
+                                            Icon(_expandedParties.contains(p.id) ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18, color: AppColors.textMuted),
+                                          ]),
+                                        ),
+                                        if (_expandedParties.contains(p.id)) _PartyDueBillsPanel(party: p),
+                                      ],
+                                    ),
+                                ]),
+                        ),
+                      ]),
+                    ).stagger(gi + 1),
+                  );
+                }(),
             ]);
           },
         ),
@@ -120,6 +248,99 @@ class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
       }
       b.writeln('Total: ${inr(list.fold<double>(0, (s, p) => s + p.outstanding))}');
     });
-    SharePlus.instance.share(ShareParams(text: b.toString(), subject: 'Outstanding report'));
+    shareOnWhatsApp(b.toString(), subject: 'Outstanding report');
+  }
+}
+
+class _PartyDueBillsPanel extends ConsumerWidget {
+  const _PartyDueBillsPanel({required this.party});
+  final Party party;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final ordersAsync = ref.watch(partyOrdersProvider(party.id));
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceHigh,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: ordersAsync.when(
+        loading: () => const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: LinearProgressIndicator(minHeight: 2)),
+        error: (_, _) => InkWell(
+          onTap: () => context.push('/party/${party.id}'),
+          child: const Padding(
+            padding: EdgeInsets.symmetric(vertical: 4),
+            child: Row(children: [
+              Expanded(child: Text('View party details & receive payment', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.primaryDeep))),
+              Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.primaryDeep),
+            ]),
+          ),
+        ),
+        data: (orders) {
+          final unpaid = effectiveUnpaidBills(orders, party.outstanding).reversed.toList();
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                Text(
+                  unpaid.isEmpty ? 'No bill breakdown available' : 'Pending bills (${unpaid.length})',
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted),
+                ),
+                const Spacer(),
+                InkWell(
+                  onTap: () => context.push('/party/${party.id}'),
+                  borderRadius: BorderRadius.circular(8),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    child: Row(children: [
+                      Text('Open party', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.primaryDeep)),
+                      SizedBox(width: 2),
+                      Icon(Icons.open_in_new_rounded, size: 13, color: AppColors.primaryDeep),
+                    ]),
+                  ),
+                ),
+              ]),
+              if (unpaid.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                for (var i = 0; i < unpaid.length; i++) ...[
+                  if (i > 0) const Divider(height: 1, color: AppColors.line),
+                  () {
+                    final u = unpaid[i];
+                    final o = u.order;
+                    return InkWell(
+                      onTap: () => context.push('/order/${o.id}'),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+                        child: Row(children: [
+                          Expanded(
+                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              Text(
+                                '${o.invoiceNo} · ${fmtDateShort(o.billedAt ?? o.createdAt)}',
+                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                              ),
+                              Text(
+                                'Bill ${inr(o.total)}${o.paidAmount > 0 ? ' · Paid ${inr(o.paidAmount)}' : ''}',
+                                style: const TextStyle(color: AppColors.textMuted, fontSize: 11),
+                              ),
+                            ]),
+                          ),
+                          Text(inr(u.due), style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w800, fontSize: 13)),
+                          const SizedBox(width: 4),
+                          const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.textMuted),
+                        ]),
+                      ),
+                    );
+                  }(),
+                ],
+              ],
+            ],
+          );
+        },
+      ),
+    );
   }
 }

@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { addDoc, collection, doc, getDoc, getDocs, increment, limit, orderBy, query, serverTimestamp, Timestamp, updateDoc, where, writeBatch } from "firebase/firestore";
 import { AnimatePresence, motion } from "framer-motion";
-import { Camera, Check, ChevronDown, FileText, History, Lock, MapPinPlus, Minus, PackagePlus, Plus, Receipt, Search, ShieldBan, ShoppingBag, ShoppingCart, Stethoscope, Store, Trash2, Upload, Wallet, X } from "lucide-react";
+import { Camera, Check, CheckCircle2, ChevronDown, FileText, History, Lock, MapPinPlus, MessageCircle, Minus, PackagePlus, Plus, Printer, Receipt, Search, ShieldBan, ShoppingBag, ShoppingCart, Stethoscope, Store, Trash2, Upload, Wallet, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
@@ -9,6 +9,7 @@ import { useAuth } from "../auth";
 import { api, db } from "../firebase";
 import { notifyChanged, useCollection, type Doc } from "../lib/data";
 import { fmtDate, fmtExpiry, inr, inrShort, toDate } from "../lib/format";
+import { printInvoice, shareInvoicePdf } from "../lib/invoice";
 import { deleteOrderDraft, loadOrderDrafts, saveOrderDraft, type OrderDraft } from "../lib/orderDrafts";
 import { isProductSaleAllowed, type SaleControlsConfig } from "../lib/saleControls";
 import { DateInput } from "./DateInput";
@@ -1027,6 +1028,8 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const [extraHist, setExtraHist] = useState<Record<string, Doc>>({});
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [billedOrder, setBilledOrder] = useState<Doc | null>(null);
+  const [billedMsg, setBilledMsg] = useState("");
   const party = m.parties.find((p) => p.id === partyId);
   const allProducts = useMemo(() => {
     const ids = new Set(m.products.map((p) => p.id));
@@ -1192,9 +1195,9 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   };
 
   const ptrAdjustedNet = (p?: Doc, batchId?: string) => {
-    const { ptr } = batchRateInfo(p, batchId);
-    if (!schBuy || ptr <= 0) return 0;
-    return r2((ptr * schBuy) / (schBuy + schFree));
+    const r = batchRateInfo(p, batchId);
+    if (!schBuy || r.ptr <= 0) return r.netRate || r.ptr;
+    return r2((r.ptr * schBuy) / (schBuy + schFree));
   };
   const rateOf = (p?: Doc, batchId?: string) => {
     const r = batchRateInfo(p, batchId);
@@ -1202,10 +1205,12 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     if (rateType === "custom") return p ? defaultNewRate(p.id) : 0;
     return Number(rateType === "net" ? r.netRate : rateType === "pts" ? r.pts : r.ptr) || 0;
   };
+  const isLinePropNet = (l: Line) =>
+    !l.customRate && rateType !== "custom" && (ptrToNet || !!l.ptrToNet || (rateType === "retail" && schBuy > 0 && l.qty < schBuy));
   const lineRateOf = (l: Line) => {
     const p = prodMap.get(l.productId);
     if (l.customRate || rateType === "custom") return l.rate ?? defaultNewRate(l.productId);
-    if (l.savedRate != null && l.savedRate > 0) return l.savedRate;
+    if (l.savedRate != null && l.savedRate > 0 && !l.ptrToNet) return l.savedRate;
     if (ptrToNet || l.ptrToNet) return ptrAdjustedNet(p, l.batchId) || batchRateInfo(p, l.batchId).netRate;
     const base = rateOf(p, l.batchId);
     if (schBuy > 0 && l.qty < schBuy) return schemeProportionalRate(base);
@@ -1369,10 +1374,16 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const setLineCustomRate = (i: number, on: boolean, rate?: number) =>
     setLines((ls) => ls.map((l, j) => (j === i ? { ...l, customRate: on, savedRate: undefined, rate: on ? (rate ?? l.rate ?? defaultNewRate(l.productId)) : undefined, rateStr: undefined } : l)));
 
-  const submit = async (andGenerateBill = false) => {
+  const submit = async (andGenerateBill = false, andPrint = false) => {
     if (!partyId) return setErr("Select a party.");
     if (!lines.length) return setErr("Add at least one product.");
     if (blocked) return setErr(blocked);
+    // Open print window synchronously on user gesture so Safari/Chrome pop-up blockers don't block it after await.
+    const preWin = andPrint ? window.open("", "_blank") : null;
+    if (preWin) {
+      preWin.document.open();
+      preWin.document.write("<p style='font-family:sans-serif;padding:24px'>Saving and preparing print…</p>");
+    }
     setBusy(true); setErr(null);
     try {
       const payloadItems = lines.map((l) => {
@@ -1416,14 +1427,53 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
       }
       if (!initial) deleteOrderDraft(draftIdRef.current, partyId);
       notifyChanged("orders", "parties", "products", "batches", "partyProductHistory");
-      onDone(
-        shouldBill
-          ? `Sale bill ${finalBillNo || `#${r.orderNo}`} generated · ${inr(r.total)}`
-          : initial?.billNo
-            ? `Bill ${initial.billNo} (Order #${r.orderNo}) updated · ${inr(r.total)}`
-            : `Order #${r.orderNo} ${initial ? "updated" : "placed"} · ${inr(r.total)}`,
-      );
-    } catch (e: any) { setErr(e.message); setBusy(false); }
+      const msg = shouldBill
+        ? `Sale bill ${finalBillNo || `#${r.orderNo}`} generated · ${inr(r.total)}`
+        : initial?.billNo
+          ? `Bill ${initial.billNo} (Order #${r.orderNo}) updated · ${inr(r.total)}`
+          : `Order #${r.orderNo} ${initial ? "updated" : "placed"} · ${inr(r.total)}`;
+      if ((shouldBill || andPrint) && targetOrderId) {
+        const snap = await getDoc(doc(db, "orders", targetOrderId)).catch(() => null);
+        const fresh: Doc = snap?.exists()
+          ? { id: snap.id, ...snap.data() }
+          : {
+              id: targetOrderId,
+              orderNo: r.orderNo,
+              billNo: finalBillNo || initial?.billNo || `#${r.orderNo}`,
+              partyId,
+              partyName: party?.name ?? "",
+              areaName: party?.areaName ?? "",
+              mrName: m.salesmen.find((u) => u.id === mrId)?.name ?? party?.mrName ?? "",
+              rateType,
+              scheme: party?.scheme ?? "",
+              status: shouldBill ? "billed" : (initial?.status ?? "pending"),
+              total: r.total,
+              subTotal: totals.taxable,
+              discount: totals.discount,
+              gst: totals.gst,
+              items: payloadItems.map((it) => {
+                const p = prodMap.get(it.productId);
+                return { ...it, productName: p?.name ?? it.productId, packing: p?.packing ?? "", mrp: p?.mrp ?? 0, rate: it.rate ?? rateOf(p, it.batchId) };
+              }),
+            };
+        setBusy(false);
+        if (andPrint) {
+          try {
+            await printInvoice(fresh, preWin);
+            onDone(msg);
+            return;
+          } catch (pe: unknown) {
+            preWin?.close();
+            setErr(pe instanceof Error ? pe.message : String(pe));
+          }
+        }
+        setBilledMsg(msg);
+        setBilledOrder(fresh);
+        return;
+      }
+      preWin?.close();
+      onDone(msg);
+    } catch (e: any) { preWin?.close(); setErr(e.message); setBusy(false); }
   };
 
   const handleNewProductSaved = async (pid: string) => {
@@ -1613,7 +1663,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
               const mrpShown = br.mrp || Number(p?.mrp) || 0;
               const infoText = [
                 p?.packing,
-                `${l.customRate || rateType === "custom" ? "Prev" : ptrToNet || l.ptrToNet ? `Net (${party?.scheme})` : (RATE_LABEL[rateType] ?? "Net")} ${inr(lineRateOf(l))}`,
+                `${l.customRate || rateType === "custom" ? "Prev" : isLinePropNet(l) ? (schBuy > 0 ? `Net (${party?.scheme})` : "Net") : (RATE_LABEL[rateType] ?? "Net")} ${inr(lineRateOf(l))}`,
                 mrpShown ? `MRP ${inr(mrpShown)}` : "",
                 `GST ${lineGstOf(l)}%`,
                 `Stk ${stockShown}`,
@@ -1736,6 +1786,30 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                           className="rounded-md border border-brand-200 bg-brand-50 px-2 py-1 text-[11px] font-bold text-brand-700 transition hover:bg-brand-100"
                         >
                           Prev rate
+                        </button>
+                      )}
+                      {rateType === "retail" && !l.customRate && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLines((ls) =>
+                              ls.map((x, j) => {
+                                if (j !== i) return x;
+                                const nextOn = !x.ptrToNet;
+                                const nextFree = nextOn ? 0 : Math.max(0, schBuy > 0 && x.qty >= schBuy ? Math.floor(x.qty / schBuy) * schFree : 0);
+                                return { ...x, ptrToNet: nextOn, free: nextFree, freeStr: undefined, freeCustom: nextOn, savedRate: undefined };
+                              }),
+                            )
+                          }
+                          title={schBuy > 0 ? `Apply Net (${party?.scheme}) rate` : "Apply Net rate"}
+                          className={clsx(
+                            "rounded-md border px-2 py-1 text-[11px] font-bold transition",
+                            isLinePropNet(l)
+                              ? "border-emerald-400 bg-emerald-50 text-emerald-800"
+                              : "border-line bg-white text-muted hover:border-emerald-300 hover:text-emerald-700",
+                          )}
+                        >
+                          {schBuy > 0 ? `Net (${party?.scheme})` : "Net"}
                         </button>
                       )}
                     </div>
@@ -1917,25 +1991,94 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           )}
         </div>
       )}
-      {isPendingOrder ? (
-        <div className="sticky -bottom-3 -mx-4 mt-4 border-t border-line bg-white/95 px-4 py-2.5 backdrop-blur">
-          {err && <div className="mb-2 rounded-lg bg-rose-50 px-3 py-1.5 text-xs text-rose-700">{err}</div>}
-          <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
-            <button type="button" disabled={busy} onClick={() => submit(false)} className="btn-ghost border border-line bg-white hover:bg-slate-50">
-              Update order
-            </button>
+      <div className="sticky -bottom-3 -mx-4 mt-4 border-t border-line bg-white/95 px-4 py-2.5 backdrop-blur">
+        {err && <div className="mb-2 rounded-lg bg-rose-50 px-3 py-1.5 text-xs text-rose-700">{err}</div>}
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+          {isPendingOrder ? (
+            <>
+              <button type="button" disabled={busy} onClick={() => submit(false, false)} className="btn-ghost border border-line bg-white hover:bg-slate-50">
+                Update order
+              </button>
+              <button type="submit" disabled={busy} className="btn-ghost border border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100">
+                {busy ? <span className="size-4 animate-spin rounded-full border-2 border-emerald-500/40 border-t-emerald-700" /> : <Check className="size-4" />} Generate bill
+              </button>
+              <button type="button" disabled={busy} onClick={() => submit(true, true)} className="btn-primary flex-1">
+                {busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Printer className="size-4" />} Generate &amp; Print bill
+              </button>
+            </>
+          ) : initial ? (
+            <>
+              <button type="submit" disabled={busy} className="btn-ghost border border-line bg-white hover:bg-slate-50">
+                {initial.billNo ? `Update bill ${initial.billNo}` : "Update order"}
+              </button>
+              <button type="button" disabled={busy} onClick={() => submit(false, true)} className="btn-primary flex-1">
+                {busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Printer className="size-4" />} {initial.billNo ? "Update & Print bill" : "Update & Print"}
+              </button>
+            </>
+          ) : directBill ? (
+            <>
+              <button type="submit" disabled={busy} className="btn-ghost border border-line bg-white hover:bg-slate-50">
+                Generate sale bill
+              </button>
+              <button type="button" disabled={busy} onClick={() => submit(false, true)} className="btn-primary flex-1">
+                {busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Printer className="size-4" />} Save &amp; Print bill
+              </button>
+            </>
+          ) : (
             <button type="submit" disabled={busy} className="btn-primary flex-1">
-              {busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Check className="size-4" />} Generate bill
+              {busy ? <span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Check className="size-4" />} Place order
             </button>
-          </div>
+          )}
         </div>
-      ) : (
-        <Footer busy={busy} label={initial ? (initial.billNo ? `Update bill ${initial.billNo}` : "Update order") : directBill ? "Generate sale bill" : "Place order"} onClose={onClose} error={err} />
-      )}
+      </div>
     </form>
     <Modal open={newProdOpen} onClose={() => setNewProdOpen(false)} width={720} title="New product">
       {newProdOpen && <ProductForm initial={null} preset={{}} onClose={() => setNewProdOpen(false)} onDone={() => {}} onSaved={handleNewProductSaved} />}
+    </Modal>
+    <Modal
+      open={!!billedOrder}
+      onClose={() => { const msg = billedMsg; setBilledOrder(null); onDone(msg); }}
+      width={460}
+      title={`Bill generated · ${billedOrder?.billNo || `#${billedOrder?.orderNo ?? ""}`}`}
+      subtitle={billedOrder ? `${billedOrder.partyName} — ${inr(billedOrder.total)}` : undefined}
+    >
+      {billedOrder && (
+        <div className="space-y-4">
+          <div className="flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+            <div className="grid size-11 place-items-center rounded-xl bg-emerald-500 text-white">
+              <CheckCircle2 className="size-6" />
+            </div>
+            <div>
+              <div className="font-extrabold text-ink">Bill {billedOrder.billNo || `#${billedOrder.orderNo}`} saved</div>
+              <div className="text-xs text-muted">Print the tax invoice PDF or share directly on WhatsApp.</div>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => printInvoice(billedOrder).catch((e) => setErr(e instanceof Error ? e.message : String(e)))}
+            >
+              <Printer className="size-4" /> Print PDF
+            </button>
+            <button
+              type="button"
+              className="btn bg-emerald-600 text-white hover:bg-emerald-700"
+              onClick={() => shareInvoicePdf(billedOrder, party, true).catch((e) => setErr(e instanceof Error ? e.message : String(e)))}
+            >
+              <MessageCircle className="size-4" /> Share WhatsApp
+            </button>
+          </div>
+          <button
+            type="button"
+            className="btn-ghost w-full"
+            onClick={() => { const msg = billedMsg; setBilledOrder(null); onDone(msg); }}
+          >
+            Done
+          </button>
+        </div>
+      )}
     </Modal>
     </>
   );

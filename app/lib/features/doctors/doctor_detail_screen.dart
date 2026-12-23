@@ -520,7 +520,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     for (final g in list) {
       g.entries.sort((a, b) => b.date.compareTo(a.date));
     }
-    list.sort((a, b) => (b.entries.firstOrNull?.date ?? DateTime(2000)).compareTo(a.entries.firstOrNull?.date ?? DateTime(2000)));
+    list.sort((a, b) => a.productName.toLowerCase().compareTo(b.productName.toLowerCase()));
     return list;
   }
 

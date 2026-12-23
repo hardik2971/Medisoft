@@ -35,20 +35,54 @@ class _TourPlanScreenState extends ConsumerState<TourPlanScreen> {
     final mr = _mr ?? me;
     final plans = ref.watch(_monthPlanProvider((mrId: mr.id, month: monthKey(_focused))));
     final areas = ref.watch(areasProvider).valueOrNull ?? const <Area>[];
-    final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
+    final allDoctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
+    final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
     final monthPlans = plans.valueOrNull ?? const <TourPlanDay>[];
     final byDay = {for (final p in monthPlans) p.dateKey: p};
     final today = byDay[dayKey(_selected)];
-    final docById = {for (final d in doctors) d.id: d};
 
-    // Area coverage for the month.
+    // Scope doctors & areas to the selected salesman (admin sees all areas that have active doctors).
+    final partyById = {for (final p in parties) p.id: p};
+    final partiesByDoc = <String, List<Party>>{};
+    for (final p in parties) {
+      if (p.relatedDoctorId.isNotEmpty) {
+        (partiesByDoc[p.relatedDoctorId] ??= []).add(p);
+      }
+    }
+    bool isMrDoctor(Doctor d) {
+      if (mr.canSeeAll) return true;
+      final seen = <String>{};
+      final linked = <Party>[];
+      void addP(Party? p) {
+        if (p != null && seen.add(p.id)) linked.add(p);
+      }
+      for (final pid in d.relatedPartyIds) {
+        addP(partyById[pid]);
+      }
+      if (d.relatedPartyId.isNotEmpty) addP(partyById[d.relatedPartyId]);
+      for (final p in partiesByDoc[d.id] ?? const <Party>[]) {
+        addP(p);
+      }
+      if (linked.any((p) => p.mrId == mr.id)) return true;
+      final hasExplicitOtherMr = linked.any((p) => p.mrId.isNotEmpty);
+      return !hasExplicitOtherMr && (d.createdBy == mr.id || mr.areaIds.contains(d.areaId));
+    }
+
+    final doctors = allDoctors.where(isMrDoctor).toList();
+    final mrAreaIds = {for (final d in doctors) if (d.areaId.isNotEmpty) d.areaId};
+    final mrAreas = areas.where((a) => mrAreaIds.contains(a.id)).toList();
+    final editorAreaIds = {...mrAreaIds, ...?today?.areaIds};
+    final editorAreas = areas.where((a) => editorAreaIds.contains(a.id)).toList();
+    final docById = {for (final d in allDoctors) d.id: d};
+
+    // Area coverage for the month (only areas with at least one doctor of this salesman).
     final plannedIds = <String>{for (final p in monthPlans) ...p.doctors.map((d) => d.doctorId)};
-    final coverage = areas.map((a) {
+    final coverage = mrAreas.map((a) {
       final inArea = doctors.where((d) => d.areaId == a.id).toList();
-      final total = a.targetDoctors > 0 ? a.targetDoctors : inArea.length;
+      final total = mr.canSeeAll && a.targetDoctors > 0 ? a.targetDoctors : inArea.length;
       final planned = inArea.where((d) => plannedIds.contains(d.id)).length;
       return (area: a, total: total, planned: planned, pending: (total - planned).clamp(0, 9999));
-    }).toList();
+    }).where((c) => c.total > 0).toList();
 
     return PremiumPage(
       title: 'Tour plan',
@@ -66,7 +100,7 @@ class _TourPlanScreenState extends ConsumerState<TourPlanScreen> {
           ),
       ],
       fab: FloatingActionButton.extended(
-        onPressed: () => _openDayEditor(context, mr, _selected, today, areas, doctors),
+        onPressed: () => _openDayEditor(context, mr, _selected, today, editorAreas, doctors),
         icon: const Icon(Icons.edit_calendar_rounded),
         label: Text(today == null ? 'Plan ${fmtDateShort(_selected)}' : 'Edit ${fmtDateShort(_selected)}'),
       ),
@@ -82,6 +116,7 @@ class _TourPlanScreenState extends ConsumerState<TourPlanScreen> {
                 focusedDay: _focused,
                 startingDayOfWeek: StartingDayOfWeek.monday,
                 availableCalendarFormats: const {CalendarFormat.month: 'Month'},
+                availableGestures: AvailableGestures.horizontalSwipe,
                 selectedDayPredicate: (d) => isSameDay(d, _selected),
                 eventLoader: (d) => byDay[dayKey(d)] == null ? const [] : [byDay[dayKey(d)]!],
                 onDaySelected: (s, f) => setState(() {
@@ -128,7 +163,7 @@ class _TourPlanScreenState extends ConsumerState<TourPlanScreen> {
                     key: ValueKey('empty-${dayKey(_selected)}'),
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: GlassCard(
-                      onTap: () => _openDayEditor(context, mr, _selected, null, areas, doctors),
+                      onTap: () => _openDayEditor(context, mr, _selected, null, editorAreas, doctors),
                       child: const Row(children: [
                         IconBubble(icon: Icons.add_road_rounded, gradient: AppColors.violetGradient),
                         SizedBox(width: 14),
