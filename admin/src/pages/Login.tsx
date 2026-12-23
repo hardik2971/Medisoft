@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Navigate } from "react-router-dom";
 
 import { isAdminRole, useAuth } from "../auth";
-import { Brand, Logo } from "../components/Layout";
+import { Brand } from "../components/Layout";
 
 export default function Login() {
   const { login, user, profile, ready } = useAuth();
@@ -43,9 +43,8 @@ export default function Login() {
           <motion.div key={i} className="absolute rounded-full bg-white/10" style={{ width: 300 + i * 160, height: 300 + i * 160, right: -120 - i * 60, top: -80 - i * 40 }}
             animate={{ scale: [1, 1.06, 1], rotate: [0, 8, 0] }} transition={{ duration: 9 + i * 3, repeat: Infinity, ease: "easeInOut" }} />
         ))}
-        <div className="relative flex items-center gap-3">
-          <Logo className="size-11 rounded-2xl ring-2 ring-white/40" />
-          <div className="text-lg font-extrabold">Medisoft Admin</div>
+        <div className="relative inline-flex w-fit items-center gap-3 rounded-2xl bg-white/95 px-4 py-2.5 shadow-lg ring-1 ring-white/50">
+          <Brand />
         </div>
         <div className="relative mt-auto">
           <motion.h2 initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }} className="max-w-md text-4xl leading-tight font-extrabold tracking-tight">
@@ -67,7 +66,9 @@ export default function Login() {
 
       <div className="flex items-center justify-center p-6">
         <motion.form onSubmit={submit} initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }} className="w-full max-w-md">
-          <Brand />
+          <div className="inline-flex items-center gap-3">
+            <img src="/mediport.svg" alt="Mediport Pharma Pvt. Ltd." className="h-13 w-auto max-w-[240px] object-contain" />
+          </div>
           <h1 className="mt-10 text-3xl font-extrabold tracking-tight">Welcome back</h1>
           <p className="mt-1 text-muted">Sign in with your admin username or email.</p>
           <div className="card mt-8 space-y-4 p-6">

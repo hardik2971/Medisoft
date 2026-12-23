@@ -70,10 +70,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Center(child: Hero(tag: 'brand', child: BrandMark(size: 56))),
+                      const Center(child: Hero(tag: 'brand', child: BrandLogo(width: 215))),
                       const SizedBox(height: 18),
                       Text(
-                        'Sign in to Medisoft',
+                        'Sign in to Mediport',
                         textAlign: TextAlign.center,
                         style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -0.5),
                       ),

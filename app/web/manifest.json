@@ -1,11 +1,11 @@
 {
-    "name": "Medisoft",
-    "short_name": "Medisoft",
+    "name": "Mediport Pharma · Medisoft",
+    "short_name": "Mediport",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#F4F7FB",
-    "theme_color": "#10B981",
-    "description": "A new Flutter project.",
+    "background_color": "#FFFFFF",
+    "theme_color": "#0A6397",
+    "description": "Mediport Pharma Pvt. Ltd. — Field force, orders, delivery and accounts.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

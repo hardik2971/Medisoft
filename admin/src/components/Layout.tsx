@@ -12,28 +12,32 @@ import { FloatingCalculators } from "./FloatingCalculators";
 import { QuickCreate } from "./Forms";
 import { Avatar } from "./ui";
 
-/** Medisoft mark — gradient tile with an "M" (same artwork as /favicon.svg and the app icons). */
+/** Mediport icon mark rendered from /mediport-icon-192.png. */
 export function Logo({ className }: { className?: string }) {
   return (
-    <svg viewBox="0 0 64 64" className={className} aria-label="Medisoft">
-      <defs><linearGradient id="msg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#10B981" /><stop offset="1" stopColor="#0EA5E9" /></linearGradient></defs>
-      <rect width="64" height="64" rx="18" fill="url(#msg)" />
-      <path d="M15 46V19l17 19 17-19v27" fill="none" stroke="#fff" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx="32" cy="50" r="3.2" fill="#fff" />
-    </svg>
+    <img
+      src="/mediport-icon-192.png"
+      alt="Mediport Pharma"
+      className={clsx("object-contain select-none", className)}
+    />
   );
 }
 
 export function Brand({ compact = false }: { compact?: boolean }) {
+  if (compact) {
+    return (
+      <div className="flex items-center justify-center">
+        <Logo className="size-8 shrink-0 drop-shadow-[0_4px_8px_rgb(10_99_151/0.22)]" />
+      </div>
+    );
+  }
   return (
-    <div className="flex items-center gap-2">
-      <Logo className="size-8 shrink-0 drop-shadow-[0_6px_10px_rgb(16_185_129/0.35)]" />
-      {!compact && (
-        <div className="leading-tight">
-          <div className="text-base font-extrabold tracking-tight"><span className="bg-gradient-to-r from-emerald-600 to-sky-600 bg-clip-text text-transparent">Medi</span>soft</div>
-          <div className="text-[10px] font-medium text-muted">Admin · Mediport</div>
-        </div>
-      )}
+    <div className="flex items-center">
+      <img
+        src="/mediport.svg"
+        alt="Mediport Pharma Pvt. Ltd."
+        className="h-10 w-auto max-w-[185px] object-contain select-none"
+      />
     </div>
   );
 }

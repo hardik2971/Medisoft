@@ -42,28 +42,26 @@ class _SplashScreenState extends State<SplashScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const BrandMark(size: 76)
+              const Hero(
+                tag: 'brand',
+                child: BrandLogo(width: 248),
+              )
                   .animate()
-                  .scale(begin: const Offset(0.7, 0.7), duration: 450.ms, curve: Curves.easeOutBack)
-                  .fadeIn(duration: 350.ms),
+                  .scale(begin: const Offset(0.92, 0.92), duration: 420.ms, curve: Curves.easeOutBack)
+                  .fadeIn(duration: 320.ms),
               const SizedBox(height: 18),
-              Text(
-                'Medisoft',
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -0.6),
-              ).animate(delay: 150.ms).fadeIn(duration: 350.ms),
-              const SizedBox(height: 4),
               const Text(
                 'Field force & order management',
-                style: TextStyle(color: AppColors.textMuted, fontSize: 13, fontWeight: FontWeight.w500),
-              ).animate(delay: 220.ms).fadeIn(duration: 350.ms),
-              const SizedBox(height: 28),
+                style: TextStyle(color: AppColors.textMuted, fontSize: 13, fontWeight: FontWeight.w600),
+              ).animate(delay: 180.ms).fadeIn(duration: 320.ms),
+              const SizedBox(height: 24),
               SizedBox(
-                width: 110,
+                width: 120,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(8),
                   child: const LinearProgressIndicator(minHeight: 3, backgroundColor: AppColors.line, color: AppColors.primaryDeep),
                 ),
-              ).animate(delay: 300.ms).fadeIn(),
+              ).animate(delay: 260.ms).fadeIn(),
             ],
           ),
         ),
@@ -72,43 +70,51 @@ class _SplashScreenState extends State<SplashScreen> {
   }
 }
 
+class BrandLogo extends StatelessWidget {
+  const BrandLogo({super.key, this.width = 220});
+  final double width;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: AppColors.line),
+          boxShadow: [
+            BoxShadow(color: const Color(0xFF0F172A).withValues(alpha: 0.06), blurRadius: 24, offset: const Offset(0, 10)),
+          ],
+        ),
+        child: Image.asset(
+          'assets/branding/mediport-logo.png',
+          width: width,
+          fit: BoxFit.contain,
+          filterQuality: FilterQuality.high,
+        ),
+      );
+}
+
 class BrandMark extends StatelessWidget {
   const BrandMark({super.key, this.size = 64});
   final double size;
+
   @override
   Widget build(BuildContext context) => Container(
         width: size,
         height: size,
+        padding: EdgeInsets.all(size * 0.1),
         decoration: BoxDecoration(
-          gradient: AppColors.primaryGradient,
-          borderRadius: BorderRadius.circular(size * 0.28),
-          boxShadow: [BoxShadow(color: AppColors.primary.withValues(alpha: 0.28), blurRadius: 20, offset: const Offset(0, 8))],
+          color: Colors.white,
+          shape: BoxShape.circle,
+          border: Border.all(color: AppColors.line),
+          boxShadow: [
+            BoxShadow(color: const Color(0xFF0A6397).withValues(alpha: 0.18), blurRadius: 18, offset: const Offset(0, 6)),
+          ],
         ),
-        child: CustomPaint(painter: _MedisoftMPainter()),
+        child: Image.asset(
+          'assets/branding/mediport-icon.png',
+          fit: BoxFit.contain,
+          filterQuality: FilterQuality.high,
+        ),
       );
-}
-
-/// Medisoft mark: a rounded white "M" with a dot below — matching Admin Web icon.
-class _MedisoftMPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size s) {
-    final k = s.width / 64;
-    final stroke = Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 6 * k
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    final path = Path()
-      ..moveTo(15 * k, 46 * k)
-      ..lineTo(15 * k, 19 * k)
-      ..lineTo(32 * k, 38 * k)
-      ..lineTo(49 * k, 19 * k)
-      ..lineTo(49 * k, 46 * k);
-    canvas.drawPath(path, stroke);
-    canvas.drawCircle(Offset(32 * k, 50 * k), 3.2 * k, Paint()..color = Colors.white);
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
