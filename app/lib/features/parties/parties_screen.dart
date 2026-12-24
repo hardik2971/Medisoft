@@ -76,34 +76,121 @@ class _PartiesScreenState extends ConsumerState<PartiesScreen> {
                 final p = list[i];
                 final stale = p.lastOrderAt == null || DateTime.now().difference(p.lastOrderAt!).inDays > 30;
                 final showOs = canSeeOs(p);
+                final subParts = [p.areaName, p.partyType, if (p.relatedDoctorName.isNotEmpty) p.relatedDoctorName].where((e) => e.isNotEmpty).join(' · ');
                 return Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 7),
                   child: GlassCard(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                     onTap: () => context.push('/party/${p.id}'),
-                    child: Row(children: [
-                      Avatar(name: p.name, size: 40, gradient: AppColors.primaryGradient, heroTag: 'party-${p.id}'),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
-                          Text([p.areaName, p.partyType, if (p.relatedDoctorName.isNotEmpty) p.relatedDoctorName].where((e) => e.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
-                          const SizedBox(height: 6),
-                          Wrap(spacing: 6, runSpacing: 4, children: [
-                            Pill(p.rateType.label, color: AppColors.accent),
-                            if (p.scheme.isNotEmpty) Pill('Scheme ${p.scheme}', color: AppColors.violet, icon: Icons.card_giftcard_rounded),
-                            ApprovalBadge(p),
-                            if (stale) const Pill('Not billed 30d', color: AppColors.warning),
-                          ]),
-                        ]),
-                      ),
-                      const SizedBox(width: 8),
-                      Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                        if (showOs) Text(inrCompact(p.outstanding), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5, color: p.outstanding > 0 ? AppColors.danger : AppColors.primaryDeep)),
-                        if (showOs) const SizedBox(height: 4),
-                        IconButton.filledTonal(visualDensity: VisualDensity.compact, icon: const Icon(Icons.add_shopping_cart_rounded, size: 18), onPressed: p.canOrder ? () => context.push('/order/new?partyId=${p.id}') : null),
-                      ]),
-                    ]),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final wide = constraints.maxWidth >= 500;
+                        Widget miniTag(String text, Color color) => Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: color.withValues(alpha: 0.10),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: color.withValues(alpha: 0.25)),
+                              ),
+                              child: Text(text, style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w700)),
+                            );
+                        final ratePill = miniTag(p.rateType.short, AppColors.accent);
+                        final stalePill = stale ? miniTag('Not billed 30d', AppColors.warning) : null;
+                        final addOrderBtn = InkWell(
+                          onTap: p.canOrder ? () => context.push('/order/new?partyId=${p.id}') : null,
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: p.canOrder ? AppColors.primarySoft : AppColors.surfaceHigh,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: p.canOrder ? AppColors.primary.withValues(alpha: 0.45) : AppColors.line),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.add_shopping_cart_rounded, size: 14, color: p.canOrder ? AppColors.primaryDeep : AppColors.textMuted),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'Add order',
+                                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: p.canOrder ? AppColors.primaryDeep : AppColors.textMuted),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Avatar(name: p.name, size: 36, gradient: AppColors.primaryGradient, heroTag: 'party-${p.id}'),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                                  if (subParts.isNotEmpty || p.scheme.isNotEmpty || !p.canOrder)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 1),
+                                      child: Wrap(
+                                        spacing: 6,
+                                        runSpacing: 3,
+                                        crossAxisAlignment: WrapCrossAlignment.center,
+                                        children: [
+                                          if (subParts.isNotEmpty)
+                                            Text(subParts, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5)),
+                                          if (p.scheme.isNotEmpty) Pill('Scheme ${p.scheme}', color: AppColors.violet, icon: Icons.card_giftcard_rounded),
+                                          ApprovalBadge(p),
+                                        ],
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            if (wide)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (stalePill != null) ...[
+                                    stalePill,
+                                    const SizedBox(width: 6),
+                                  ],
+                                  ratePill,
+                                  if (showOs) ...[
+                                    const SizedBox(width: 8),
+                                    Text(inrCompact(p.outstanding), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: p.outstanding > 0 ? AppColors.danger : AppColors.primaryDeep)),
+                                  ],
+                                  const SizedBox(width: 8),
+                                  addOrderBtn,
+                                ],
+                              )
+                            else
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Wrap(
+                                    spacing: 5,
+                                    runSpacing: 3,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    alignment: WrapAlignment.end,
+                                    children: [
+                                      ?stalePill,
+                                      ratePill,
+                                      if (showOs)
+                                        Text(inrCompact(p.outstanding), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5, color: p.outstanding > 0 ? AppColors.danger : AppColors.primaryDeep)),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 5),
+                                  addOrderBtn,
+                                ],
+                              ),
+                          ],
+                        );
+                      },
+                    ),
                   ).stagger(i),
                 );
               },

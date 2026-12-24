@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
@@ -152,91 +153,193 @@ class _DoctorsScreenState extends ConsumerState<DoctorsScreen> {
                 final dueParties = duePartiesFor(d);
                 final totalDue = dueParties.fold<double>(0, (s, p) => s + p.outstanding);
                 return Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 7),
                   child: GlassCard(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                     onTap: () => context.push('/doctor/${d.id}'),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(children: [
-                          Avatar(name: d.name, size: 40, heroTag: 'doc-${d.id}'),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                              Text(d.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
-                              const SizedBox(height: 1),
-                              Text([d.degree, d.areaName].where((e) => e.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
-                              const SizedBox(height: 6),
-                              Wrap(spacing: 6, runSpacing: 4, children: [
-                                if (d.isCallDueToday)
-                                  const Pill('Call today', color: AppColors.primaryDeep, icon: Icons.notifications_active_rounded)
-                                else if (d.callScheduleSummary.isNotEmpty)
-                                  Pill(d.callScheduleSummary, color: AppColors.violet, icon: Icons.event_repeat_rounded),
-                                if (d.opdCount > 0) Pill('OPD ${d.opdCount}', color: AppColors.accent),
-                                Pill(d.lastVisitAt == null ? 'Never visited' : 'Visited ${fmtDateShort(d.lastVisitAt)}', color: d.lastVisitAt == null ? AppColors.warning : AppColors.primaryDeep),
-                              ]),
-                            ]),
-                          ),
-                          const SizedBox(width: 8),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              if (totalDue > 0) ...[
-                                Text(_fmtAmt(totalDue), style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w800, fontSize: 13)),
-                                const SizedBox(height: 4),
-                              ],
-                              IconButton.filledTonal(
-                                visualDensity: VisualDensity.compact,
-                                tooltip: 'Add visit',
-                                icon: const Icon(Icons.add_task_rounded, size: 19, color: AppColors.primaryDeep),
-                                onPressed: () => context.push('/visit/new?doctorId=${d.id}'),
-                              ),
-                            ],
-                          ),
-                        ]),
-                        if (dueParties.isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final wide = constraints.maxWidth >= 500;
+                        final dialUri = phoneDialUri(d.mobile);
+                        final visitPill = Pill(
+                          d.lastVisitAt == null ? 'Never visited' : 'Visited ${fmtDateShort(d.lastVisitAt)}',
+                          color: d.lastVisitAt == null ? AppColors.warning : AppColors.primaryDeep,
+                        );
+                        final callBtn = dialUri == null
+                            ? null
+                            : InkWell(
+                                onTap: () async {
+                                  try {
+                                    await launchUrl(dialUri, mode: LaunchMode.externalApplication);
+                                  } catch (_) {
+                                    if (context.mounted) toast(context, 'Could not open dialer for ${d.mobile}', error: true);
+                                  }
+                                },
+                                borderRadius: BorderRadius.circular(10),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.accentSoft,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: AppColors.accent.withValues(alpha: 0.4)),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.call_rounded, size: 14, color: AppColors.accent),
+                                      SizedBox(width: 3),
+                                      Text('Call', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.accent)),
+                                    ],
+                                  ),
+                                ),
+                              );
+                        final addVisitBtn = InkWell(
+                          onTap: () => context.push('/visit/new?doctorId=${d.id}'),
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                             decoration: BoxDecoration(
-                              color: AppColors.danger.withValues(alpha: 0.05),
+                              color: AppColors.primarySoft,
                               borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: AppColors.danger.withValues(alpha: 0.16)),
+                              border: Border.all(color: AppColors.primary.withValues(alpha: 0.45)),
                             ),
-                            child: Column(
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                for (final (pi, p) in dueParties.indexed)
-                                  InkWell(
-                                    onTap: () => context.push('/party/${p.id}'),
-                                    child: Padding(
-                                      padding: EdgeInsets.only(top: pi == 0 ? 0 : 4),
-                                      child: Row(
+                                Icon(Icons.add_rounded, size: 15, color: AppColors.primaryDeep),
+                                SizedBox(width: 3),
+                                Text('Add visit', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                              ],
+                            ),
+                          ),
+                        );
+
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Avatar(name: d.name, size: 36, heroTag: 'doc-${d.id}'),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(d.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                                      if ([d.degree, d.areaName].any((e) => e.isNotEmpty) || d.isCallDueToday || d.callScheduleSummary.isNotEmpty || d.opdCount > 0)
+                                        Padding(
+                                          padding: const EdgeInsets.only(top: 1),
+                                          child: Wrap(
+                                            spacing: 6,
+                                            runSpacing: 3,
+                                            crossAxisAlignment: WrapCrossAlignment.center,
+                                            children: [
+                                              if ([d.degree, d.areaName].any((e) => e.isNotEmpty))
+                                                Text([d.degree, d.areaName].where((e) => e.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5)),
+                                              if (d.isCallDueToday)
+                                                const Pill('Call today', color: AppColors.primaryDeep, icon: Icons.notifications_active_rounded)
+                                              else if (d.callScheduleSummary.isNotEmpty)
+                                                Pill(d.callScheduleSummary, color: AppColors.violet, icon: Icons.event_repeat_rounded),
+                                              if (d.opdCount > 0) Pill('OPD ${d.opdCount}', color: AppColors.accent),
+                                            ],
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                if (wide)
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      visitPill,
+                                      if (totalDue > 0) ...[
+                                        const SizedBox(width: 8),
+                                        Text(_fmtAmt(totalDue), style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w800, fontSize: 13)),
+                                      ],
+                                      if (callBtn != null) ...[
+                                        const SizedBox(width: 8),
+                                        callBtn,
+                                      ],
+                                      const SizedBox(width: 8),
+                                      addVisitBtn,
+                                    ],
+                                  )
+                                else
+                                  Column(
+                                    crossAxisAlignment: CrossAxisAlignment.end,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          const Icon(Icons.storefront_rounded, size: 13, color: AppColors.textMuted),
-                                          const SizedBox(width: 6),
-                                          Expanded(
-                                            child: Text(
-                                              p.name,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Text(
-                                            _fmtAmt(p.outstanding),
-                                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.danger),
-                                          ),
+                                          if (totalDue > 0) ...[
+                                            Text(_fmtAmt(totalDue), style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w800, fontSize: 12.5)),
+                                            const SizedBox(width: 6),
+                                          ],
+                                          visitPill,
                                         ],
                                       ),
-                                    ),
+                                      const SizedBox(height: 5),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (callBtn != null) ...[
+                                            callBtn,
+                                            const SizedBox(width: 6),
+                                          ],
+                                          addVisitBtn,
+                                        ],
+                                      ),
+                                    ],
                                   ),
                               ],
                             ),
-                          ),
-                        ],
-                      ],
+                            if (dueParties.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: AppColors.danger.withValues(alpha: 0.05),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: AppColors.danger.withValues(alpha: 0.16)),
+                                ),
+                                child: Column(
+                                  children: [
+                                    for (final (pi, p) in dueParties.indexed)
+                                      InkWell(
+                                        onTap: () => context.push('/party/${p.id}'),
+                                        child: Padding(
+                                          padding: EdgeInsets.only(top: pi == 0 ? 0 : 3),
+                                          child: Row(
+                                            children: [
+                                              const Icon(Icons.storefront_rounded, size: 13, color: AppColors.textMuted),
+                                              const SizedBox(width: 6),
+                                              Expanded(
+                                                child: Text(
+                                                  p.name,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Text(
+                                                _fmtAmt(p.outstanding),
+                                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.danger),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ],
+                        );
+                      },
                     ),
                   ).stagger(i),
                 );

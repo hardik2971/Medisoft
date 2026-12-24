@@ -89,6 +89,11 @@ String initials(String name) {
   return (parts.first[0] + (parts.length > 1 ? parts.last[0] : '')).toUpperCase();
 }
 
+Uri? phoneDialUri(String mobile) {
+  final cleaned = mobile.trim().replaceAll(RegExp(r'[^0-9+]'), '');
+  return cleaned.isEmpty ? null : Uri(scheme: 'tel', path: cleaned);
+}
+
 /// Very small set of validators used by the forms.
 class V {
   static String? required(String? v) => (v == null || v.trim().isEmpty) ? 'Required' : null;

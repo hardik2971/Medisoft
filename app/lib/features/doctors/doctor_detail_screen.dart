@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
@@ -12,6 +13,7 @@ import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
 import 'doctor_incentive_ledger.dart';
+import 'settle_incentive_screen.dart';
 
 final _doctorVisitsProvider = StreamProvider.autoDispose.family<List<Visit>, String>((ref, id) {
   final now = DateTime.now();
@@ -155,6 +157,23 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                     const SizedBox(height: 8),
                     Row(
                       children: [
+                        if (phoneDialUri(d.mobile) != null) ...[
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(0, 36),
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              foregroundColor: AppColors.accent,
+                              side: BorderSide(color: AppColors.accent.withValues(alpha: 0.45)),
+                              backgroundColor: AppColors.accentSoft,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: () => _callDoctor(context, d.mobile),
+                            icon: const Icon(Icons.call_rounded, size: 15),
+                            label: const Text('Call', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
                         Expanded(
                           child: OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
@@ -462,7 +481,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
           child: GlassCard(
             child: Column(children: [
-              _info(Icons.phone_iphone_rounded, 'Mobile', d.mobile),
+              _info(Icons.phone_iphone_rounded, 'Mobile', d.mobile, onTap: phoneDialUri(d.mobile) == null ? null : () => _callDoctor(context, d.mobile), actionLabel: 'Call'),
               _info(Icons.alternate_email_rounded, 'Email', d.email),
               _info(Icons.location_on_outlined, 'Address', d.address),
               _info(Icons.pin_drop_outlined, 'Location', d.location),
@@ -812,16 +831,32 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     ];
   }
 
-  Widget _info(IconData icon, String label, String value) => value.isEmpty
+  Future<void> _callDoctor(BuildContext context, String mobile) async {
+    final uri = phoneDialUri(mobile);
+    if (uri == null) return;
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && context.mounted) toast(context, 'Could not open dialer for $mobile', error: true);
+    } catch (_) {
+      if (context.mounted) toast(context, 'Could not open dialer for $mobile', error: true);
+    }
+  }
+
+  Widget _info(IconData icon, String label, String value, {VoidCallback? onTap, String? actionLabel}) => value.isEmpty
       ? const SizedBox.shrink()
-      : Padding(
-          padding: const EdgeInsets.symmetric(vertical: 7),
-          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Icon(icon, size: 18, color: AppColors.textMuted),
-            const SizedBox(width: 12),
-            SizedBox(width: 92, child: Text(label, style: const TextStyle(color: AppColors.textMuted))),
-            Expanded(child: Text(value, style: const TextStyle(fontWeight: FontWeight.w600))),
-          ]),
+      : InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 7),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+              Icon(icon, size: 18, color: onTap != null ? AppColors.accent : AppColors.textMuted),
+              const SizedBox(width: 12),
+              SizedBox(width: 92, child: Text(label, style: const TextStyle(color: AppColors.textMuted))),
+              Expanded(child: Text(value, style: TextStyle(fontWeight: FontWeight.w600, color: onTap != null ? AppColors.accent : AppColors.text))),
+              if (onTap != null && actionLabel != null) Pill(actionLabel, color: AppColors.accent, icon: Icons.call_rounded),
+            ]),
+          ),
         );
 
   Uint8List? _decodePhoto(String v) {
@@ -1440,220 +1475,17 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     List<DoctorBillIncentive> pendingBills, {
     String? initialBillId,
   }) async {
-    // Oldest -> newest order for FIFO settlement & display.
-    final orderedBills = [...pendingBills]..sort((a, b) {
-        final cmp = a.date.compareTo(b.date);
-        return cmp != 0 ? cmp : a.order.orderNo.compareTo(b.order.orderNo);
-      });
-    final selected = <String>{
-      if (initialBillId != null) initialBillId else for (final b in orderedBills) b.order.id,
-    };
-    final byId = {for (final b in orderedBills) b.order.id: b};
-    double selectedSum() => selected.fold<double>(0, (s, id) => s + (byId[id]?.netPayable ?? 0));
-
-    final amt = TextEditingController(text: selectedSum().toStringAsFixed(2));
-    final refNo = TextEditingController();
-    final note = TextEditingController();
-    var mode = 'Cash';
-
-    double r2(double v) => (v * 100).roundToDouble() / 100;
-
-    final allocPreview = <String, double>{};
-    var adjustedTotal = 0.0;
-    var excessLeft = 0.0;
-
-    void recomputeFromAmount(double entered, {required bool autoSelect}) {
-      var rem = r2(entered < 0 ? 0 : entered);
-      allocPreview.clear();
-      adjustedTotal = 0;
-      if (autoSelect) {
-        selected.clear();
-        for (final b in orderedBills) {
-          if (rem <= 0.005) break;
-          final take = rem < b.netPayable ? rem : r2(b.netPayable);
-          if (take > 0.005) {
-            selected.add(b.order.id);
-            allocPreview[b.order.id] = take;
-            adjustedTotal = r2(adjustedTotal + take);
-            rem = r2(rem - take);
-          }
-        }
-      } else {
-        for (final b in orderedBills) {
-          if (!selected.contains(b.order.id) || rem <= 0.005) continue;
-          final take = rem < b.netPayable ? rem : r2(b.netPayable);
-          if (take > 0.005) {
-            allocPreview[b.order.id] = take;
-            adjustedTotal = r2(adjustedTotal + take);
-            rem = r2(rem - take);
-          }
-        }
-      }
-      excessLeft = rem > 0.005 ? rem : 0;
-    }
-
-    recomputeFromAmount(selectedSum(), autoSelect: initialBillId == null);
-
-    final res = await showModalBottomSheet<({double amount, String mode, String reference, String note, List<Map<String, dynamic>> allocs})>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
-          child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.viewInsetsOf(ctx).bottom + 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text('Settle Incentive · ${_drTitle(d)}', style: Theme.of(ctx).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
-                const SizedBox(height: 3),
-                const Text(
-                  'Oldest to newest bills auto-select as you enter the amount.',
-                  style: TextStyle(fontSize: 11.5, color: AppColors.textMuted),
-                ),
-                const SizedBox(height: 10),
-                Container(
-                  constraints: const BoxConstraints(maxHeight: 220),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.line),
-                  ),
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: orderedBills.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1, color: AppColors.line),
-                    itemBuilder: (_, idx) {
-                      final b = orderedBills[idx];
-                      final on = selected.contains(b.order.id);
-                      final alloc = allocPreview[b.order.id] ?? 0;
-                      final remDue = r2((b.netPayable - alloc).clamp(0, double.infinity));
-                      return CheckboxListTile(
-                        dense: true,
-                        value: on,
-                        onChanged: (v) => setS(() {
-                          if (v == true) {
-                            selected.add(b.order.id);
-                          } else {
-                            selected.remove(b.order.id);
-                          }
-                          final sum = selectedSum();
-                          amt.text = sum.toStringAsFixed(2);
-                          recomputeFromAmount(sum, autoSelect: false);
-                        }),
-                        title: Text('${b.order.invoiceNo} · ${fmtDateShort(b.date)}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Earned ${inr(b.earned)}${b.advanceCut > 0 ? ' · Adv -${inr(b.advanceCut)}' : ''}', style: const TextStyle(fontSize: 11.5)),
-                            if (alloc > 0.005)
-                              Text(
-                                'Adjust ${inr(alloc)}${remDue > 0.01 ? ' · Rem ${inr(remDue)}' : ' · Full'}',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: remDue > 0.01 ? AppColors.warning : AppColors.primaryDeep,
-                                ),
-                              ),
-                          ],
-                        ),
-                        secondary: Text(inr(b.netPayable), style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.danger, fontSize: 12.5)),
-                      );
-                    },
-                  ),
-                ),
-                const SizedBox(height: 12),
-                AppField(
-                  label: 'Settlement amount',
-                  controller: amt,
-                  icon: Icons.currency_rupee_rounded,
-                  keyboard: const TextInputType.numberWithOptions(decimal: true),
-                  onChanged: (v) => setS(() {
-                    final parsed = double.tryParse(v.trim()) ?? 0;
-                    recomputeFromAmount(parsed, autoSelect: true);
-                  }),
-                ),
-                if (adjustedTotal > 0 || excessLeft > 0.01) ...[
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                    decoration: BoxDecoration(
-                      color: excessLeft > 0.01 ? const Color(0xFFF5F3FF) : AppColors.primarySoft.withValues(alpha: 0.6),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: (excessLeft > 0.01 ? AppColors.violet : AppColors.primary).withValues(alpha: 0.3)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Adjusted on ${selected.length} bill${selected.length == 1 ? '' : 's'}: ${inr(adjustedTotal)}',
-                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.primaryDeep),
-                        ),
-                        if (excessLeft > 0.01)
-                          Text(
-                            'Remaining ${inr(excessLeft)} → kept as Advance/Credit & auto-cut from future bills.',
-                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.violet),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'Cash', label: Text('Cash')),
-                    ButtonSegment(value: 'UPI', label: Text('UPI')),
-                    ButtonSegment(value: 'Bank', label: Text('Bank')),
-                  ],
-                  selected: {mode},
-                  onSelectionChanged: (s) => setS(() => mode = s.first),
-                ),
-                const SizedBox(height: 12),
-                AppField(label: 'Reference (optional)', controller: refNo, icon: Icons.tag_rounded),
-                AppField(label: 'Note (optional)', controller: note, icon: Icons.notes_rounded),
-                const SizedBox(height: 12),
-                GradientButton(
-                  label: 'Record Settlement',
-                  icon: Icons.check_rounded,
-                  onPressed: () {
-                    final v = double.tryParse(amt.text.trim()) ?? 0;
-                    if (v <= 0) {
-                      toast(ctx, 'Enter a valid settlement amount', error: true);
-                      return;
-                    }
-                    final allocs = <Map<String, dynamic>>[];
-                    var rem = r2(v);
-                    for (final b in orderedBills) {
-                      if (!selected.contains(b.order.id) || rem <= 0.005) continue;
-                      final take = rem < b.netPayable ? rem : r2(b.netPayable);
-                      if (take > 0.005) {
-                        allocs.add({'orderId': b.order.id, 'billNo': b.order.invoiceNo, 'amount': take});
-                        rem = r2(rem - take);
-                      }
-                    }
-                    Navigator.pop(ctx, (amount: v, mode: mode, reference: refNo.text.trim(), note: note.text.trim(), allocs: allocs));
-                  },
-                ),
-              ],
-            ),
-          ),
+    final settledAmt = await Navigator.of(context).push<double>(
+      MaterialPageRoute<double>(
+        builder: (_) => SettleIncentiveScreen(
+          doctor: d,
+          pendingBills: pendingBills,
+          initialBillId: initialBillId,
         ),
       ),
     );
-
-    if (res == null) return;
-    try {
-      await ref.read(repoProvider).recordDoctorSettlement(
-            doctorId: d.id,
-            type: 'settlement',
-            amount: res.amount,
-            mode: res.mode,
-            reference: res.reference,
-            note: res.note,
-            billAllocations: res.allocs,
-          );
-      if (context.mounted) toast(context, 'Settled ${inr(res.amount)}');
-    } catch (e) {
-      if (context.mounted) toast(context, friendlyError(e), error: true);
+    if (settledAmt != null && context.mounted) {
+      toast(context, 'Settled ${inr(settledAmt)}');
     }
   }
 
