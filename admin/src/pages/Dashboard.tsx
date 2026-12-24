@@ -2,6 +2,7 @@ import { motion } from "framer-motion";
 import {
   ArrowRight, BadgeIndianRupee, CalendarDays, Database, HandCoins, Package, RefreshCw, Receipt, RotateCcw, Stethoscope, Store, TrendingUp, UserCog, Wallet,
 } from "lucide-react";
+import { collection, getDocs } from "firebase/firestore";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
@@ -9,7 +10,7 @@ import {
 } from "recharts";
 
 import { Badge, Card, ChartCard, ErrorBox, Skeleton, StatCard, statusColor } from "../components/ui";
-import { api } from "../firebase";
+import { api, db } from "../firebase";
 import { fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, monthLabel, num } from "../lib/format";
 import { ALL_NAV } from "../nav";
 
@@ -34,6 +35,7 @@ const money = (v: unknown) => inrShort(v as number);
 
 export default function Dashboard() {
   const [d, setD] = useState<Dash | null>(null);
+  const [partyTally, setPartyTally] = useState<{ openingBalance: number; journalAdjustment: number; creditAdvance: number } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const nav = useNavigate();
@@ -42,7 +44,19 @@ export default function Dashboard() {
     setBusy(true);
     setErr(null);
     try {
-      setD(await api<Dash>("getAdminDashboard", { force }));
+      const dash = await api<Dash>("getAdminDashboard", { force });
+      setD(dash);
+      if (dash.kpis?.openingBalance === undefined) {
+        const snap = await getDocs(collection(db, "parties"));
+        let openingBalance = 0, journalAdjustment = 0, creditAdvance = 0;
+        for (const doc of snap.docs) {
+          const p = doc.data();
+          openingBalance += Number(p.openingBalance) || 0;
+          journalAdjustment += Number(p.journalAdjustment) || 0;
+          if (p.active !== false && (Number(p.outstanding) || 0) < 0) creditAdvance += -(Number(p.outstanding) || 0);
+        }
+        setPartyTally({ openingBalance, journalAdjustment, creditAdvance });
+      }
     } catch (e: any) {
       setErr(e.message ?? String(e));
     } finally {
@@ -54,36 +68,89 @@ export default function Dashboard() {
   const hour = new Date().getHours();
   const greet = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   const k = d?.kpis ?? {};
+  const openingBal = k.openingBalance ?? partyTally?.openingBalance;
+  const journalAdj = k.journalAdjustment ?? partyTally?.journalAdjustment ?? 0;
+  const creditAdv = k.creditAdvance ?? partyTally?.creditAdvance ?? 0;
+  const netClosing = Math.round((k.outstanding ?? 0) - creditAdv);
   const collectionPct = k.fySales ? Math.min(100, Math.round((k.receipts / k.fySales) * 100)) : 0;
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-3">
       {/* Hero */}
       <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }}
-        className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-500 via-teal-500 to-sky-600 p-4 text-white shadow-[0_18px_40px_-20px_rgb(14_165_233/0.55)] lg:p-5">
+        className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-500 via-teal-500 to-sky-600 p-3.5 text-white shadow-[0_18px_40px_-20px_rgb(14_165_233/0.55)] lg:px-5 lg:py-4">
         <motion.div className="absolute -top-24 -right-16 size-64 rounded-full bg-white/10" animate={{ scale: [1, 1.08, 1] }} transition={{ duration: 8, repeat: Infinity }} />
         <motion.div className="absolute -bottom-32 left-1/3 size-56 rounded-full bg-white/10" animate={{ scale: [1, 1.12, 1] }} transition={{ duration: 10, repeat: Infinity }} />
-        <div className="relative flex flex-wrap items-end gap-4">
-          <div className="min-w-0 flex-1">
-            <div className="text-xs font-semibold text-white/80">{greet} 👋 · {new Date().toLocaleDateString("en-IN", { weekday: "long" })} · {fmtDate(new Date())}</div>
-            <div className="mt-1.5 text-xs text-white/80">Sales this financial year</div>
-            <div className="text-3xl font-extrabold tracking-tight lg:text-4xl">{d ? inrShort(k.fySales) : "—"}</div>
-            <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px] font-semibold">
-              <span className="rounded-full bg-white/20 px-2.5 py-0.5 backdrop-blur">This month {d ? inrShort(k.monthSales) : "—"}</span>
-              <span className="rounded-full bg-white/20 px-2.5 py-0.5 backdrop-blur">{d ? num(k.invoices) : "—"} invoices</span>
-              <span className="rounded-full bg-white/20 px-2.5 py-0.5 backdrop-blur">Avg bill {d ? inrShort(k.avgInvoice) : "—"}</span>
+        <div className="relative space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-white/85">{greet} 👋 · {new Date().toLocaleDateString("en-IN", { weekday: "long" })} · {fmtDate(new Date())}</div>
+            <div className="flex items-center gap-2">
+              {d && <span className="text-[11px] text-white/80">Updated {fmtDateTime(d.computedAt)}</span>}
+              <button onClick={() => load(true)} disabled={busy} className="inline-flex items-center gap-1.5 rounded-lg border border-white/30 bg-white/15 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur transition hover:bg-white/25 disabled:opacity-60">
+                <RefreshCw className={busy ? "size-3 animate-spin" : "size-3"} /> Refresh
+              </button>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            {d && <span className="text-[11px] text-white/75">Updated {fmtDateTime(d.computedAt)}</span>}
-            <button onClick={() => load(true)} disabled={busy} className="btn border border-white/30 bg-white/15 text-white backdrop-blur hover:bg-white/25">
-              <RefreshCw className={busy ? "size-3.5 animate-spin" : "size-3.5"} /> Refresh
-            </button>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-white/75">Net sales this financial year</div>
+              <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                <div className="text-2xl font-extrabold tracking-tight tabular-nums lg:text-3xl">{d ? inrShort(k.fySales) : "—"}</div>
+                {d && (
+                  <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold text-white/95 backdrop-blur tabular-nums">
+                    Total sale {inrShort((k.fySales ?? 0) + (k.returns ?? 0))} − Sale return {inrShort(k.returns)}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 divide-x divide-white/20 rounded-xl border border-white/20 bg-white/15 px-1 py-1.5 backdrop-blur">
+              <div className="px-3">
+                <div className="text-[10px] font-medium text-white/75">This month</div>
+                <div className="text-sm font-extrabold tabular-nums">{d ? inrShort(k.monthSales) : "—"}</div>
+              </div>
+              <div className="px-3">
+                <div className="text-[10px] font-medium text-white/75">Invoices</div>
+                <div className="text-sm font-extrabold tabular-nums">{d ? num(k.invoices) : "—"}</div>
+              </div>
+              <div className="px-3">
+                <div className="text-[10px] font-medium text-white/75">Avg bill</div>
+                <div className="text-sm font-extrabold tabular-nums">{d ? inrShort(k.avgInvoice) : "—"}</div>
+              </div>
+            </div>
           </div>
         </div>
       </motion.div>
 
       {err && <ErrorBox error={err} />}
+
+      {/* FY Receivable Reconciliation strip */}
+      {d && openingBal !== undefined && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3.5 py-2 text-xs shadow-sm">
+          <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-600 tabular-nums">
+            <span className="font-bold text-slate-800">FY Tally:</span>
+            <span>Opening <strong className="text-slate-900">{inrShort(openingBal)}</strong></span>
+            <span className="text-slate-400">+</span>
+            <span>Net Sales <strong className="text-emerald-700">{inrShort(k.fySales)}</strong></span>
+            <span className="text-slate-400">−</span>
+            <span>Receipts <strong className="text-sky-700">{inrShort(k.receipts)}</strong></span>
+            {journalAdj !== 0 && (
+              <>
+                <span className="text-slate-400">{journalAdj < 0 ? "−" : "+"}</span>
+                <span>Journal <strong className="text-amber-700">{inrShort(Math.abs(journalAdj))}</strong></span>
+              </>
+            )}
+            <span className="text-slate-400">=</span>
+            <span className="rounded-md bg-slate-100 px-2 py-0.5 font-bold text-slate-900">Net Closing {inrShort(netClosing)}</span>
+          </div>
+          {creditAdv > 0 && (
+            <div className="text-[11px] font-medium text-slate-500 tabular-nums">
+              + Advance/Credit <strong className="text-slate-700">{inrShort(creditAdv)}</strong> = Receivable <strong className="text-rose-600">{inrShort(k.outstanding)}</strong>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* KPI grid */}
       <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-6">

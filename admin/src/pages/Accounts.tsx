@@ -14,6 +14,7 @@ import { Badge, Card, ChartCard, Empty, ErrorBox, Modal, PageHeader, StatCard, T
 import { api, db } from "../firebase";
 import { notifyChanged, useCollection, type Doc } from "../lib/data";
 import { buildPaymentWhatsAppText, downloadCsv, fmtDate, inr, inrShort, toDate, whatsappUrl } from "../lib/format";
+import { useFy } from "../lib/fy";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const thisMonth = () => iso(new Date()).slice(0, 7);
@@ -55,6 +56,7 @@ function MonthPicker({ value, onChange }: { value: string; onChange: (m: string)
 
 // =========================================================== Unified Expense (Cash & Bank)
 export function Expenses() {
+  const { selectedFy } = useFy();
   const accounts = useCollection("cashBankAccounts");
   const booksQ = useCollection("bookEntries");
   const expensesQ = useCollection("expenses");
@@ -133,14 +135,20 @@ export function Expenses() {
     const scoped = allEntries.filter((e) => e.book === "cash" || !bankAccId || e.accountBookId === bankAccId);
     const sign = (e: UnifiedEntry) => (e.type === "receipt" ? 1 : -1) * (Number(e.amount) || 0);
 
-    const baseCashOpen = cashAccs.reduce((s, a) => s + (Number(a.openingBalance) || 0), 0);
-    const baseBankOpen = (bankAccId ? bankAccs.filter((a) => a.id === bankAccId) : bankAccs).reduce((s, a) => s + (Number(a.openingBalance) || 0), 0);
+    const accOpenForFy = (a: Doc) => {
+      const m = (a.fyOpeningBalances ?? {}) as Record<string, unknown>;
+      return selectedFy.prevFyCode && m[selectedFy.code] != null ? Number(m[selectedFy.code]) || 0 : Number(a.openingBalance) || 0;
+    };
+    const baseCashOpen = cashAccs.reduce((s, a) => s + accOpenForFy(a), 0);
+    const baseBankOpen = (bankAccId ? bankAccs.filter((a) => a.id === bankAccId) : bankAccs).reduce((s, a) => s + accOpenForFy(a), 0);
+    const fyStartCutoff = selectedFy.prevFyCode ? selectedFy.startKey : "";
 
     let cashOpening = baseCashOpen;
     let bankOpening = baseBankOpen;
     const inRange: UnifiedEntry[] = [];
 
     for (const e of scoped) {
+      if (fyStartCutoff && e.dateKey < fyStartCutoff) continue;
       if (e.dateKey < startKey) {
         if (e.book === "cash") cashOpening += sign(e);
         else bankOpening += sign(e);

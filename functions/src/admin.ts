@@ -64,13 +64,19 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
   }
 
   const outByMr = new Map<string, number>();
-  let outstanding = 0, dueParties = 0;
-  for (const p of parties) {
+  let outstanding = 0, dueParties = 0, creditAdvance = 0, openingBalance = 0, journalAdjustment = 0;
+  for (const d of partiesS.docs) {
+    const p = d.data();
+    openingBalance += num(p.openingBalance);
+    journalAdjustment += num(p.journalAdjustment);
+    if (p.active === false) continue;
     const o = num(p.outstanding);
     if (o > 0) {
       outstanding += o;
       dueParties++;
       inc(outByMr, str(p.mrName) || "Unassigned", o);
+    } else if (o < 0) {
+      creditAdvance += -o;
     }
   }
   const topDue = parties.filter((p) => num(p.outstanding) > 0).sort((a, b) => num(b.outstanding) - num(a.outstanding)).slice(0, 8)
@@ -134,7 +140,9 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
     orderFlow: flow,
     kpis: {
       fySales: round2(fySales), monthSales: round2(monthSales), todaySales: round2(todaySales), returns: round2(returns),
-      invoices, pending, outstanding: round2(outstanding), dueParties, receipts: round2(receipts),
+      invoices, pending, outstanding: round2(outstanding), creditAdvance: round2(creditAdvance),
+      netOutstanding: round2(outstanding - creditAdvance), openingBalance: round2(openingBalance),
+      journalAdjustment: round2(journalAdjustment), dueParties, receipts: round2(receipts),
       parties: parties.length, products: products.length, doctors: doctorsS.size, salesmen: usersS.docs.filter((u) => u.data().role === "mr").length,
       users: usersS.size, areas: areasS.size, visits: visitsCount.data().count, avgInvoice: invoices ? round2((fySales + returns) / invoices) : 0,
       stockValue: round2(products.reduce((s, p) => s + num(p.stock) * num(p.ptr), 0)),

@@ -88,12 +88,21 @@ class DoctorDetailScreen extends ConsumerStatefulWidget {
 class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
   int _tab = 0; // 0: Overview & Month Biz, 1: Product History, 2: 90d Inactive, 3: Ledger, 4: Visits, 5: Incentive
   String _ledgerFilter = 'all'; // 'all', 'dr', 'medical'
+  String? _selectedFyCode;
+  bool _showPrevFyHistory = false;
   final Set<String> _expandedIncBills = {};
 
   @override
   Widget build(BuildContext context) {
     final me = ref.watch(currentUserProvider).valueOrNull;
     final sc = ref.watch(saleControlsProvider).valueOrNull;
+    final fys = ref.watch(financialYearsProvider).valueOrNull ?? const <FinancialYear>[];
+    final activeFy = ref.watch(activeFyProvider);
+    final viewedFy = (_selectedFyCode == null ? activeFy : fys.where((f) => f.code == _selectedFyCode).firstOrNull) ?? activeFy;
+    final yeDrBalances = ref.watch(doctorYearEndBalancesProvider(widget.id)).valueOrNull ?? const <YearEndDoctorBalance>[];
+    final prevYeBal = activeFy.prevFyCode.isEmpty
+        ? null
+        : yeDrBalances.where((b) => b.fyCode == activeFy.prevFyCode).firstOrNull;
     final doc = ref.watch(doctorProvider(widget.id));
     final visits = ref.watch(_doctorVisitsProvider(widget.id));
     final d = doc.valueOrNull;
@@ -306,7 +315,32 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
             ),
           ),
 
-          if (_tab == 0) ..._buildOverviewAndMonthBiz(context, d, biz, bizAsync.isLoading),
+          if (fys.length > 1 && (_tab == 0 || _tab == 3 || _tab == 5))
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final f in fys) ...[
+                        ChoiceChip(
+                          label: Text('${f.label}${f.isClosed ? ' 🔒' : ''}'),
+                          selected: viewedFy.code == f.code,
+                          onSelected: (_) => setState(() {
+                            _selectedFyCode = f.code;
+                            _showPrevFyHistory = f.isClosed;
+                          }),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+          if (_tab == 0) ..._buildOverviewAndMonthBiz(context, d, biz, viewedFy, fys.length > 1, bizAsync.isLoading),
           if (_tab == 5)
             ..._buildIncentiveTab(
               context,
@@ -315,11 +349,14 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
               biz,
               rulesAsync.valueOrNull ?? const {},
               settlementsAsync.valueOrNull ?? const [],
+              activeFy,
+              viewedFy,
+              prevYeBal,
               bizAsync.isLoading || settlementsAsync.isLoading || rulesAsync.isLoading,
             ),
           if (_tab == 1) ..._buildProductHistory(context, biz, partyById, orderableParties, bizAsync.isLoading),
           if (_tab == 2) ..._build90DayInactive(context, biz, orderableParties, bizAsync.isLoading),
-          if (_tab == 3) ..._buildPartyLedger(context, biz, drIdSet, allLinkedParties, bizAsync.isLoading),
+          if (_tab == 3) ..._buildPartyLedger(context, biz, drIdSet, allLinkedParties, viewedFy, fys.length > 1, bizAsync.isLoading),
           if (_tab == 4) ...[
             SliverToBoxAdapter(child: SectionHeader('Visit history', action: 'See all', onAction: () => context.push('/visits?doctorId=${widget.id}'))),
             AsyncSliver(
@@ -371,11 +408,12 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     }
   }
 
-  List<Widget> _buildOverviewAndMonthBiz(BuildContext context, Doctor d, _DocBizData biz, bool loading) {
+  List<Widget> _buildOverviewAndMonthBiz(BuildContext context, Doctor d, _DocBizData biz, FinancialYear viewedFy, bool multiFy, bool loading) {
     final byMonth = <String, ({int count, double total})>{};
     for (final o in biz.orders) {
       if (o.status == OrderStatus.cancelled || o.isReturn) continue;
       final dt = o.billedAt ?? o.createdAt;
+      if (multiFy && (dt.isBefore(viewedFy.startDate) || dt.isAfter(viewedFy.endDate))) continue;
       final mk = '${dt.year}-${dt.month.toString().padLeft(2, '0')}';
       final cur = byMonth[mk] ?? (count: 0, total: 0.0);
       byMonth[mk] = (count: cur.count + 1, total: cur.total + o.roundedTotal);
@@ -732,15 +770,23 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     ];
   }
 
-  List<Widget> _buildPartyLedger(BuildContext context, _DocBizData biz, Set<String> drIdSet, List<Party> allLinked, bool loading) {
+  List<Widget> _buildPartyLedger(BuildContext context, _DocBizData biz, Set<String> drIdSet, List<Party> allLinked, FinancialYear viewedFy, bool multiFy, bool loading) {
     if (loading) return const [SliverToBoxAdapter(child: ShimmerList(count: 3))];
 
+    double openingBf = 0.0;
     final entries = <({DateTime date, String title, String partyName, String partyId, bool isDr, double debit, double credit, String status})>[];
     for (final o in biz.orders) {
       if (o.status == OrderStatus.cancelled || !o.status.isSold) continue;
+      final dt = o.billedAt ?? o.createdAt;
       final isDr = drIdSet.contains(o.partyId);
+      final matchesFilter = _ledgerFilter == 'all' || (_ledgerFilter == 'dr' ? isDr : !isDr);
+      if (multiFy && dt.isBefore(viewedFy.startDate)) {
+        if (matchesFilter) openingBf += o.isReturn ? -o.roundedTotal.abs() : o.roundedTotal;
+        continue;
+      }
+      if (multiFy && dt.isAfter(viewedFy.endDate)) continue;
       entries.add((
-        date: o.billedAt ?? o.createdAt,
+        date: dt,
         title: 'Bill ${o.invoiceNo}',
         partyName: o.partyName,
         partyId: o.partyId,
@@ -753,6 +799,12 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     for (final p in biz.payments) {
       if (p.isRejected) continue;
       final isDr = drIdSet.contains(p.partyId);
+      final matchesFilter = _ledgerFilter == 'all' || (_ledgerFilter == 'dr' ? isDr : !isDr);
+      if (multiFy && p.date.isBefore(viewedFy.startDate)) {
+        if (matchesFilter && !p.isPending) openingBf -= p.amount;
+        continue;
+      }
+      if (multiFy && p.date.isAfter(viewedFy.endDate)) continue;
       entries.add((
         date: p.date,
         title: 'Receipt (${p.mode})',
@@ -786,7 +838,33 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
           ),
         ),
       ),
-      if (filtered.isEmpty)
+      if (multiFy && openingBf.abs() > 0.01)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: GlassCard(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              borderColor: AppColors.warning.withValues(alpha: 0.4),
+              child: Row(
+                children: [
+                  Pill('OPENING B/F', color: AppColors.warning),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Opening Balance (${fmtDateShort(viewedFy.startDate)})',
+                      style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                    ),
+                  ),
+                  Text(
+                    inr(openingBf),
+                    style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13.5, color: openingBf > 0 ? AppColors.danger : AppColors.primaryDeep),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      if (filtered.isEmpty && openingBf.abs() <= 0.01)
         const SliverToBoxAdapter(child: EmptyState(icon: Icons.account_balance_outlined, title: 'No ledger entries'))
       else
         SliverList.builder(
@@ -909,16 +987,30 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     _DocBizData biz,
     Map<String, double> rules,
     List<DoctorSettlement> settlements,
+    FinancialYear activeFy,
+    FinancialYear viewedFy,
+    YearEndDoctorBalance? prevYeBal,
     bool loading,
   ) {
+    final isClosedFyView = viewedFy.isClosed;
     final summary = computeDoctorBillIncentives(
       doctor: d,
       orders: biz.orders,
       rules: rules,
       settlements: settlements,
+      activeFyStartDate: activeFy.prevFyCode.isNotEmpty && !isClosedFyView ? activeFy.startDate : null,
+      maxFyEndDate: isClosedFyView ? viewedFy.endDate : null,
     );
     final pendingBills = summary.bills.where((b) => !b.isReturn && b.netPayable > 0.01).toList();
     final creditLeft = ((summary.remainingAdvance + summary.unallocatedSettlement) * 100).round() / 100;
+    final hasPrevBal = !isClosedFyView && (summary.prevFyPayable > 0.01 || (prevYeBal?.closingPayable ?? 0) > 0.01);
+    final prevAdvBf = !isClosedFyView ? (prevYeBal?.closingAdvanceBalance ?? 0) : 0.0;
+    final visibleSettlements = settlements.where((s) {
+      if (isClosedFyView) return !s.date.isBefore(viewedFy.startDate) && !s.date.isAfter(viewedFy.endDate);
+      if (activeFy.prevFyCode.isEmpty) return true;
+      return _showPrevFyHistory ? s.date.isBefore(activeFy.startDate) : !s.date.isBefore(activeFy.startDate);
+    }).toList();
+    final hasPrevSettlements = !isClosedFyView && activeFy.prevFyCode.isNotEmpty && settlements.any((s) => s.date.isBefore(activeFy.startDate));
 
     return [
       SliverToBoxAdapter(
@@ -937,7 +1029,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                     side: BorderSide(color: AppColors.violet.withValues(alpha: 0.45)),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
-                  onPressed: () => _openAdvanceSheet(context, d),
+                  onPressed: isClosedFyView ? null : () => _openAdvanceSheet(context, d),
                   icon: const Icon(Icons.payments_outlined, size: 15),
                   label: const Text('Give Advance', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
                 );
@@ -949,7 +1041,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                     foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
-                  onPressed: pendingBills.isEmpty ? null : () => _openSettleSheet(context, d, pendingBills),
+                  onPressed: (isClosedFyView || pendingBills.isEmpty) ? null : () => _openSettleSheet(context, d, pendingBills),
                   icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
                   label: Text(pendingBills.isEmpty ? 'Settle' : 'Settle (${pendingBills.length})', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
                 );
@@ -984,6 +1076,29 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                         ],
                       ],
                     ),
+                    if (hasPrevBal) ...[
+                      const SizedBox(height: 7),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFF7ED),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppColors.warning.withValues(alpha: 0.4)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.history_rounded, size: 15, color: AppColors.warning),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                'Year-End B/F (${activeFy.prevFyCode}) Payable: ${inr(summary.prevFyPayable > 0.01 ? summary.prevFyPayable : (prevYeBal?.closingPayable ?? 0))} · Settlements post strictly in ${activeFy.label}',
+                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.warning),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     if (creditLeft > 0.01) ...[
                       const SizedBox(height: 7),
                       Container(
@@ -999,7 +1114,9 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                             const SizedBox(width: 7),
                             Expanded(
                               child: Text(
-                                'Advance balance ${inr(creditLeft)} active — automatically cuts from future bill compensations.',
+                                prevAdvBf > 0.01
+                                    ? 'Advance B/F ${inr(creditLeft)} active — automatically cuts from future bill compensations.'
+                                    : 'Advance balance ${inr(creditLeft)} active — automatically cuts from future bill compensations.',
                                 style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.violet),
                               ),
                             ),
@@ -1120,6 +1237,14 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                                               ),
                                             ),
                                           ),
+                                          if (b.isPrevFy) ...[
+                                            const SizedBox(width: 4),
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                              decoration: BoxDecoration(color: AppColors.warning.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(4)),
+                                              child: const Text('Prev FY', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: AppColors.warning)),
+                                            ),
+                                          ],
                                           Text(' · ${fmtDateShort(b.date)}', style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted)),
                                           Icon(expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 15, color: AppColors.textMuted),
                                         ],
@@ -1244,7 +1369,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                                       Padding(
                                         padding: const EdgeInsets.only(top: 3),
                                         child: Text(
-                                          '• ${pl.productName} (${pl.qty}${pl.free != 0 ? '+${pl.free}' : ''})',
+                                          '• ${pl.productName} (${pl.qty})',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted),
@@ -1326,8 +1451,14 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
               ),
             ),
           ),
-        SliverToBoxAdapter(child: SectionHeader('Advance & Settlement History (${settlements.length})')),
-        if (settlements.isEmpty)
+        SliverToBoxAdapter(
+          child: SectionHeader(
+            'Advance & Settlement History (${visibleSettlements.length})',
+            action: hasPrevSettlements ? (_showPrevFyHistory ? 'Current FY' : 'Prev FY History') : null,
+            onAction: hasPrevSettlements ? () => setState(() => _showPrevFyHistory = !_showPrevFyHistory) : null,
+          ),
+        ),
+        if (visibleSettlements.isEmpty)
           const SliverToBoxAdapter(
             child: Padding(
               padding: EdgeInsets.symmetric(horizontal: 16),
@@ -1336,11 +1467,11 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
           )
         else
           SliverList.builder(
-            itemCount: settlements.length,
+            itemCount: visibleSettlements.length,
             itemBuilder: (_, i) {
-              final s = settlements[i];
+              final s = visibleSettlements[i];
               final isAdv = s.isAdvance;
-              final canDelete = me?.isAdmin == true || (me != null && s.createdBy == me.id);
+              final canDelete = !isClosedFyView && (me?.isAdmin == true || (me != null && s.createdBy == me.id));
               return Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                 child: GlassCard(

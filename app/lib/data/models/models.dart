@@ -881,6 +881,7 @@ class Batch {
   final double purchaseRate;
   final int stock;
   final String supplierName;
+  final String archivedInFy;
 
   const Batch({
     required this.id,
@@ -896,6 +897,7 @@ class Batch {
     this.purchaseRate = 0,
     this.stock = 0,
     this.supplierName = '',
+    this.archivedInFy = '',
   });
 
   double effectivePtr(Product p) {
@@ -965,6 +967,7 @@ class Batch {
       purchaseRate: _d(m['purchaseRate']),
       stock: _i(m['stock']),
       supplierName: _s(m['supplierName']),
+      archivedInFy: _s(m['archivedInFy']),
     );
   }
 }
@@ -1667,6 +1670,116 @@ class DoctorSettlement {
       billAllocations: ((m['billAllocations'] as List?) ?? const []).whereType<Map>().map((e) => DoctorBillAllocation.fromMap(Map<String, dynamic>.from(e))).toList(),
       createdBy: _s(m['createdBy']),
       createdByName: _s(m['createdByName']),
+    );
+  }
+}
+
+/// Returns Indian Financial Year code e.g. 'FY2026-27' for any DateTime.
+String fyCodeForDate(DateTime d) {
+  final sy = d.month >= 4 ? d.year : d.year - 1;
+  final ey = (sy + 1) % 100;
+  return 'FY$sy-${ey.toString().padLeft(2, '0')}';
+}
+
+class FinancialYear {
+  final String code;
+  final String label;
+  final int startYear;
+  final DateTime startDate;
+  final DateTime endDate;
+  final String status; // 'active' | 'closing' | 'closed'
+  final bool isCurrent;
+  final bool stockFinalized;
+  final bool rolloverCompleted;
+  final String prevFyCode;
+  final String nextFyCode;
+
+  const FinancialYear({
+    required this.code,
+    required this.label,
+    required this.startYear,
+    required this.startDate,
+    required this.endDate,
+    this.status = 'active',
+    this.isCurrent = true,
+    this.stockFinalized = false,
+    this.rolloverCompleted = false,
+    this.prevFyCode = '',
+    this.nextFyCode = '',
+  });
+
+  bool get isClosed => status == 'closed';
+
+  static FinancialYear forDate(DateTime d) {
+    final sy = d.month >= 4 ? d.year : d.year - 1;
+    final ey = sy + 1;
+    final ey2 = (ey % 100).toString().padLeft(2, '0');
+    return FinancialYear(
+      code: 'FY$sy-$ey2',
+      label: 'FY $sy-$ey2',
+      startYear: sy,
+      startDate: DateTime(sy, 4, 1),
+      endDate: DateTime(ey, 3, 31, 23, 59, 59, 999),
+      nextFyCode: 'FY$ey-${((ey + 1) % 100).toString().padLeft(2, '0')}',
+    );
+  }
+
+  factory FinancialYear.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    final parsedSy = _i(m['startYear']);
+    final sy = parsedSy > 0 ? parsedSy : (int.tryParse(d.id.length >= 6 ? d.id.substring(2, 6) : '') ?? DateTime.now().year);
+    final fb = FinancialYear.forDate(DateTime(sy, 4, 1));
+    return FinancialYear(
+      code: _s(m['code']).isEmpty ? d.id : _s(m['code']),
+      label: _s(m['label']).isEmpty ? fb.label : _s(m['label']),
+      startYear: sy,
+      startDate: _ts(m['startDate']) ?? fb.startDate,
+      endDate: _ts(m['endDate']) ?? fb.endDate,
+      status: _s(m['status']).isEmpty ? 'active' : _s(m['status']),
+      isCurrent: m['isCurrent'] == true,
+      stockFinalized: m['stockFinalized'] == true,
+      rolloverCompleted: m['rolloverCompleted'] == true,
+      prevFyCode: _s(m['prevFyCode']),
+      nextFyCode: _s(m['nextFyCode']).isEmpty ? fb.nextFyCode : _s(m['nextFyCode']),
+    );
+  }
+}
+
+class YearEndDoctorBalance {
+  final String fyCode;
+  final String doctorId;
+  final String doctorName;
+  final double totalEarned;
+  final double totalSettled;
+  final double totalAdvanceGiven;
+  final double totalAdvanceCut;
+  final double closingPayable;
+  final double closingAdvanceBalance;
+
+  const YearEndDoctorBalance({
+    required this.fyCode,
+    required this.doctorId,
+    this.doctorName = '',
+    this.totalEarned = 0,
+    this.totalSettled = 0,
+    this.totalAdvanceGiven = 0,
+    this.totalAdvanceCut = 0,
+    this.closingPayable = 0,
+    this.closingAdvanceBalance = 0,
+  });
+
+  factory YearEndDoctorBalance.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return YearEndDoctorBalance(
+      fyCode: _s(m['fyCode']),
+      doctorId: _s(m['doctorId']),
+      doctorName: _s(m['doctorName']),
+      totalEarned: _d(m['totalEarned']),
+      totalSettled: _d(m['totalSettled']),
+      totalAdvanceGiven: _d(m['totalAdvanceGiven']),
+      totalAdvanceCut: _d(m['totalAdvanceCut']),
+      closingPayable: _d(m['closingPayable']),
+      closingAdvanceBalance: _d(m['closingAdvanceBalance']),
     );
   }
 }

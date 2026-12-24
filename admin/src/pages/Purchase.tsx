@@ -12,6 +12,7 @@ import { Badge, Card, Drawer, Empty, ErrorBox, KV, Modal, PageHeader, StatCard, 
 import { api, db } from "../firebase";
 import { notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
 import { downloadCsv, fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, num, toDate } from "../lib/format";
+import { useFy } from "../lib/fy";
 import { downloadPurchaseReturnPdf, printPurchaseReturn } from "../lib/invoice";
 import { BillPaymentModal, PendingPaymentApprovals } from "./Accounts";
 
@@ -228,10 +229,30 @@ export function BatchList({ productId }: { productId: string }) {
 }
 
 export function Batches() {
+  const { selectedFy, isClosedView, isFrozenView } = useFy();
   const { data, error, refresh } = useCollection("batches");
   const [edit, setEdit] = useState<Doc | null | undefined>(undefined);
   const [toast, setToast] = useState<string | null>(null);
-  const rows = useMemo(() => [...(data ?? [])].sort((a, b) => String(a.productName ?? "").localeCompare(String(b.productName ?? "")) || expMs(a) - expMs(b)), [data]);
+  const rows = useMemo(
+    () =>
+      [...(data ?? [])]
+        .filter((b) => {
+          const arch = String(b.archivedInFy || "");
+          if (isClosedView) return !arch || arch === selectedFy.code || (b.fyClosingStock ?? {})[selectedFy.code] != null;
+          return !arch;
+        })
+        .map((b) => {
+          const closedQty = (b.fyClosingStock as Record<string, unknown> | undefined)?.[selectedFy.code];
+          const openingQty = (b.fyOpeningStock as Record<string, unknown> | undefined)?.[selectedFy.code];
+          return {
+            ...b,
+            _displayStock: isClosedView && closedQty != null ? Number(closedQty) : Number(b.stock) || 0,
+            _openingQty: openingQty != null ? Number(openingQty) : null,
+          } as Doc;
+        })
+        .sort((a, b) => String(a.productName ?? "").localeCompare(String(b.productName ?? "")) || expMs(a) - expMs(b)),
+    [data, isClosedView, selectedFy.code],
+  );
   const cols: Column<Doc>[] = [
     { key: "productName", label: "Product", render: (b) => <span className="font-semibold">{b.productName}</span> },
     { key: "batchNo", label: "Batch no.", render: (b) => <span className="font-bold text-brand-700">{b.batchNo}</span> },
@@ -243,23 +264,59 @@ export function Batches() {
     { key: "netRate", label: "Net", align: "right", value: (b) => Number(b.netRate) || 0, render: (b) => inr(b.netRate) },
     { key: "purchaseRate", label: "Purchase", align: "right", value: (b) => Number(b.purchaseRate) || 0, render: (b) => inr(b.purchaseRate) },
     { key: "landingCost", label: "Landing", align: "right", value: (b) => Number(b.landingCost) || 0, render: (b) => inr(b.landingCost) },
-    { key: "stock", label: "Stock", align: "right", value: (b) => Number(b.stock) || 0, render: (b) => <Badge color={Number(b.stock) > 0 ? "green" : "red"}>{num(b.stock)}</Badge> },
+    {
+      key: "stock",
+      label: isClosedView ? "Closing Stock" : "Stock",
+      align: "right",
+      value: (b) => Number(b._displayStock) || 0,
+      render: (b) => (
+        <div className="flex flex-col items-end gap-0.5">
+          <Badge color={Number(b._displayStock) > 0 ? "green" : "red"}>
+            {num(b._displayStock)}{(isClosedView || isFrozenView) ? " 🔒" : ""}
+          </Badge>
+          {!isClosedView && b._openingQty != null && (
+            <span className="text-[10px] font-semibold text-muted">Open: {num(b._openingQty)}</span>
+          )}
+        </div>
+      ),
+    },
     { key: "supplierName", label: "Supplier", value: (b) => b.supplierName || "Manual / Opening" },
-    { key: "edit", label: "", render: (b) => <button className="rounded-lg p-1.5 text-muted hover:bg-brand-50 hover:text-brand-700" onClick={(e) => { e.stopPropagation(); setEdit(b); }}><Pencil className="size-4" /></button> },
+    {
+      key: "edit",
+      label: "",
+      render: (b) =>
+        isClosedView || isFrozenView ? null : (
+          <button className="rounded-lg p-1.5 text-muted hover:bg-brand-50 hover:text-brand-700" onClick={(e) => { e.stopPropagation(); setEdit(b); }}>
+            <Pencil className="size-4" />
+          </button>
+        ),
+    },
   ];
   return (
     <>
-      <PageHeader title="Batches" icon={Layers} tone="violet" subtitle="Separate Batch master — product name stays linked while MRP, rates, landing cost, batch no. & stock vary per batch"
-        actions={<button className="btn-primary" onClick={() => setEdit(null)}><Plus className="size-4" /> New batch</button>} />
+      <PageHeader
+        title="Batches"
+        icon={Layers}
+        tone="violet"
+        subtitle={isClosedView ? `${selectedFy.label} frozen closing stock (Read-Only)` : `Batch master (${selectedFy.label}) — MRP, rates, landing cost, opening & live stock`}
+        actions={!isClosedView && !isFrozenView ? <button className="btn-primary" onClick={() => setEdit(null)}><Plus className="size-4" /> New batch</button> : undefined}
+      />
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Total batches" value={rows.length} icon={Layers} tone="violet" />
-        <StatCard label="In-stock batches" value={rows.filter((b) => Number(b.stock) > 0).length} icon={Layers} tone="emerald" delay={0.05} />
-        <StatCard label="Total stock units" value={rows.reduce((s, b) => s + Math.max(0, Number(b.stock) || 0), 0)} icon={PackagePlus} tone="sky" delay={0.1} />
-        <StatCard label="Out of stock" value={rows.filter((b) => Number(b.stock) <= 0).length} icon={AlertTriangle} tone="rose" delay={0.15} />
+        <StatCard label="In-stock batches" value={rows.filter((b) => Number(b._displayStock) > 0).length} icon={Layers} tone="emerald" delay={0.05} />
+        <StatCard label="Total stock units" value={rows.reduce((s, b) => s + Math.max(0, Number(b._displayStock) || 0), 0)} icon={PackagePlus} tone="sky" delay={0.1} />
+        <StatCard label="Out of stock" value={rows.filter((b) => Number(b._displayStock) <= 0).length} icon={AlertTriangle} tone="rose" delay={0.15} />
       </div>
       {error && <ErrorBox error={error} />}
-      <DataTable rows={data ? rows : null} columns={cols} onRowClick={setEdit} exportName="batches" initialSort={{ key: "productName", dir: "asc" }} searchPlaceholder="Search product, batch no., supplier…" />
-      {edit !== undefined && <BatchModal open batch={edit} onClose={() => setEdit(undefined)} onSaved={(m) => { setEdit(undefined); setToast(m); refresh(); }} />}
+      <DataTable
+        rows={data ? rows : null}
+        columns={cols}
+        onRowClick={!isClosedView && !isFrozenView ? setEdit : undefined}
+        exportName="batches"
+        initialSort={{ key: "productName", dir: "asc" }}
+        searchPlaceholder="Search product, batch no., supplier…"
+      />
+      {edit !== undefined && !isClosedView && !isFrozenView && <BatchModal open batch={edit} onClose={() => setEdit(undefined)} onSaved={(m) => { setEdit(undefined); setToast(m); refresh(); }} />}
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
   );

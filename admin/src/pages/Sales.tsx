@@ -15,6 +15,7 @@ import { Avatar, Badge, Card, Drawer, ErrorBox, FLOW_LABEL, Modal, PageHeader, S
 import { api, db } from "../firebase";
 import { byId, notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
 import { buildOutstandingWhatsAppText, buildPaymentWhatsAppText, fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, num, toDate, whatsappUrl } from "../lib/format";
+import { useFy } from "../lib/fy";
 import { printInvoice, printInvoices, shareInvoicePdf } from "../lib/invoice";
 import { deleteOrderDraft, loadOrderDrafts, type OrderDraft } from "../lib/orderDrafts";
 
@@ -1642,32 +1643,90 @@ function ReceiptEditModal({ receipt, party, onClose, onDone }: { receipt: Doc | 
 
 // =========================================================== Outstanding
 export function Outstanding() {
+  const { selectedFy, isClosedView } = useFy();
   const { data, error, refresh } = useCollection("parties");
+  const yeBalancesQ = useCollection("yearEndBalances");
   const [mr, setMr] = useState<string | null>(null);
   const [selectedParty, setSelectedParty] = useState<Doc | null>(null);
   const [partyBills, setPartyBills] = useState<Doc[] | null>(null);
   const [payOpen, setPayOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
+  const prevBalByParty = useMemo(() => {
+    const code = selectedFy.prevFyCode;
+    const m = new Map<string, Doc>();
+    if (!code) return m;
+    (yeBalancesQ.data ?? []).forEach((b) => {
+      if (b.fyCode === code && b.kind === "party") m.set(String(b.entityId), b);
+    });
+    return m;
+  }, [yeBalancesQ.data, selectedFy.prevFyCode]);
+
+  const closedBalRows = useMemo(() => {
+    if (!isClosedView) return [];
+    const partyMeta = new Map((data ?? []).map((p) => [p.id, p]));
+    return (yeBalancesQ.data ?? [])
+      .filter((b) => b.fyCode === selectedFy.code && b.kind === "party" && Number(b.closingBalance) > 0.01)
+      .map((b) => {
+        const meta = partyMeta.get(String(b.entityId));
+        return {
+          id: String(b.entityId),
+          name: String(b.entityName || meta?.name || b.entityId),
+          mobile: String(meta?.mobile || ""),
+          areaName: String(b.areaName || meta?.areaName || ""),
+          mrName: String(b.mrName || meta?.mrName || ""),
+          lastOrderAt: meta?.lastOrderAt,
+          creditLimit: Number(meta?.creditLimit) || 0,
+          outstanding: Number(b.closingBalance) || 0,
+          openBills: Array.isArray(b.openBills) ? b.openBills : [],
+        } as Doc;
+      });
+  }, [isClosedView, yeBalancesQ.data, selectedFy.code, data]);
+
   useEffect(() => {
     if (!selectedParty) { setPartyBills(null); return; }
+    if (isClosedView) {
+      const snapBills = ((selectedParty.openBills ?? []) as Array<Record<string, unknown>>).map((b) => ({
+        id: String(b.billId || b.billNo),
+        billNo: b.billNo,
+        dateKey: b.dateKey,
+        createdAt: b.dateKey,
+        total: b.total,
+        paidAmount: b.paid,
+        _snapDue: b.due,
+        mrName: selectedParty.mrName,
+      })) as Doc[];
+      setPartyBills(snapBills);
+      return;
+    }
     let alive = true;
     setPartyBills(null);
     fetchAccountBills("party", selectedParty.id, String(selectedParty.name ?? ""), String(selectedParty.areaName ?? ""))
       .then((rows) => { if (alive) setPartyBills(rows); })
       .catch(() => alive && setPartyBills([]));
     return () => { alive = false; };
-  }, [selectedParty]);
+  }, [selectedParty, isClosedView]);
 
   const pendingBillRows = useMemo(() => {
     if (!partyBills || !selectedParty) return [];
+    if (isClosedView) {
+      return partyBills.map((b) => ({
+        bill: b,
+        total: Number(b.total) || 0,
+        paidOther: Number(b.paidAmount) || 0,
+        due: Number(b._snapDue ?? b.total) || 0,
+      }));
+    }
     const dueMap = computeEffectiveBillDues(partyBills, new Map(), Number(selectedParty.outstanding) || 0);
     return [...partyBills]
       .map((b) => ({ bill: b, ...(dueMap.get(b.id) ?? { total: Number(b.total) || 0, paidOther: 0, due: Number(b.total) || 0 }) }))
       .filter((x) => x.due > 0.01)
       .reverse();
-  }, [partyBills, selectedParty]);
-  const due = useMemo(() => (data ?? []).filter((p) => p.active !== false && Number(p.outstanding) > 0), [data]);
+  }, [partyBills, selectedParty, isClosedView]);
+  const due = useMemo(
+    () => (isClosedView ? closedBalRows : (data ?? []).filter((p) => p.active !== false && Number(p.outstanding) > 0)),
+    [isClosedView, closedBalRows, data],
+  );
   const groups = useMemo(() => {
     const m = new Map<string, { name: string; total: number; count: number }>();
     for (const p of due) {
@@ -1713,7 +1772,17 @@ export function Outstanding() {
     { key: "age", label: "Days since bill", align: "center", value: (p) => daysSince(p) ?? 9999,
       render: (p) => { const d = daysSince(p); return d == null ? "—" : <Badge color={d > 90 ? "red" : d > 45 ? "amber" : "green"}>{d} d</Badge>; } },
     { key: "creditLimit", label: "Credit limit", align: "right", value: (p) => Number(p.creditLimit) || 0, render: (p) => (p.creditLimit ? inr(p.creditLimit) : "—") },
-    { key: "outstanding", label: "Outstanding", align: "right", value: (p) => Number(p.outstanding), render: (p) => <b className="text-rose-600">{inr(p.outstanding)}</b> },
+    {
+      key: "openingBf",
+      label: selectedFy.prevFyCode ? `Opening B/F (${selectedFy.prevFyCode})` : "Opening B/F",
+      align: "right",
+      value: (p) => Number(prevBalByParty.get(p.id)?.closingBalance ?? 0),
+      render: (p) => {
+        const bf = Number(prevBalByParty.get(p.id)?.closingBalance ?? 0);
+        return bf > 0.01 ? <Badge color="amber">{inr(bf)}</Badge> : <span className="text-muted">—</span>;
+      },
+    },
+    { key: "outstanding", label: isClosedView ? "Closing Due (31/03)" : "Outstanding", align: "right", value: (p) => Number(p.outstanding), render: (p) => <b className="text-rose-600">{inr(p.outstanding)}</b> },
     { key: "actions", label: "", align: "right", render: (p) => (
       <button type="button" title="Share payment reminder on WhatsApp" className="rounded-lg border border-emerald-200 p-1.5 text-emerald-700 hover:bg-emerald-50"
         onClick={(e) => { e.stopPropagation(); sharePartyReminder(p); }}>
@@ -1806,6 +1875,9 @@ export function Outstanding() {
                         <td className="px-3 py-2 font-bold text-brand-700">
                           <div className="flex items-center gap-1.5">
                             <span>{b.billNo || `#${b.orderNo}`}</span>
+                            {String(b.dateKey || "") < selectedFy.startKey && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">Prev FY</span>
+                            )}
                             {!String(b.source ?? "").startsWith("NeoSoft") && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">New</span>}
                           </div>
                         </td>

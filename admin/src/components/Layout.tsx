@@ -1,12 +1,13 @@
 import clsx from "clsx";
 import { collection, getDocs } from "firebase/firestore";
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronsLeft, CornerDownLeft, LogOut, Menu, Search, Table2 } from "lucide-react";
+import { CalendarClock, ChevronsLeft, CornerDownLeft, Lock, LogOut, Menu, Search, Table2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../auth";
 import { db } from "../firebase";
+import { useFy } from "../lib/fy";
 import { ALL_NAV, NAV } from "../nav";
 import { FloatingCalculators } from "./FloatingCalculators";
 import { QuickCreate } from "./Forms";
@@ -162,6 +163,7 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
 
 export default function Layout() {
   const { profile, logout } = useAuth();
+  const { fys, selectedFy, activeFy, setSelectedFyCode, isClosedView } = useFy();
   const loc = useLocation();
   const [collapsed, setCollapsed] = useState(false);
   const [mobile, setMobile] = useState(false);
@@ -215,7 +217,22 @@ export default function Layout() {
             <Search className="size-3.5" /> <span className="flex-1 text-left">Quick search…</span>
             <kbd className="rounded bg-slate-100 px-1 py-0.5 text-[10px] font-bold text-slate-500">⌘K</kbd>
           </button>
-          <QuickCreate />
+          <div className="hidden items-center gap-1.5 rounded-lg border border-line bg-white px-2 py-1 sm:flex">
+            <CalendarClock className="size-3.5 text-brand-600" />
+            <select
+              aria-label="Financial year switcher"
+              value={selectedFy.code}
+              onChange={(e) => setSelectedFyCode(e.target.value)}
+              className="bg-transparent text-xs font-bold text-ink outline-none"
+            >
+              {fys.map((f) => (
+                <option key={f.code} value={f.code}>
+                  {f.label} ({f.status === "closed" ? "Closed 🔒" : f.stockFinalized ? "Frozen 🔒" : "Active"})
+                </option>
+              ))}
+            </select>
+          </div>
+          {!isClosedView && <QuickCreate />}
           <div className="flex items-center gap-2 pl-1">
             <Avatar name={profile?.name ?? "A"} size={30} />
             <div className="hidden leading-tight md:block">
@@ -225,6 +242,20 @@ export default function Layout() {
             <button onClick={logout} className="rounded-lg p-1.5 text-muted transition hover:bg-rose-50 hover:text-rose-600" title="Sign out"><LogOut className="size-4" /></button>
           </div>
         </header>
+
+        {isClosedView && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs font-bold text-amber-900">
+            <span className="flex items-center gap-1.5">
+              <Lock className="size-3.5 text-amber-700" />
+              Viewing {selectedFy.label} ({selectedFy.startKey} – {selectedFy.endKey}) — Closed Financial Year (Read-Only)
+            </span>
+            {activeFy.code !== selectedFy.code && (
+              <button type="button" onClick={() => setSelectedFyCode(activeFy.code)} className="rounded-lg bg-amber-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-800">
+                Switch to {activeFy.label}
+              </button>
+            )}
+          </div>
+        )}
 
         <main className="flex-1 overflow-y-auto">
           <AnimatePresence mode="wait">

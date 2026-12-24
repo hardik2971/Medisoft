@@ -180,3 +180,27 @@ final doctorSettlementsProvider = StreamProvider.autoDispose.family<List<DoctorS
 final doctorCommissionRulesProvider = FutureProvider.autoDispose.family<Map<String, double>, String>(
   (ref, doctorId) => ref.watch(repoProvider).doctorCommissionRules(doctorId),
 );
+
+final financialYearsProvider = StreamProvider.autoDispose<List<FinancialYear>>(
+  (ref) => guardedAuthStream(
+    ref,
+    () => ref.watch(repoProvider).financialYears(),
+    whenSignedOut: const [],
+  ),
+);
+
+final activeFyProvider = Provider.autoDispose<FinancialYear>((ref) {
+  final list = ref.watch(financialYearsProvider).valueOrNull ?? const <FinancialYear>[];
+  if (list.isEmpty) return FinancialYear.forDate(DateTime.now());
+  return list.where((f) => f.isCurrent).firstOrNull ??
+      list.where((f) => !f.isClosed).firstOrNull ??
+      list.first;
+});
+
+final doctorYearEndBalancesProvider = StreamProvider.autoDispose.family<List<YearEndDoctorBalance>, String>(
+  (ref, doctorId) => guardedAuthStream(
+    ref,
+    () => ref.watch(repoProvider).doctorYearEndBalances(doctorId),
+    whenSignedOut: const [],
+  ),
+);

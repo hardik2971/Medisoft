@@ -84,12 +84,13 @@ const put = (ref, data) => { writes++; if (!dryRun) writer.set(ref, data, { merg
     const amount = r2(n(r.AMOUNT));
     const vd = n(r.VOUCH_DATE) || n(r.INV_DATE);
     const dk = dayKey(vd);
+    const fy = (() => { const y = Number(dk.slice(0, 4)), m = Number(dk.slice(5, 7)); const sy = m >= 4 ? y : y - 1; return `FY${sy}-${String(sy + 1).slice(-2)}`; })();
     const bookAcc = book === "cash" ? "CASHBOOKAC" : s(r.BANK_CODE) && s(r.BANK_CODE) !== "CASHBOOKAC" ? s(r.BANK_CODE) : "NKFH843Q21";
     tot[book][type] += amount;
     const kind = kindOf(ldg);
     const date = Timestamp.fromDate(serialToDate(vd));
     const entry = {
-      book, accountBookId: bookAcc, type, amount, date, dateKey: dk, monthKey: dk.slice(0, 7),
+      book, accountBookId: bookAcc, type, amount, date, dateKey: dk, monthKey: dk.slice(0, 7), fyCode: fy,
       voucherNo: `${s(r.VOUCH_TYPE)}-${s(r.VOUCH_NO)}`, accountKind: kind, accountId: s(r.PARTY_CODE), accountName: s(a.PARTY_NAME) || s(r.PARTY_CODE),
       accountGroup: groups.get(ldg) || "", narration: s(r.NARRATION), chequeNo: s(r.CHEQUE_NO), bankName: s(r.BANK_NAME),
       mode: book === "cash" ? "Cash" : s(r.CHEQUE_NO).toUpperCase().replace(/[^A-Z]/g, "").slice(0, 8) || "Bank",
@@ -99,7 +100,7 @@ const put = (ref, data) => { writes++; if (!dryRun) writer.set(ref, data, { merg
       const c = catFor(a.PARTY_NAME);
       entry.expenseId = `cb-${s(r.ID)}`;
       put(db.doc(`expenses/cb-${s(r.ID)}`), {
-        type: type === "receipt" ? "in" : "out", amount, categoryId: c.id, categoryName: c.name, date, monthKey: dk.slice(0, 7),
+        type: type === "receipt" ? "in" : "out", amount, categoryId: c.id, categoryName: c.name, date, dateKey: dk, monthKey: dk.slice(0, 7), fyCode: fy,
         mode: book === "cash" ? "Cash" : "Bank", paidTo: "", note: s(r.NARRATION), bookEntryId: `cb-${s(r.ID)}`,
         createdBy: "neosoft", createdByName: "NeoSoft", createdAt: date, source: "NeoSoft FACB",
       });

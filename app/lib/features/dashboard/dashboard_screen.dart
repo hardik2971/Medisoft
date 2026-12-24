@@ -22,6 +22,7 @@ class DashboardScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final user = ref.watch(currentUserProvider).valueOrNull;
+    final activeFy = ref.watch(activeFyProvider);
     final dash = ref.watch(dashboardProvider);
     final tp = ref.watch(todayTourPlanProvider);
     final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
@@ -73,6 +74,8 @@ class DashboardScreen extends ConsumerWidget {
                         ],
                       ),
                     ),
+                    if (user != null) Pill(activeFy.label, color: AppColors.accent),
+                    const SizedBox(width: 4),
                     if (user != null) Pill(roleLabel(user.role), color: AppColors.primaryDeep),
                     const SizedBox(width: 6),
                     IconButton(

@@ -6,9 +6,11 @@ import { AuthProvider, isAdminRole, useAuth } from "./auth";
 import { FormsProvider } from "./components/Forms";
 import Layout, { Brand } from "./components/Layout";
 import { Skeleton } from "./components/ui";
+import { FyProvider } from "./lib/fy";
 import Login from "./pages/Login";
 
 const Dashboard = lazy(() => import("./pages/Dashboard"));
+const YearEndClosing = lazy(() => import("./pages/YearEndClosing"));
 const DrReward = lazy(() => import("./pages/DrReward"));
 const Reports = lazy(() => import("./pages/Reports"));
 const Sales = import("./pages/Sales");
@@ -59,7 +61,7 @@ function Guard() {
   const { ready, user, profile } = useAuth();
   if (!ready) return <Splash />;
   if (!user || !isAdminRole(profile?.role)) return <Navigate to="/login" replace />;
-  return <FormsProvider><Layout /></FormsProvider>;
+  return <FyProvider><FormsProvider><Layout /></FormsProvider></FyProvider>;
 }
 
 const page = (el: React.ReactNode) => <Suspense fallback={<div className="space-y-4"><Skeleton className="h-14 w-72" /><Skeleton className="h-40" /><Skeleton className="h-96" /></div>}>{el}</Suspense>;
@@ -87,6 +89,7 @@ export default function App() {
             <Route path="team" element={page(<Team />)} />
             <Route path="areas" element={page(<Areas />)} />
             <Route path="companies" element={page(<Companies />)} />
+            <Route path="year-end" element={page(<YearEndClosing />)} />
             <Route path="visits" element={page(<Visits />)} />
             <Route path="purchase-orders" element={page(<PurchaseOrders />)} />
             <Route path="purchases" element={page(<Purchases />)} />

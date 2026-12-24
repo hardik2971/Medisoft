@@ -3,6 +3,7 @@ import { onCall } from "firebase-functions/v2/https";
 
 import { caller, db, HttpsError, istDayKey, istMonthKey, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
 import { billBelongsToAccount, bookAccount, entryBase } from "./books";
+import { assertDateWritable, fyCodeForDate, getFyInvoiceConfig } from "./yearEnd";
 
 interface InItem { productId: string; batchId?: string; qty: number; free: number; discPct: number; gstPct?: number; rate?: number; customRate?: boolean; ptrToNet?: boolean; alloc?: Array<{ batchId: string; qty: number }> }
 
@@ -10,17 +11,27 @@ interface InItem { productId: string; batchId?: string; qty: number; free: numbe
  * Tax Party (`tax_party` / GSTIN present) + Retail with Bank Transfer (`retail_bank`) -> SLT001, SLT002...
  * Retail Party (`retail_party`) -> SLR001, SLR002...
  */
-function invoiceSeriesForParty(party: Record<string, unknown> | undefined): { prefix: "SLT" | "SLR"; counterDoc: string } {
+function invoiceSeriesForParty(
+  party: Record<string, unknown> | undefined,
+  fyInvCfg?: { fyCode: string; resetWithPrefix: boolean; prefixYear: string },
+): { prefix: "SLT" | "SLR"; counterDoc: string } {
   const gstNo = str(party?.gstNo);
   const taxCat = str(party?.taxCategory);
   const isTaxOrBank = !!gstNo || taxCat === "tax_party" || taxCat === "retail_bank";
-  return isTaxOrBank
-    ? { prefix: "SLT", counterDoc: "counters/invoices_slt" }
-    : { prefix: "SLR", counterDoc: "counters/invoices_slr" };
+  const base = isTaxOrBank ? "slt" : "slr";
+  return {
+    prefix: isTaxOrBank ? "SLT" : "SLR",
+    counterDoc: fyInvCfg?.resetWithPrefix ? `counters/invoices_${base}_${fyInvCfg.fyCode}` : `counters/invoices_${base}`,
+  };
 }
 
-function formatBillNo(prefix: "SLT" | "SLR", n: number): string {
-  return `${prefix}${String(n).padStart(3, "0")}`;
+function formatBillNo(
+  prefix: "SLT" | "SLR",
+  n: number,
+  fyInvCfg?: { resetWithPrefix: boolean; prefixYear: string },
+): string {
+  const numPart = String(n).padStart(3, "0");
+  return fyInvCfg?.resetWithPrefix ? `${prefix}${fyInvCfg.prefixYear}-${numPart}` : `${prefix}${numPart}`;
 }
 
 /**
@@ -148,6 +159,18 @@ export const placeOrder = onCall(async (req) => {
       throw new HttpsError("failed-precondition", cur.status === "cancelled" ? "This order is cancelled and can no longer be edited." : `Bill ${cur.billNo || ""} is already generated — the order can no longer be edited.`.replace("Bill  is", "The bill is"));
   }
 
+  const reqBillDateMs = me.isAdmin ? num(d.billDate) : 0;
+  const reqEffectiveDate = reqBillDateMs > 0 ? new Date(reqBillDateMs) : new Date();
+  await assertDateWritable(reqEffectiveDate, { stockMutation: directBill });
+  if (orderId) {
+    const preOrd = (await db.doc(`orders/${orderId}`).get()).data();
+    if (preOrd && SOLD.has(str(preOrd.status))) {
+      const exDt = (preOrd.billedAt as Timestamp | undefined)?.toDate?.() ?? (preOrd.createdAt as Timestamp | undefined)?.toDate?.() ?? new Date();
+      await assertDateWritable(exDt, { stockMutation: true });
+    }
+  }
+  const fyInvCfg = await getFyInvoiceConfig(reqEffectiveDate);
+
   const partyRef = db.doc(`parties/${partyId}`);
   const productRefs = [...new Set(items.map((i) => str(i.productId)))].map((id) => db.doc(`products/${id}`));
   const batchRefs = [...new Set(items.map((i) => str(i.batchId)).filter(Boolean))].map((id) => db.doc(`batches/${id}`));
@@ -198,7 +221,7 @@ export const placeOrder = onCall(async (req) => {
     const saleControlSnap = await tx.get(db.doc("settings/saleControls"));
     const counterRef = db.doc("counters/orders");
     const counterSnap = orderId ? null : await tx.get(counterRef);
-    const invSeries = invoiceSeriesForParty(party);
+    const invSeries = invoiceSeriesForParty(party, fyInvCfg);
     const invCounterRef = db.doc(invSeries.counterDoc);
     const invCounterSnap = directBill ? await tx.get(invCounterRef) : null;
 
@@ -421,10 +444,11 @@ export const placeOrder = onCall(async (req) => {
       }
     }
 
-    const directBillNo = directBill ? formatBillNo(invSeries.prefix, num(invCounterSnap?.data()?.next, 1)) : "";
+    const directBillNo = directBill ? formatBillNo(invSeries.prefix, num(invCounterSnap?.data()?.next, 1), fyInvCfg) : "";
     const orderStatus = directBill ? "billed" : (str(existing?.status) || "pending");
     const order = {
       orderNo,
+      fyCode: fyCodeForDate(created),
       partyId,
       partyName: str(party.name),
       areaName: str(party.areaName),
@@ -610,6 +634,17 @@ export const setOrderStatus = onCall(async (req) => {
     ? (delMrSnap?.exists ? str(delMrSnap.data()!.name) : str(req.data?.deliveryMrName))
     : "";
 
+  const fyInvCfg = await getFyInvoiceConfig(new Date());
+  const preStatusSnap = await db.doc(`orders/${orderId}`).get();
+  if (!preStatusSnap.exists) throw new HttpsError("not-found", "Order not found.");
+  const preStatusData = preStatusSnap.data()!;
+  const preDate = (preStatusData.billedAt as Timestamp | undefined)?.toDate?.() ?? (preStatusData.createdAt as Timestamp | undefined)?.toDate?.() ?? new Date();
+  if (SOLD.has(str(preStatusData.status))) {
+    await assertDateWritable(preDate, { stockMutation: !SOLD.has(status) });
+  } else if (SOLD.has(status)) {
+    await assertDateWritable(new Date(), { stockMutation: true });
+  }
+
   let resultBillNo = "";
   let deliveryMrIdUpdated = false;
   await db.runTransaction(async (tx) => {
@@ -684,7 +719,7 @@ export const setOrderStatus = onCall(async (req) => {
     const batchSnaps = allocate ? await Promise.all(pids.map((id) => tx.get(db.collection("batches").where("productId", "==", id)))) : [];
     const needNewBillNo = willSold && !o.billNo;
     const partySnapForBill = needNewBillNo && o.partyId ? await tx.get(db.doc(`parties/${o.partyId}`)) : null;
-    const billSeries = needNewBillNo ? invoiceSeriesForParty(partySnapForBill?.data()) : null;
+    const billSeries = needNewBillNo ? invoiceSeriesForParty(partySnapForBill?.data(), fyInvCfg) : null;
     const counterSnap = billSeries ? await tx.get(db.doc(billSeries.counterDoc)) : null;
 
     // ---------- stock
@@ -790,9 +825,10 @@ export const setOrderStatus = onCall(async (req) => {
     if (counterSnap && billSeries) {
       const n = num(counterSnap.data()?.next, 1);
       tx.set(counterSnap.ref, { next: n + 1 }, { merge: true });
-      update.billNo = formatBillNo(billSeries.prefix, n);
+      update.billNo = formatBillNo(billSeries.prefix, n, fyInvCfg);
       resultBillNo = update.billNo as string;
       update.billedAt = Timestamp.now();
+      update.fyCode = fyCodeForDate(new Date());
     }
     if (hasDeliveryMr && nextDeliveryMrId !== str(o.deliveryMrId)) {
       update.deliveryMrId = nextDeliveryMrId;
@@ -831,6 +867,8 @@ export const recordPayment = onCall(async (req) => {
   const partyId = str(req.data?.partyId);
   const amount = round2(num(req.data?.amount));
   if (amount <= 0) throw new HttpsError("invalid-argument", "Amount must be positive.");
+  const payNow = new Date();
+  const payFyCode = await assertDateWritable(payNow);
   const partyRef = db.doc(`parties/${partyId}`);
   const payRef = db.collection("payments").doc();
   const mode = str(req.data?.mode) || "Cash";
@@ -864,6 +902,7 @@ export const recordPayment = onCall(async (req) => {
       partyId, partyName: p.data()!.name, amount,
       mode, reference,
       book, accountBookId: acc.id,
+      fyCode: payFyCode,
       approval: requireApproval ? "pending" : "approved",
       ...(billAllocations.length ? { billAllocations } : {}),
       date: FieldValue.serverTimestamp(), mrId: me.uid, mrName: me.name,
@@ -916,8 +955,14 @@ export const deleteOrder = onCall(async (req) => {
   const orderId = str(req.data?.orderId);
   if (!orderId) throw new HttpsError("invalid-argument", "Order ID required.");
 
+  const ref = db.doc(`orders/${orderId}`);
+  const preDel = await ref.get();
+  if (!preDel.exists) throw new HttpsError("not-found", "Order not found.");
+  const preDelData = preDel.data()!;
+  const preDelDate = (preDelData.billedAt as Timestamp | undefined)?.toDate?.() ?? (preDelData.createdAt as Timestamp | undefined)?.toDate?.() ?? new Date();
+  await assertDateWritable(preDelDate, { stockMutation: SOLD.has(str(preDelData.status)) || Boolean(preDelData.isReturn) });
+
   await db.runTransaction(async (tx) => {
-    const ref = db.doc(`orders/${orderId}`);
     const snap = await tx.get(ref);
     if (!snap.exists) throw new HttpsError("not-found", "Order not found.");
     const o = snap.data()!;
@@ -993,6 +1038,7 @@ export const saveSaleReturn = onCall(async (req) => {
   const rawItems = (Array.isArray(d.items) ? d.items : []) as Array<Record<string, unknown>>;
   if (!partyId) throw new HttpsError("invalid-argument", "Party is required.");
   if (!rawItems.length) throw new HttpsError("invalid-argument", "Add at least one returned item.");
+  const retFyCode = await assertDateWritable(billDate, { stockMutation: returnType === "normal" });
 
   const result = await db.runTransaction(async (tx) => {
     const partyRef = db.doc(`parties/${partyId}`);
@@ -1098,6 +1144,7 @@ export const saveSaleReturn = onCall(async (req) => {
       remarks,
       dateKey: istDayKey(billDate),
       monthKey: istMonthKey(billDate),
+      fyCode: retFyCode,
       createdAt,
       billedAt: createdAt,
       updatedAt: FieldValue.serverTimestamp(),

@@ -120,20 +120,29 @@ const put = (ref, data) => { writes++; if (!dryRun) writer.set(ref, data, { merg
     const ls = (lines.get(n(h.ID)) || []).sort((a, b) => n(a.SrNo) - n(b.SrNo));
     if (!ls.length) continue;
     const items = ls.map((l) => {
-      const gross = n(l.QUANTITY) * n(l.RATE), disc = n(l.DISC_AMT), taxable = n(l.NETT_SALE) || gross - disc;
+      // NeoSoft stores QUANTITY = billed qty + FREE_QNTY.
+      const paidQty = n(l.QUANTITY) - n(l.FREE_QNTY);
+      const freeQty = n(l.FREE_QNTY);
+      const gross = paidQty * n(l.RATE), disc = n(l.DISC_AMT);
+      const taxable = l.NETT_SALE != null ? n(l.NETT_SALE) : gross - disc;
       const exp = expiry(l.EXP_DATE);
+      const d1 = n(l.DISC_TAKA1), d2 = n(l.DISC_TAKA2);
+      const discPct = d1 && d2 ? r2(100 - ((100 - d1) * (100 - d2)) / 100) : r2(d1 + d2);
       return {
         productId: s(l.PRD_CODE), productName: prodName.get(s(l.PRD_CODE)) || s(l.PRD_CODE), packing: s(l.PACKING),
         batchNo: s(l.BATCH_NO), expiry: exp ? `${String(exp.getUTCMonth() + 1).padStart(2, "0")}/${exp.getUTCFullYear()}` : s(l.EXP_DATE),
-        qty: n(l.QUANTITY), free: n(l.FREE_QNTY), rate: n(l.RATE), mrp: n(l.MRP_RATE), discPct: n(l.DISC_TAKA1),
+        qty: paidQty, free: freeQty, rate: n(l.RATE), mrp: n(l.MRP_RATE), discPct,
         gstPct: n(l.STAX_TAKA1) + n(l.STAX_TAKA2), gross: r2(gross), discount: r2(disc), taxable: r2(taxable),
         gst: r2(n(l.STAX_AMT)), amount: r2(taxable + n(l.STAX_AMT)),
       };
     });
     const code = s(h.PARTY_CODE);
+    const pSerial = n(h.BILL_DATE) || n(h.INV_DATE);
+    const pDk = pSerial > 0 ? new Date(Math.round((Math.floor(pSerial) - 25569) * 864e5)).toISOString().slice(0, 10) : "";
+    const pFy = pDk ? (() => { const y = Number(pDk.slice(0, 4)), m = Number(pDk.slice(5, 7)); const sy = m >= 4 ? y : y - 1; return `FY${sy}-${String(sy + 1).slice(-2)}`; })() : "";
     put(db.doc(`purchases/pur-${n(h.ID)}`), {
       supplierId: code, supplierName: supName.get(code) || s(h.PARTY_NAME), billNo: s(h.BILL_NO), pvNo: n(h.PVNo),
-      billDate: ts(serialToDate(n(h.BILL_DATE) || n(h.INV_DATE))), items, productIds: [...new Set(items.map((i) => i.productId))],
+      billDate: ts(serialToDate(pSerial)), dateKey: pDk, fyCode: pFy, items, productIds: [...new Set(items.map((i) => i.productId))],
       gross: r2(n(h.GROSS_AMT)), discount: r2(n(h.DISC_AMT)), taxable: r2(n(h.AMOUNT) - n(h.DISC_AMT)), gst: r2(n(h.STAX_AMT)),
       roundOff: r2(n(h.ROUND_OFF)), total: r2(n(h.NET_AMT)), remarks: s(h.NARRATION), source: "NeoSoft FAPURCOD", priceAlerts: 0,
       createdAt: ts(serialToDate(n(h.CreatedAt) || n(h.INV_DATE))),
@@ -151,7 +160,7 @@ const put = (ref, data) => { writes++; if (!dryRun) writer.set(ref, data, { merg
   const cur = (await db.doc("settings/invoice").get()).data() || {};
   const def = {
     companyName: s(comp.COMP_NAME), tagline: "Healing hands, caring hearts.",
-    address: "27-Anjana Society, Beside Mangaldeep Complex, Varachha Road, Hirabaug, Surat",
+    address: [comp.COMP_ADD1, comp.COMP_ADD2, comp.COMP_ADD3].map(s).filter(Boolean).join(", ") || "A-8,KAMALPARK SOCIETY-2,KAPODRA,VARACHHA ROAD,SURAT",
     phone: s(comp.COMP_TELE1), email: s(comp.COMP_EMAIL).toLowerCase(), gstNo: s(comp.GSTInNumber), stateCode: s(comp.StateCode),
     dlNo: [comp.COMP_DLNO1, comp.COMP_DLNO2].map(s).filter(Boolean).join(", "),
     bankName: s(comp.BANK_NAME), bankAccount: s(comp.BANK_ACNO), ifsc: s(comp.RTGS_NO), branch: "Hirabaug",
@@ -163,26 +172,28 @@ const put = (ref, data) => { writes++; if (!dryRun) writer.set(ref, data, { merg
   // ---------------------------------------------------------------- invoice line details for printing
   if (patchInvoices) {
     const hsn = new Map(sheet("PRODHEAD").map((p) => [s(p.PRD_CODE), { hsn: s(p.HSN_CODE), mfg: s(p.MFG_NAME) }]));
-    const byBill = new Map();
+    const byBillId = new Map();
     for (const l of sheet("FAINV")) {
-      const k = `${s(l.BOOK_CODE)}|${s(l.INVOICE_NO)}`;
-      if (!byBill.has(k)) byBill.set(k, []);
-      byBill.get(k).push(l);
+      const k = s(l.BillID) || `${s(l.BOOK_CODE)}|${s(l.INVOICE_NO)}`;
+      if (!byBillId.has(k)) byBillId.set(k, []);
+      byBillId.get(k).push(l);
     }
+    const ordersById = new Map((await db.collection("orders").get()).docs.map((d) => [d.id, d]));
     let patched = 0;
     for (const h of sheet("FAINVCOD")) {
-      const ls = (byBill.get(`${s(h.BOOK_CODE)}|${s(h.INVOICE_NO)}`) || []).sort((a, b) => n(a.SrNo) - n(b.SrNo));
+      if (n(h.IsDeleted)) continue;
+      const ls = (byBillId.get(s(h.ID)) || byBillId.get(`${s(h.BOOK_CODE)}|${s(h.INVOICE_NO)}`) || []).sort((a, b) => n(a.SrNo) - n(b.SrNo));
       if (!ls.length) continue;
-      const ref = db.doc(`orders/inv-${s(h.BOOK_CODE)}-${s(h.INVOICE_NO)}`);
-      const snap = await ref.get();
-      if (!snap.exists) continue;
+      const docId = `inv-${s(h.BOOK_CODE)}-${s(h.INVOICE_NO)}`;
+      const snap = ordersById.get(docId);
+      if (!snap) continue;
       const items = (snap.data().items || []).map((it, i) => {
         const l = ls[i] || {};
         const e = expiry(l.EXP_DATE);
         return { ...it, mrp: n(l.MRP_RATE), expiry: e ? `${String(e.getUTCMonth() + 1).padStart(2, "0")}/${String(e.getUTCFullYear()).slice(2)}` : s(l.EXP_DATE), ...(hsn.get(s(it.productId)) || {}) };
       });
       writes++;
-      if (!dryRun) writer.update(ref, { items });
+      if (!dryRun) writer.update(snap.ref, { items });
       patched++;
     }
     console.log(`  invoices patched: ${patched}`);

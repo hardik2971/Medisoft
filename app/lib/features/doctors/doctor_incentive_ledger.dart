@@ -32,6 +32,7 @@ class DoctorBillIncentive {
   final double returnAdjusted;
   final double netPayable;
   final double effectivePct;
+  final bool isPrevFy;
   final List<DoctorBillProductLine> products;
 
   const DoctorBillIncentive({
@@ -44,6 +45,7 @@ class DoctorBillIncentive {
     this.returnAdjusted = 0,
     this.netPayable = 0,
     this.effectivePct = 0,
+    this.isPrevFy = false,
     this.products = const [],
   });
 
@@ -62,6 +64,8 @@ class DoctorIncentiveSummary {
   final double totalSettled;
   final double unallocatedSettlement;
   final double netPayable;
+  final double prevFyPayable;
+  final double currFyEarned;
 
   const DoctorIncentiveSummary({
     this.bills = const [],
@@ -73,6 +77,8 @@ class DoctorIncentiveSummary {
     this.totalSettled = 0,
     this.unallocatedSettlement = 0,
     this.netPayable = 0,
+    this.prevFyPayable = 0,
+    this.currFyEarned = 0,
   });
 }
 
@@ -83,9 +89,18 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
   required List<SalesOrder> orders,
   required Map<String, double> rules,
   required List<DoctorSettlement> settlements,
+  DateTime? activeFyStartDate,
+  DateTime? maxFyEndDate,
 }) {
   final relevant = orders
-      .where((o) => o.status != OrderStatus.cancelled && (o.status.isSold || o.isReturn))
+      .where((o) {
+        if (o.status == OrderStatus.cancelled || (!o.status.isSold && !o.isReturn)) return false;
+        if (maxFyEndDate != null) {
+          final dt = o.billedAt ?? o.createdAt;
+          if (dt.isAfter(maxFyEndDate)) return false;
+        }
+        return true;
+      })
       .toList()
     ..sort((a, b) {
       final ad = a.billedAt ?? a.createdAt;
@@ -138,7 +153,10 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
   }
 
   // Separate explicit bill settlements, unallocated settlements, and advances (oldest first).
-  final sortedEntries = [...settlements]..sort((a, b) => a.date.compareTo(b.date));
+  final sortedEntries = [...settlements]
+      .where((s) => maxFyEndDate == null || !s.date.isAfter(maxFyEndDate))
+      .toList()
+    ..sort((a, b) => a.date.compareTo(b.date));
   final explicitByBill = <String, double>{};
   var unallocSettlePool = 0.0;
   var totalSettled = 0.0;
@@ -212,12 +230,17 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
 
   final finalBills = <DoctorBillIncentive>[];
   var sumNetPayable = 0.0;
+  var sumPrevFyPayable = 0.0;
+  var sumCurrFyEarned = 0.0;
   for (final b in baseBills) {
     final sAmt = settledMap[b.order.id] ?? 0;
     final rAmt = returnAdjMap[b.order.id] ?? 0;
     final aAmt = advCutMap[b.order.id] ?? 0;
     final netDue = b.isReturn ? 0.0 : _r2((b.earned - sAmt - rAmt - aAmt).clamp(0, double.infinity));
+    final prevFy = activeFyStartDate != null && b.date.isBefore(activeFyStartDate);
     sumNetPayable = _r2(sumNetPayable + netDue);
+    if (prevFy) sumPrevFyPayable = _r2(sumPrevFyPayable + netDue);
+    if (!prevFy && !b.isReturn) sumCurrFyEarned = _r2(sumCurrFyEarned + b.earned);
     finalBills.add(DoctorBillIncentive(
       order: b.order,
       date: b.date,
@@ -228,6 +251,7 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
       returnAdjusted: rAmt,
       netPayable: netDue,
       effectivePct: b.effectivePct,
+      isPrevFy: prevFy,
       products: b.products,
     ));
   }
@@ -245,5 +269,7 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
     totalSettled: totalSettled,
     unallocatedSettlement: unallocSettlePool,
     netPayable: netPayableAfterExcess,
+    prevFyPayable: sumPrevFyPayable,
+    currFyEarned: sumCurrFyEarned,
   );
 }

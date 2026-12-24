@@ -428,11 +428,28 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
                           ),
                           Expanded(
                             flex: 22,
-                            child: Text(
-                              '${b.order.invoiceNo} · ${fmtDateShort(b.date)}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.text),
+                            child: Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    '${b.order.invoiceNo} · ${fmtDateShort(b.date)}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.text),
+                                  ),
+                                ),
+                                if (b.isPrevFy) ...[
+                                  const SizedBox(width: 4),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.warning.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: const Text('Prev FY', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: AppColors.warning)),
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
                           Expanded(

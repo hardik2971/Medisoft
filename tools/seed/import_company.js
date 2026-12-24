@@ -86,15 +86,29 @@ const del = (ref) => {
   console.log(`  areas: ${areas.length}`);
 
   // ---------------------------------------------------------------- salesmen → user profiles
+  const existingUsers = new Map((await db.collection("users").get()).docs.map((d) => [d.id, d.data() || {}]));
   const salesmen = areamst.filter((r) => r.TYPE === "SM");
   const smName = new Map();
   for (const r of salesmen) {
+    const code = s(r.PRD_CODE);
     const { name, mobile } = splitSalesman(r.PRD_NAME);
-    smName.set(s(r.PRD_CODE), name);
-    put(db.doc(`users/sm-${s(r.PRD_CODE)}`), {
-      name, username: slug(name).replace(/-/g, ""), email: "", mobile, role: "mr",
-      salesmanCode: s(r.PRD_CODE), hasLogin: false, areaIds: [], companyList: ["MEDI202627"], active: true, source: "NeoSoft AREAMST SM",
-    });
+    smName.set(code, name);
+    const docId = `sm-${code}`;
+    const prev = existingUsers.get(docId);
+    if (prev && (prev.hasLogin === true || s(prev.email))) {
+      // Preserve active Auth login fields (email, hasLogin, areaIds, username, role).
+      put(db.doc(`users/${docId}`), {
+        salesmanCode: code,
+        mobile: s(prev.mobile) || mobile,
+        companyList: Array.isArray(prev.companyList) && prev.companyList.length ? prev.companyList : ["MEDI202627"],
+        source: "NeoSoft AREAMST SM",
+      });
+    } else {
+      put(db.doc(`users/${docId}`), {
+        name, username: slug(name).replace(/-/g, ""), email: "", mobile, role: "mr",
+        salesmanCode: code, hasLogin: false, areaIds: [], companyList: ["MEDI202627"], active: true, source: "NeoSoft AREAMST SM",
+      });
+    }
   }
   const mrOf = (code) => (s(code) ? { mrId: `sm-${s(code)}`, mrName: smName.get(s(code)) || s(code) } : { mrId: "", mrName: "" });
   console.log(`  salesmen: ${salesmen.length}`);
@@ -133,6 +147,12 @@ const del = (ref) => {
 
   // ---------------------------------------------------------------- parties (sundry debtors)
   const parties = sheet("FAPAR").filter((r) => s(r.LDG_CODE) === "07");
+  const jfByParty = new Map();
+  for (const r of sheet("FAJF")) {
+    const code = s(r.PARTY_CODE);
+    if (!code) continue;
+    jfByParty.set(code, (jfByParty.get(code) || 0) + n(r.AMOUNT) * (s(r.C_D) === "C" ? -1 : 1));
+  }
   const partyInfo = new Map();
   const rateMap = { N: "net", R: "retail", S: "retail" };
   for (const r of parties) {
@@ -140,6 +160,8 @@ const del = (ref) => {
     const name = s(r.PARTY_NAME);
     const areaId = s(r.AREA_CODE);
     const mr = mrOf(r.SALESMAN_CODE);
+    const openingBalance = r2(n(r.OPEN_BAL) * (s(r.C_D) === "C" ? -1 : 1));
+    const journalAdjustment = r2(jfByParty.get(code) || 0);
     const outstanding = r2(n(r.CURR_BAL) * (s(r.CC_DD) === "C" ? -1 : 1));
     const partyType = /^DR[ .]/i.test(name) ? "Doctor" : /HOSP/i.test(name) ? "Hospital" : "Medical";
     const info = { name, areaId, areaName: areaName.get(areaId) || title(r.AREA_NAME), rateType: rateMap[s(r.RateType)] || "net", ...mr };
@@ -152,7 +174,7 @@ const del = (ref) => {
       discountPct: n(r.DISC_TAKA), gstNo: s(r.GSTInNumber), panNo: s(r.I_TAX_NO), dlNo1: s(r.DLNO1), dlNo2: s(r.DLNO2),
       rateType: info.rateType, neoRateType: s(r.RateType), partyType,
       relatedDoctorId: "", relatedDoctorName: "",
-      ...mr, outstanding, creditLimit: n(r.CreditLimit), dueDays: n(r.DUE_DAYS),
+      ...mr, openingBalance, journalAdjustment, outstanding, creditLimit: n(r.CreditLimit), dueDays: n(r.DUE_DAYS),
       active: !(n(r.IsDelete) || n(r.IsHide)), billStop: !!n(r.BillStop),
       source: "NeoSoft FAPAR", createdBy: "import", updatedAt: FieldValue.serverTimestamp(),
     });
@@ -185,7 +207,7 @@ const del = (ref) => {
       areaId: p?.areaId || "", areaName: p?.areaName || "",
       relatedPartyId: p ? partyId : "", relatedPartyName: p?.name || "",
       commissionPct: e ? n(top(e.pcts)) : 0,
-      active: true, createdBy: "import", source: "NeoSoft AREAMST DR", updatedAt: FieldValue.serverTimestamp(),
+      active: !n(r.IsDelete), createdBy: "import", source: "NeoSoft AREAMST DR", updatedAt: FieldValue.serverTimestamp(),
     });
     if (p) put(db.doc(`parties/${partyId}`), { relatedDoctorId: code, relatedDoctorName: name });
   }
@@ -193,30 +215,43 @@ const del = (ref) => {
   console.log(`  doctors: ${doctors.length}, commission rules: ${comm.length}`);
 
   // ---------------------------------------------------------------- invoices → orders
-  const linesByBill = new Map();
+  const fyCodeFromDayKey = (dk) => {
+    const y = Number(dk.slice(0, 4)), m = Number(dk.slice(5, 7));
+    const sy = m >= 4 ? y : y - 1;
+    return `FY${sy}-${String(sy + 1).slice(-2)}`;
+  };
+  const linesByBillId = new Map();
   for (const l of sheet("FAINV")) {
-    const k = `${s(l.BOOK_CODE)}|${s(l.INVOICE_NO)}`;
-    if (!linesByBill.has(k)) linesByBill.set(k, []);
-    linesByBill.get(k).push(l);
+    const k = s(l.BillID) || `${s(l.BOOK_CODE)}|${s(l.INVOICE_NO)}`;
+    if (!linesByBillId.has(k)) linesByBillId.set(k, []);
+    linesByBillId.get(k).push(l);
   }
   const hist = new Map(); // party|product → entries
   const lastOrder = new Map(); // party → {date,total}
   let invCount = 0, retCount = 0, skipped = 0;
   for (const h of sheet("FAINVCOD")) {
+    if (n(h.IsDeleted)) { skipped++; continue; }
     const book = s(h.BOOK_CODE);
     const isReturn = book === "SLRETACCT";
     const sign = isReturn ? -1 : 1;
     const party = partyInfo.get(s(h.PARTY_CODE));
-    const lines = (linesByBill.get(`${book}|${s(h.INVOICE_NO)}`) || []).sort((a, b) => n(a.SrNo) - n(b.SrNo));
+    const lines = (linesByBillId.get(s(h.ID)) || linesByBillId.get(`${book}|${s(h.INVOICE_NO)}`) || []).sort((a, b) => n(a.SrNo) - n(b.SrNo));
     if (!lines.length) { skipped++; continue; }
     const created = serialToDate(n(h.CreatedAt) || n(h.INV_DATE));
     const dateKey = serialDayKey(n(h.INV_DATE));
     const id = `inv-${book}-${s(h.INVOICE_NO)}`;
     const items = lines.map((l) => {
-      const taxable = n(l.NETT_SALE) || n(l.AMOUNT) - n(l.DISC_AMT);
+      // NeoSoft stores QUANTITY = billed qty + FREE_QNTY; AMOUNT = billed qty * RATE.
+      const totalQty = n(l.QUANTITY);
+      const freeQty = n(l.FREE_QNTY);
+      const paidQty = totalQty - freeQty;
+      const gross = paidQty * n(l.RATE);
+      const taxable = l.NETT_SALE != null ? n(l.NETT_SALE) : gross - n(l.DISC_AMT);
+      const d1 = n(l.DISC_TAKA1), d2 = n(l.DISC_TAKA2);
+      const discPct = d1 && d2 ? r2(100 - ((100 - d1) * (100 - d2)) / 100) : r2(d1 + d2);
       return {
         productId: s(l.PRD_CODE), productName: prodName.get(s(l.PRD_CODE)) || s(l.PRD_CODE), packing: s(l.PACKING),
-        qty: sign * n(l.QUANTITY), free: n(l.FREE_QNTY), rate: n(l.RATE), discPct: n(l.DISC_TAKA1),
+        qty: sign * paidQty, free: sign * freeQty, rate: n(l.RATE), discPct, discount: r2(sign * n(l.DISC_AMT)),
         gstPct: n(l.STAX_TAKA1) + n(l.STAX_TAKA2), taxable: r2(sign * taxable), gst: r2(sign * n(l.STAX_AMT)),
         amount: r2(sign * (taxable + n(l.STAX_AMT))), batchNo: s(l.BATCH_NO), drCode: s(l.DR_CODE),
       };
@@ -228,8 +263,9 @@ const del = (ref) => {
       partyId: s(h.PARTY_CODE), partyName: party?.name || s(h.PARTY_NAME), areaName: party?.areaName || "",
       ...mr, rateType: party?.rateType || "net",
       items, productIds: [...new Set(items.map((i) => i.productId))],
-      subTotal: r2(sign * n(h.GROSS_AMT)), discount: r2(sign * n(h.DISC_AMT)), gst: r2(sign * n(h.STAX_AMT)), total,
-      status: "billed", remarks: isReturn ? "Sales return" : "", dateKey, monthKey: dateKey.slice(0, 7),
+      subTotal: r2(sign * n(h.GROSS_AMT)), discount: r2(sign * n(h.DISC_AMT)), gst: r2(sign * n(h.STAX_AMT)),
+      roundOff: r2(sign * n(h.ROUND_OFF)), total,
+      status: "billed", remarks: isReturn ? "Sales return" : "", dateKey, monthKey: dateKey.slice(0, 7), fyCode: fyCodeFromDayKey(dateKey),
       createdAt: ts(created), source: "NeoSoft invoice",
     });
     isReturn ? retCount++ : invCount++;
@@ -256,10 +292,13 @@ const del = (ref) => {
   for (const r of sheet("FACB")) {
     if (s(r.TRANSACTION_TYPE) !== "R" || s(r.C_D) !== "D" || !partyInfo.has(s(r.PARTY_CODE))) continue;
     const p = partyInfo.get(s(r.PARTY_CODE));
+    const pSerial = n(r.VOUCH_DATE) || n(r.INV_DATE);
+    const pDateKey = serialDayKey(pSerial);
     put(db.doc(`payments/cb-${s(r.ID)}`), {
       partyId: s(r.PARTY_CODE), partyName: p.name, amount: n(r.AMOUNT),
       mode: s(r.CB_CODE) === "CS" ? "Cash" : "Bank", reference: s(r.CHEQUE_NO) || s(r.NARRATION).slice(0, 80),
-      date: ts(serialToDate(n(r.VOUCH_DATE) || n(r.INV_DATE))), mrId: p.mrId, mrName: p.mrName, source: "NeoSoft FACB",
+      date: ts(serialToDate(pSerial)), dateKey: pDateKey, fyCode: fyCodeFromDayKey(pDateKey),
+      mrId: p.mrId, mrName: p.mrName, source: "NeoSoft FACB",
     });
     pay++;
   }

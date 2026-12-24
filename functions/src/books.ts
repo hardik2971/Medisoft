@@ -3,6 +3,7 @@ import { onDocumentCreated, onDocumentDeleted, onDocumentUpdated } from "firebas
 import { onCall } from "firebase-functions/v2/https";
 
 import { caller, db, HttpsError, istDayKey, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
+import { assertDateWritable, fyCodeForDate } from "./yearEnd";
 
 /**
  * Cash Book & Bank Book — two separate books, each with its own receipts / payments and balance.
@@ -25,7 +26,7 @@ export async function bookAccount(book: Book, id?: string) {
 
 export function entryBase(book: Book, accId: string, type: "receipt" | "payment", amount: number, date: Date) {
   const dk = istDayKey(date);
-  return { book, accountBookId: accId, type, amount: round2(amount), date: Timestamp.fromDate(date), dateKey: dk, monthKey: dk.slice(0, 7) };
+  return { book, accountBookId: accId, type, amount: round2(amount), date: Timestamp.fromDate(date), dateKey: dk, monthKey: dk.slice(0, 7), fyCode: fyCodeForDate(date) };
 }
 const bookOfMode = (mode: string): Book => (/^cash$/i.test(mode) ? "cash" : "bank");
 
@@ -110,6 +111,7 @@ export const postBookEntry = onCall(async (req) => {
   const date = new Date(num(d.date, Date.now()));
   const rawCnPre = !d.contra && (d.accountKind === "party" || d.accountKind === "supplier") ? parseBillAllocs(d.cnAllocations) : [];
   if (!(amount > 0) && rawCnPre.length === 0) throw new HttpsError("invalid-argument", "Amount must be positive (or select a CN to adjust).");
+  await assertDateWritable(date);
   const acc = await bookAccount(book, str(d.accountBookId));
   const vatavAmount = Math.max(0, round2(num(d.vatavAmount)));
   const common = {
@@ -309,6 +311,12 @@ export const updateBookEntry = onCall(async (req) => {
   const date = new Date(num(d.date, Date.now()));
   const rawCnPre = !d.contra && (d.accountKind === "party" || d.accountKind === "supplier") ? parseBillAllocs(d.cnAllocations) : [];
   if (!(amount > 0) && rawCnPre.length === 0) throw new HttpsError("invalid-argument", "Amount must be positive (or select a CN to adjust).");
+  await assertDateWritable(date);
+  const preBookSnap = await db.doc(`bookEntries/${id}`).get();
+  if (preBookSnap.exists) {
+    const prevDate = (preBookSnap.data()?.date as Timestamp | undefined)?.toDate?.();
+    if (prevDate) await assertDateWritable(prevDate);
+  }
   const acc = await bookAccount(book, str(d.accountBookId));
   const mode = str(d.mode) || (book === "cash" ? "Cash" : "Bank");
   const chequeNo = str(d.chequeNo).slice(0, 60);
@@ -564,9 +572,15 @@ export const updateReceipt = onCall(async (req) => {
   if (!id) throw new HttpsError("invalid-argument", "Receipt ID required.");
   const hasCnIn = d.cnAllocations !== undefined ? parseBillAllocs(d.cnAllocations).length > 0 : false;
   if (!(amount > 0) && !hasCnIn && amount !== 0) throw new HttpsError("invalid-argument", "Amount must be non-negative.");
+  await assertDateWritable(date);
+
+  const pRef = db.doc(`payments/${id}`);
+  const preRcp = await pRef.get();
+  if (!preRcp.exists) throw new HttpsError("not-found", "Receipt not found.");
+  const preRcpDate = (preRcp.data()?.date as Timestamp | undefined)?.toDate?.() ?? new Date();
+  await assertDateWritable(preRcpDate);
 
   await db.runTransaction(async (tx) => {
-    const pRef = db.doc(`payments/${id}`);
     const pSnap = await tx.get(pRef);
     if (!pSnap.exists) throw new HttpsError("not-found", "Receipt not found.");
     const old = pSnap.data()!;
@@ -697,8 +711,13 @@ export const deleteReceipt = onCall(async (req) => {
   const id = str(req.data?.id);
   if (!id) throw new HttpsError("invalid-argument", "Receipt ID required.");
 
+  const pRef = db.doc(`payments/${id}`);
+  const preRcp = await pRef.get();
+  if (!preRcp.exists) throw new HttpsError("not-found", "Receipt not found.");
+  const preRcpDate = (preRcp.data()?.date as Timestamp | undefined)?.toDate?.() ?? new Date();
+  await assertDateWritable(preRcpDate);
+
   await db.runTransaction(async (tx) => {
-    const pRef = db.doc(`payments/${id}`);
     const pSnap = await tx.get(pRef);
     if (!pSnap.exists) throw new HttpsError("not-found", "Receipt not found.");
     const old = pSnap.data()!;
@@ -762,6 +781,8 @@ export const decidePaymentApproval = onCall(async (req) => {
   const preSnap = await pDocRef.get();
   if (!preSnap.exists) throw new HttpsError("not-found", "Payment entry not found.");
   const preData = preSnap.data()!;
+  const prePayDate = (preData.date as Timestamp | undefined)?.toDate?.() ?? new Date();
+  await assertDateWritable(prePayDate);
   const book: Book = req.data?.book === "bank" ? "bank" : req.data?.book === "cash" ? "cash" : (preData.book === "bank" ? "bank" : bookOfMode(str(preData.mode)));
   const acc = approve ? await bookAccount(book, str(req.data?.accountBookId ?? preData.accountBookId)) : null;
 
@@ -870,6 +891,11 @@ export const deleteBookEntry = onCall(async (req) => {
   const me = await caller(req);
   requireAdmin(me);
   const id = str(req.data?.id);
+  const preEntry = await db.doc(`bookEntries/${id}`).get();
+  if (preEntry.exists) {
+    const preEntryDate = (preEntry.data()?.date as Timestamp | undefined)?.toDate?.();
+    if (preEntryDate) await assertDateWritable(preEntryDate);
+  }
   await db.runTransaction(async (tx) => {
     const ref = db.doc(`bookEntries/${id}`);
     const s = await tx.get(ref);

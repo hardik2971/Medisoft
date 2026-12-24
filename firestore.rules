@@ -124,6 +124,12 @@ service cloud.firestore {
     // ---------- App settings (invoice header, bank details, terms)
     match /settings/{id} { allow read: if active(); allow write: if isAdmin(); }
 
+    // ---------- Financial Year Closing & Rollover snapshots (written by Cloud Functions only)
+    match /financialYears/{id}        { allow read: if active(); allow write: if false; }
+    match /yearEndBalances/{id}       { allow read: if active(); allow write: if false; }
+    match /yearEndDoctorBalances/{id} { allow read: if active(); allow write: if false; }
+    match /yearEndStockSnapshots/{fyId}/items/{batchId} { allow read: if active(); allow write: if false; }
+
     // ---------- Unfinished order drafts (per MR / Admin)
     match /orderDrafts/{id} {
       allow read, write: if canSeeAll() || (active() && id.split('_')[0] == request.auth.uid);

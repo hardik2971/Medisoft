@@ -300,6 +300,7 @@ class _PartyDueBillsPanel extends ConsumerWidget {
           ),
         ),
         data: (orders) {
+          final activeFy = ref.watch(activeFyProvider);
           final unpaid = effectiveUnpaidBills(orders, party.outstanding).reversed.toList();
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -382,7 +383,29 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Text(o.invoiceNo, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                                        Row(
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                o.invoiceNo,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep),
+                                              ),
+                                            ),
+                                            if ((o.billedAt ?? o.createdAt).isBefore(activeFy.startDate)) ...[
+                                              const SizedBox(width: 5),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                                decoration: BoxDecoration(
+                                                  color: AppColors.warning.withValues(alpha: 0.14),
+                                                  borderRadius: BorderRadius.circular(5),
+                                                ),
+                                                child: const Text('Prev FY', style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: AppColors.warning)),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
                                         if (o.paidAmount > 0)
                                           Text(
                                             'Bill ${inr(o.total)} · Paid ${inr(o.paidAmount)}',

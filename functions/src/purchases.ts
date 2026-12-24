@@ -2,6 +2,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
 import { caller, db, HttpsError, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
+import { assertDateWritable } from "./yearEnd";
 
 /** Default margins from the rate notes: PTR = MRP − 23.81 %, PTS = PTR − 10 %. */
 export const DEFAULT_RETAIL_MARGIN = 23.81;
@@ -70,6 +71,7 @@ export const savePurchase = onCall(async (req) => {
   }
   const dup = await db.collection("purchases").where("supplierId", "==", supplierId).where("billNo", "==", billNo).get();
   if (dup.docs.some((s) => s.id !== purchaseId)) throw new HttpsError("already-exists", `Bill ${billNo} from this supplier is already entered.`);
+  const purFyCode = await assertDateWritable(billDate, { stockMutation: true });
 
   const purRef = purchaseId ? db.doc(`purchases/${purchaseId}`) : db.collection("purchases").doc();
   const result = await db.runTransaction(async (tx) => {
@@ -256,6 +258,7 @@ export const savePurchase = onCall(async (req) => {
 
     tx.set(purRef, {
       supplierId, supplierName: str(sup.name), billNo, billDate: Timestamp.fromDate(billDate),
+      fyCode: purFyCode,
       items: lines, productIds: [...new Set(lines.map((l) => l.productId))],
       gross: round2(lines.reduce((s, l) => s + l.gross, 0)), discount: round2(lines.reduce((s, l) => s + l.discount, 0)),
       taxable: round2(lines.reduce((s, l) => s + l.taxable, 0)), gst: round2(lines.reduce((s, l) => s + l.gst, 0)),
@@ -302,8 +305,13 @@ export const deletePurchase = onCall(async (req) => {
   const purchaseId = str(req.data?.purchaseId);
   if (!purchaseId) throw new HttpsError("invalid-argument", "Purchase ID required.");
 
+  const purRef = db.doc(`purchases/${purchaseId}`);
+  const prePur = await purRef.get();
+  if (!prePur.exists) throw new HttpsError("not-found", "Purchase bill not found.");
+  const prePurDate = (prePur.data()?.billDate as Timestamp | undefined)?.toDate?.() ?? new Date();
+  await assertDateWritable(prePurDate, { stockMutation: true });
+
   await db.runTransaction(async (tx) => {
-    const purRef = db.doc(`purchases/${purchaseId}`);
     const snap = await tx.get(purRef);
     if (!snap.exists) throw new HttpsError("not-found", "Purchase bill not found.");
     const pur = snap.data()!;
@@ -408,6 +416,7 @@ export const savePurchaseReturn = onCall(async (req) => {
   const rawItems = (Array.isArray(d.items) ? d.items : []) as Array<Record<string, unknown>>;
   if (!supplierId) throw new HttpsError("invalid-argument", "Select purchase party.");
   if (!rawItems.length) throw new HttpsError("invalid-argument", "Add at least one item or charge.");
+  const prFyCode = await assertDateWritable(billDate, { stockMutation: true });
 
   const purRef = purchaseId ? db.doc(`purchases/${purchaseId}`) : db.collection("purchases").doc();
   const result = await db.runTransaction(async (tx) => {
@@ -535,6 +544,7 @@ export const savePurchaseReturn = onCall(async (req) => {
 
     tx.set(purRef, {
       supplierId, supplierName: str(sup.name), billNo, billDate: Timestamp.fromDate(billDate),
+      fyCode: prFyCode,
       isReturn: true, returnType,
       items: lines, productIds: [...new Set(lines.map((l) => l.productId).filter(Boolean))],
       gross: round2(lines.reduce((s, l) => s + l.gross, 0)),
@@ -584,6 +594,7 @@ export const saveBatch = onCall(async (req) => {
 
   const expLbl = expiryLabel(expIn);
   const targetId = batchIdIn || batchDocId(productId, batchNo);
+  await assertDateWritable(new Date(), { stockMutation: true });
 
   await db.runTransaction(async (tx) => {
     const pRef = db.doc(`products/${productId}`);

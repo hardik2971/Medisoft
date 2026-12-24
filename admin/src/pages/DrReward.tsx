@@ -9,6 +9,7 @@ import { Badge, ChartCard, Drawer, Empty, ErrorBox, KV, PageHeader, StatCard, To
 import { db } from "../firebase";
 import { notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
 import { downloadCsv, fmtDate, inr, inrShort, toDate } from "../lib/format";
+import { useFy } from "../lib/fy";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const monthStart = (d = new Date()) => iso(new Date(d.getFullYear(), d.getMonth(), 1));
@@ -82,10 +83,24 @@ interface DrSummaryRow extends Record<string, unknown> {
   reward: number;
 }
 
+interface DrYearEndRow extends Record<string, unknown> {
+  drId: string;
+  drName: string;
+  drArea: string;
+  openingPayable: number;
+  openingAdvance: number;
+  fyEarned: number;
+  advCut: number;
+  fySettled: number;
+  closingPayable: number;
+  closingAdvance: number;
+}
+
 export default function DrReward() {
+  const { selectedFy, isClosedView } = useFy();
   const [from, setFrom] = useState(() => monthStart());
   const [to, setTo] = useState(() => iso(new Date()));
-  const [view, setView] = useState<"pair" | "doctor">("pair");
+  const [view, setView] = useState<"pair" | "doctor" | "yearend">("pair");
   const [drFilter, setDrFilter] = useState("");
   const [mrFilter, setMrFilter] = useState("");
   const [billedOnly, setBilledOnly] = useState(true);
@@ -100,11 +115,115 @@ export default function DrReward() {
   const [toast, setToast] = useState<string | null>(null);
 
   const ordersQ = useRange("orders", "createdAt", from, to);
+  const fyOrdersQ = useRange("orders", "createdAt", selectedFy.startKey, selectedFy.endKey);
   const doctorsQ = useCollection("doctors");
   const partiesQ = useCollection("parties");
   const rulesQ = useCollection("doctorCommissions");
   const productsQ = useCollection("products");
   const usersQ = useCollection("users");
+  const yeDrBalQ = useCollection("yearEndDoctorBalances");
+  const settlementsQ = useCollection("doctorSettlements");
+
+  const yearEndRows = useMemo<DrYearEndRow[]>(() => {
+    const snapMap = new Map((yeDrBalQ.data ?? []).filter((d) => d.fyCode === selectedFy.code).map((d) => [String(d.doctorId), d]));
+    if (isClosedView && snapMap.size > 0) {
+      return [...snapMap.values()].map((d) => ({
+        drId: String(d.doctorId),
+        drName: String(d.doctorName),
+        drArea: String(d.areaName || ""),
+        openingPayable: 0,
+        openingAdvance: 0,
+        fyEarned: Number(d.totalEarned) || 0,
+        advCut: Number(d.totalAdvanceCut) || 0,
+        fySettled: Number(d.totalSettled) || 0,
+        closingPayable: Number(d.closingPayable) || 0,
+        closingAdvance: Number(d.closingAdvanceBalance) || 0,
+      }));
+    }
+
+    const prevMap = new Map((yeDrBalQ.data ?? []).filter((d) => d.fyCode === selectedFy.prevFyCode).map((d) => [String(d.doctorId), d]));
+    const drMap = new Map((doctorsQ.data ?? []).map((d) => [d.id, d]));
+    const partyMap = new Map((partiesQ.data ?? []).map((p) => [p.id, p]));
+    const partyToDrs = new Map<string, Set<string>>();
+    const link = (drId: string, pid: string) => {
+      if (!drId || !pid || !drMap.has(drId) || !partyMap.has(pid)) return;
+      const set = partyToDrs.get(pid) ?? new Set<string>();
+      set.add(drId);
+      partyToDrs.set(pid, set);
+    };
+    (doctorsQ.data ?? []).forEach((d) => {
+      if (d.relatedPartyId) link(d.id, String(d.relatedPartyId));
+      if (Array.isArray(d.relatedPartyIds)) d.relatedPartyIds.forEach((pid: string) => link(d.id, String(pid)));
+    });
+    (partiesQ.data ?? []).forEach((p) => { if (p.relatedDoctorId) link(String(p.relatedDoctorId), p.id); });
+
+    const ruleMap = new Map<string, number>();
+    (rulesQ.data ?? []).forEach((r) => {
+      const k = `${r.drCode || r.doctorId}|${r.partyId}|${r.productId}`;
+      ruleMap.set(k, Number(r.pct ?? r.commissionPct) || 0);
+    });
+
+    const earnedByDr = new Map<string, number>();
+    (fyOrdersQ.data ?? []).forEach((o) => {
+      if (o.status === "cancelled" || (!SOLD_STATUSES.has(String(o.status)) && !o.isReturn)) return;
+      const linked = partyToDrs.get(String(o.partyId));
+      if (!linked?.size) return;
+      const sign = o.isReturn ? -1 : 1;
+      for (const drId of linked) {
+        const dr = drMap.get(drId);
+        if (!dr) continue;
+        let inc = 0;
+        for (const it of (o.items ?? []) as Array<Record<string, unknown>>) {
+          const lt = sign * (Number(it.taxable) || 0);
+          const pct = ruleMap.get(`${drId}|${o.partyId}|${it.productId}`) ?? (Number(dr.commissionPct) || 0);
+          inc += (lt * pct) / 100;
+        }
+        earnedByDr.set(drId, r2((earnedByDr.get(drId) ?? 0) + inc));
+      }
+    });
+
+    const settledByDr = new Map<string, number>();
+    const advGivenByDr = new Map<string, number>();
+    (settlementsQ.data ?? []).forEach((s) => {
+      const dk = String(s.dateKey || "");
+      const inFy = s.fyCode ? s.fyCode === selectedFy.code : (!dk || (dk >= selectedFy.startKey && dk <= selectedFy.endKey));
+      if (!inFy) return;
+      const drId = String(s.doctorId);
+      const amt = Number(s.amount) || 0;
+      if (s.type === "advance") advGivenByDr.set(drId, r2((advGivenByDr.get(drId) ?? 0) + amt));
+      else settledByDr.set(drId, r2((settledByDr.get(drId) ?? 0) + amt));
+    });
+
+    const allIds = new Set([...prevMap.keys(), ...earnedByDr.keys(), ...settledByDr.keys(), ...advGivenByDr.keys()]);
+    return [...allIds]
+      .filter((id) => drMap.has(id))
+      .map((drId) => {
+        const dr = drMap.get(drId)!;
+        const prev = prevMap.get(drId);
+        const openingPayable = Number(prev?.closingPayable ?? 0);
+        const openingAdvance = Number(prev?.closingAdvanceBalance ?? 0);
+        const fyEarned = earnedByDr.get(drId) ?? 0;
+        const fySettled = settledByDr.get(drId) ?? 0;
+        const advAvail = r2(openingAdvance + (advGivenByDr.get(drId) ?? 0));
+        const grossDue = r2(Math.max(0, openingPayable + fyEarned - fySettled));
+        const advCut = r2(Math.min(grossDue, advAvail));
+        const closingPayable = r2(Math.max(0, grossDue - advCut));
+        const closingAdvance = r2(Math.max(0, advAvail - advCut));
+        return {
+          drId,
+          drName: String(dr.name),
+          drArea: String(dr.areaName || ""),
+          openingPayable,
+          openingAdvance,
+          fyEarned,
+          advCut,
+          fySettled,
+          closingPayable,
+          closingAdvance,
+        };
+      })
+      .sort((a, b) => b.closingPayable - a.closingPayable || b.closingAdvance - a.closingAdvance || a.drName.localeCompare(b.drName));
+  }, [yeDrBalQ.data, selectedFy, isClosedView, doctorsQ.data, partiesQ.data, rulesQ.data, fyOrdersQ.data, settlementsQ.data]);
 
   const error = ordersQ.error || doctorsQ.error || partiesQ.error || rulesQ.error;
 
@@ -538,6 +657,48 @@ export default function DrReward() {
     { key: "reward", label: "Final Dr Reward", align: "right", value: (r) => r.reward, render: (r) => <b className="text-base text-emerald-600 tabular-nums">{inr(r.reward)}</b> },
   ];
 
+  const yeCols: Column<DrYearEndRow>[] = [
+    {
+      key: "drName",
+      label: "Doctor",
+      render: (r) => (
+        <div>
+          <div className="font-bold text-ink">{r.drName}</div>
+          <div className="text-xs text-muted">{r.drArea || "—"}</div>
+        </div>
+      ),
+    },
+    {
+      key: "openingPayable",
+      label: "Opening B/F",
+      align: "right",
+      value: (r) => r.openingPayable - r.openingAdvance,
+      render: (r) => (
+        <div className="flex flex-col items-end gap-0.5 text-xs">
+          {r.openingPayable > 0.01 && <Badge color="amber">Due {inr(r.openingPayable)}</Badge>}
+          {r.openingAdvance > 0.01 && <Badge color="violet">Adv {inr(r.openingAdvance)}</Badge>}
+          {r.openingPayable <= 0.01 && r.openingAdvance <= 0.01 && <span className="text-muted">—</span>}
+        </div>
+      ),
+    },
+    { key: "fyEarned", label: `${selectedFy.label} Earned`, align: "right", value: (r) => r.fyEarned, render: (r) => <span className="font-semibold tabular-nums">{inr(r.fyEarned)}</span> },
+    { key: "advCut", label: "Adv Cut", align: "right", value: (r) => r.advCut, render: (r) => <span className="font-semibold text-violet-700 tabular-nums">{r.advCut > 0 ? inr(r.advCut) : "—"}</span> },
+    { key: "fySettled", label: `Settled (${selectedFy.label})`, align: "right", value: (r) => r.fySettled, render: (r) => <span className="font-semibold text-emerald-700 tabular-nums">{r.fySettled > 0 ? inr(r.fySettled) : "—"}</span> },
+    {
+      key: "closingPayable",
+      label: "Closing Balance",
+      align: "right",
+      value: (r) => r.closingPayable - r.closingAdvance,
+      render: (r) => (
+        <div className="flex flex-col items-end gap-0.5">
+          {r.closingPayable > 0.01 && <b className="text-rose-600 tabular-nums">Payable {inr(r.closingPayable)}</b>}
+          {r.closingAdvance > 0.01 && <b className="text-violet-700 tabular-nums">Adv B/F {inr(r.closingAdvance)}</b>}
+          {r.closingPayable <= 0.01 && r.closingAdvance <= 0.01 && <Badge color="green">Settled</Badge>}
+        </div>
+      ),
+    },
+  ];
+
   const chartData = (computed?.doctorRows ?? []).filter((d) => d.reward > 0).slice(0, 10);
 
   return (
@@ -611,6 +772,7 @@ export default function DrReward() {
               <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
                 <button type="button" onClick={() => setView("pair")} className="rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-brand-700 shadow">Dr − Party</button>
                 <button type="button" onClick={() => setView("doctor")} className="rounded-lg px-3 py-1.5 text-xs font-bold text-muted">Doctor Total</button>
+                <button type="button" onClick={() => setView("yearend")} className="rounded-lg px-3 py-1.5 text-xs font-bold text-muted">Year-End Balance</button>
               </div>
               <select className="input w-auto py-1.5 text-xs" value={drFilter} onChange={(e) => setDrFilter(e.target.value)}>
                 <option value="">All doctors ({activeDoctors.length})</option>
@@ -636,7 +798,7 @@ export default function DrReward() {
             return <span className="font-semibold text-ink">Total Sales {inr(sSales)} · Final Reward <b className="text-emerald-700">{inr(sRew)}</b></span>;
           }}
         />
-      ) : (
+      ) : view === "doctor" ? (
         <DataTable
           rows={computed ? computed.doctorRows : null}
           columns={drCols}
@@ -650,6 +812,7 @@ export default function DrReward() {
               <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
                 <button type="button" onClick={() => setView("pair")} className="rounded-lg px-3 py-1.5 text-xs font-bold text-muted">Dr − Party</button>
                 <button type="button" onClick={() => setView("doctor")} className="rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-brand-700 shadow">Doctor Total</button>
+                <button type="button" onClick={() => setView("yearend")} className="rounded-lg px-3 py-1.5 text-xs font-bold text-muted">Year-End Balance</button>
               </div>
               <select className="input w-auto py-1.5 text-xs" value={mrFilter} onChange={(e) => setMrFilter(e.target.value)}>
                 <option value="">All salesmen</option>
@@ -669,6 +832,30 @@ export default function DrReward() {
             const sSales = rows.reduce((s, r) => s + r.taxableSales, 0);
             const sRew = rows.reduce((s, r) => s + r.reward, 0);
             return <span className="font-semibold text-ink">Total Sales {inr(sSales)} · Final Doctor Reward <b className="text-emerald-700">{inr(sRew)}</b></span>;
+          }}
+        />
+      ) : (
+        <DataTable
+          rows={yearEndRows}
+          columns={yeCols}
+          exportName={`doctor_yearend_balance_${selectedFy.code}`}
+          initialSort={{ key: "closingPayable", dir: "desc" }}
+          pageSize={30}
+          searchPlaceholder="Search doctor…"
+          toolbar={
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
+                <button type="button" onClick={() => setView("pair")} className="rounded-lg px-3 py-1.5 text-xs font-bold text-muted">Dr − Party</button>
+                <button type="button" onClick={() => setView("doctor")} className="rounded-lg px-3 py-1.5 text-xs font-bold text-muted">Doctor Total</button>
+                <button type="button" onClick={() => setView("yearend")} className="rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-brand-700 shadow">Year-End Balance</button>
+              </div>
+              <Badge color={isClosedView ? "gray" : "green"}>{selectedFy.label}{isClosedView ? " (Closed 🔒)" : " (Active)"}</Badge>
+            </div>
+          }
+          footer={(rows) => {
+            const sPay = rows.reduce((s, r) => s + r.closingPayable, 0);
+            const sAdv = rows.reduce((s, r) => s + r.closingAdvance, 0);
+            return <span className="font-semibold text-ink">Payable <b className="text-rose-600">{inr(sPay)}</b> · Advance B/F <b className="text-violet-700">{inr(sAdv)}</b></span>;
           }}
         />
       )}

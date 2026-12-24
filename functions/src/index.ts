@@ -24,3 +24,4 @@ export { decidePriceAlert, deletePurchase, deletePurchaseOrder, saveBatch, saveP
 export { getTargets } from "./targets";
 export { deleteDoctorSettlement, recordDoctorSettlement } from "./doctors";
 export { adjustSupplierAdvance, decidePaymentApproval, deleteBookEntry, deleteReceipt, onExpenseCreated, onExpenseDeleted, onExpenseUpdated, postBookEntry, updateBookEntry, updateReceipt } from "./books";
+export { closeYearEndAndRollover, freezeYearEndStock, getYearEndPreview, reopenFinancialYear, saveYearEndStockTally } from "./yearEnd";

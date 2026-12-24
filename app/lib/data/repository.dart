@@ -248,11 +248,11 @@ class Repo {
 
   /// Batches of one product, nearest expiry first (sorted client-side — no composite index needed).
   Stream<List<Batch>> batchesFor(String productId) =>
-      db.collection('batches').where('productId', isEqualTo: productId).snapshots().map((s) => s.docs.map(Batch.fromDoc).toList()..sort(compareExpiry));
+      db.collection('batches').where('productId', isEqualTo: productId).snapshots().map((s) => s.docs.map(Batch.fromDoc).where((b) => b.archivedInFy.isEmpty).toList()..sort(compareExpiry));
 
   /// Every batch that still has stock, nearest expiry first.
   Stream<List<Batch>> batchesInStock() =>
-      db.collection('batches').where('stock', isGreaterThan: 0).snapshots().map((s) => s.docs.map(Batch.fromDoc).toList()..sort(compareExpiry));
+      db.collection('batches').where('stock', isGreaterThan: 0).snapshots().map((s) => s.docs.map(Batch.fromDoc).where((b) => b.archivedInFy.isEmpty).toList()..sort(compareExpiry));
 
   // ---------------------------------------------------------------- Orders
   Stream<List<SalesOrder>> orders({String? mrId, String? partyId, required DateTime from, required DateTime to}) {
@@ -540,6 +540,27 @@ class Repo {
       db.collection('notifications').doc(id).update({'read': true, 'readAt': FieldValue.serverTimestamp()});
 
   // ---------------------------------------------------------------- Doctor incentives & settlements
+  Stream<List<FinancialYear>> financialYears() => db
+      .collection('financialYears')
+      .snapshots()
+      .transform(
+        StreamTransformer<QuerySnapshot<Map<String, dynamic>>, List<FinancialYear>>.fromHandlers(
+          handleData: (s, sink) => sink.add(s.docs.map(FinancialYear.fromDoc).toList()..sort((a, b) => b.startYear.compareTo(a.startYear))),
+          handleError: (_, _, sink) => sink.add(const <FinancialYear>[]),
+        ),
+      );
+
+  Stream<List<YearEndDoctorBalance>> doctorYearEndBalances(String doctorId) => db
+      .collection('yearEndDoctorBalances')
+      .where('doctorId', isEqualTo: doctorId)
+      .snapshots()
+      .transform(
+        StreamTransformer<QuerySnapshot<Map<String, dynamic>>, List<YearEndDoctorBalance>>.fromHandlers(
+          handleData: (s, sink) => sink.add(s.docs.map(YearEndDoctorBalance.fromDoc).toList()..sort((a, b) => b.fyCode.compareTo(a.fyCode))),
+          handleError: (_, _, sink) => sink.add(const <YearEndDoctorBalance>[]),
+        ),
+      );
+
   Future<List<DoctorSettlement>> doctorSettlementsInRange(DateTime from, DateTime to) async {
     try {
       final s = await db

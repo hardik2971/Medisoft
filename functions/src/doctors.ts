@@ -2,6 +2,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
 import { caller, db, HttpsError, istDayKey, num, round2, str, Timestamp, writeAuditLog } from "./common";
+import { assertDateWritable, fyCodeForDate } from "./yearEnd";
 
 interface BillAllocIn {
   orderId: string;
@@ -27,6 +28,7 @@ export const recordDoctorSettlement = onCall(async (req) => {
   const dateMs = num(d.date);
   const entryDate = dateMs > 0 ? new Date(dateMs) : new Date();
   if (Number.isNaN(entryDate.getTime())) throw new HttpsError("invalid-argument", "Invalid date.");
+  const fyCode = await assertDateWritable(entryDate);
 
   const rawAllocs = Array.isArray(d.billAllocations) ? (d.billAllocations as Array<Record<string, unknown>>) : [];
   const allocMap = new Map<string, BillAllocIn>();
@@ -51,6 +53,21 @@ export const recordDoctorSettlement = onCall(async (req) => {
   const drRef = db.doc(`doctors/${doctorId}`);
   const outRef = db.collection("doctorSettlements").doc();
   const dk = istDayKey(entryDate);
+  const allocBillSnaps = billAllocations.length
+    ? await db.getAll(...billAllocations.map((a) => db.doc(`orders/${a.orderId}`)))
+    : [];
+  const settledAgainstFys = [
+    ...new Set(
+      allocBillSnaps
+        .map((s) => {
+          if (!s.exists) return "";
+          const bd = s.data()!;
+          const bDate = (bd.billedAt as Timestamp | undefined)?.toDate?.() ?? (bd.createdAt as Timestamp | undefined)?.toDate?.();
+          return str(bd.fyCode) || (bDate ? fyCodeForDate(bDate) : "");
+        })
+        .filter((x) => x && x !== fyCode),
+    ),
+  ];
 
   await db.runTransaction(async (tx) => {
     const drSnap = await tx.get(drRef);
@@ -70,6 +87,8 @@ export const recordDoctorSettlement = onCall(async (req) => {
       date: Timestamp.fromDate(entryDate),
       dateKey: dk,
       monthKey: dk.slice(0, 7),
+      fyCode,
+      ...(settledAgainstFys.length ? { settledAgainstFy: settledAgainstFys[0], settledAgainstFys } : {}),
       billAllocations,
       createdBy: c.uid,
       createdByName: c.name,
@@ -101,6 +120,11 @@ export const deleteDoctorSettlement = onCall(async (req) => {
   if (!id) throw new HttpsError("invalid-argument", "Entry ID is required.");
 
   const ref = db.doc(`doctorSettlements/${id}`);
+  const preSnap = await ref.get();
+  if (!preSnap.exists) throw new HttpsError("not-found", "Settlement entry not found.");
+  const preDate = (preSnap.data()?.date as Timestamp | undefined)?.toDate?.() ?? new Date();
+  await assertDateWritable(preDate);
+
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists) throw new HttpsError("not-found", "Settlement entry not found.");
