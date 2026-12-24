@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
@@ -26,7 +27,8 @@ class SettleIncentiveScreen extends ConsumerStatefulWidget {
 
 class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
   late final List<DoctorBillIncentive> _orderedBills;
-  late final Map<String, DoctorBillIncentive> _byId;
+  late final List<({String key, String label, int count})> _monthOptions;
+  String? _selectedMonth;
   late final Set<String> _selected;
   late final TextEditingController _amtCtrl;
   final _refCtrl = TextEditingController();
@@ -40,6 +42,10 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
 
   double _r2(double v) => (v * 100).roundToDouble() / 100;
 
+  List<DoctorBillIncentive> get _visibleBills => _selectedMonth == null
+      ? _orderedBills
+      : _orderedBills.where((b) => monthKey(b.date) == _selectedMonth).toList();
+
   String get _drTitle {
     final n = widget.doctor.name.trim();
     return RegExp(r'^dr\.?\s', caseSensitive: false).hasMatch(n) ? n : 'Dr. $n';
@@ -52,7 +58,16 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
         final cmp = a.date.compareTo(b.date);
         return cmp != 0 ? cmp : a.order.orderNo.compareTo(b.order.orderNo);
       });
-    _byId = {for (final b in _orderedBills) b.order.id: b};
+    final monthCounts = <String, int>{};
+    for (final b in _orderedBills) {
+      final k = monthKey(b.date);
+      monthCounts[k] = (monthCounts[k] ?? 0) + 1;
+    }
+    _monthOptions = monthCounts.entries.map((e) {
+      final parts = e.key.split('-');
+      final dt = DateTime(int.parse(parts[0]), int.parse(parts[1]), 1);
+      return (key: e.key, label: DateFormat('MMM-yy').format(dt), count: e.value);
+    }).toList();
     _selected = {
       if (widget.initialBillId != null) widget.initialBillId! else for (final b in _orderedBills) b.order.id,
     };
@@ -69,15 +84,18 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
     super.dispose();
   }
 
-  double _selectedSum() => _selected.fold<double>(0, (s, id) => s + (_byId[id]?.netPayable ?? 0));
+  double _selectedSum() => _visibleBills
+      .where((b) => _selected.contains(b.order.id))
+      .fold<double>(0, (s, b) => s + b.netPayable);
 
   void _recomputeFromAmount(double entered, {required bool autoSelect}) {
+    final bills = _visibleBills;
     var rem = _r2(entered < 0 ? 0 : entered);
     _allocPreview.clear();
     _adjustedTotal = 0;
     if (autoSelect) {
       _selected.clear();
-      for (final b in _orderedBills) {
+      for (final b in bills) {
         if (rem <= 0.005) break;
         final take = rem < b.netPayable ? rem : _r2(b.netPayable);
         if (take > 0.005) {
@@ -88,7 +106,7 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
         }
       }
     } else {
-      for (final b in _orderedBills) {
+      for (final b in bills) {
         if (!_selected.contains(b.order.id) || rem <= 0.005) continue;
         final take = rem < b.netPayable ? rem : _r2(b.netPayable);
         if (take > 0.005) {
@@ -99,6 +117,19 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
       }
     }
     _excessLeft = rem > 0.005 ? rem : 0;
+  }
+
+  void _selectMonth(String? month) {
+    setState(() {
+      _selectedMonth = month;
+      final bills = _visibleBills;
+      _selected
+        ..clear()
+        ..addAll(bills.map((b) => b.order.id));
+      final sum = _selectedSum();
+      _amtCtrl.text = sum.toStringAsFixed(2);
+      _recomputeFromAmount(sum, autoSelect: true);
+    });
   }
 
   void _toggleBill(DoctorBillIncentive b) {
@@ -115,11 +146,17 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
   }
 
   void _toggleAll() {
+    final bills = _visibleBills;
     setState(() {
-      if (_selected.length == _orderedBills.length) {
-        _selected.clear();
+      final allOn = bills.isNotEmpty && bills.every((b) => _selected.contains(b.order.id));
+      if (allOn) {
+        for (final b in bills) {
+          _selected.remove(b.order.id);
+        }
       } else {
-        _selected.addAll(_orderedBills.map((b) => b.order.id));
+        for (final b in bills) {
+          _selected.add(b.order.id);
+        }
       }
       final sum = _selectedSum();
       _amtCtrl.text = sum.toStringAsFixed(2);
@@ -135,7 +172,7 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
     }
     final allocs = <Map<String, dynamic>>[];
     var rem = _r2(v);
-    for (final b in _orderedBills) {
+    for (final b in _visibleBills) {
       if (!_selected.contains(b.order.id) || rem <= 0.005) continue;
       final take = rem < b.netPayable ? rem : _r2(b.netPayable);
       if (take > 0.005) {
@@ -167,8 +204,11 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final allChecked = _selected.length == _orderedBills.length;
-    final totalDue = _orderedBills.fold<double>(0, (s, b) => s + b.netPayable);
+    final visibleBills = _visibleBills;
+    final selectedVisibleCount = visibleBills.where((b) => _selected.contains(b.order.id)).length;
+    final allChecked = visibleBills.isNotEmpty && selectedVisibleCount == visibleBills.length;
+    final totalDue = visibleBills.fold<double>(0, (s, b) => s + b.netPayable);
+    final remainingDue = _r2((totalDue - _adjustedTotal).clamp(0, double.infinity));
 
     return Scaffold(
       backgroundColor: AppColors.bg,
@@ -182,14 +222,14 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
           children: [
             Text('Settle Incentive · $_drTitle', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
             Text(
-              'Oldest to newest auto-select · Due ${inr(totalDue)} (${_orderedBills.length} bills)',
+              'Oldest to newest auto-select · Due ${inr(totalDue)} (${visibleBills.length} bills)',
               style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted, fontWeight: FontWeight.w500),
             ),
           ],
         ),
         actions: [
           TextButton(
-            onPressed: _orderedBills.isEmpty ? null : _toggleAll,
+            onPressed: visibleBills.isEmpty ? null : _toggleAll,
             child: Text(allChecked ? 'Clear' : 'Select all', style: const TextStyle(fontWeight: FontWeight.w700)),
           ),
         ],
@@ -197,6 +237,131 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
       ),
       body: Column(
         children: [
+          // Top controls: Month filter + Settlement amount
+          Container(
+            color: Colors.white,
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_monthOptions.isNotEmpty) ...[
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        ChoiceChip(
+                          label: Text('All (${_orderedBills.length})'),
+                          selected: _selectedMonth == null,
+                          onSelected: (_) => _selectMonth(null),
+                        ),
+                        const SizedBox(width: 6),
+                        ..._monthOptions.expand((m) => [
+                              ChoiceChip(
+                                label: Text('${m.label} (${m.count})'),
+                                selected: _selectedMonth == m.key,
+                                onSelected: (_) => _selectMonth(m.key),
+                              ),
+                              const SizedBox(width: 6),
+                            ]),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: TextFormField(
+                        controller: _amtCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                        decoration: const InputDecoration(
+                          labelText: 'Settlement amount',
+                          prefixIcon: Icon(Icons.currency_rupee_rounded, size: 18),
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        ),
+                        onChanged: (v) => setState(() {
+                          final parsed = double.tryParse(v.trim()) ?? 0;
+                          _recomputeFromAmount(parsed, autoSelect: true);
+                        }),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 2,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: remainingDue > 0.01 ? const Color(0xFFFFF7ED) : AppColors.primarySoft.withValues(alpha: 0.7),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: (remainingDue > 0.01 ? AppColors.warning : AppColors.primary).withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Remaining',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: remainingDue > 0.01 ? AppColors.warning : AppColors.primaryDeep,
+                              ),
+                            ),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                inr(remainingDue),
+                                maxLines: 1,
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: remainingDue > 0.01 ? AppColors.danger : AppColors.primaryDeep,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_adjustedTotal > 0 || _excessLeft > 0.01) ...[
+                  const SizedBox(height: 7),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: _excessLeft > 0.01 ? const Color(0xFFF5F3FF) : AppColors.primarySoft.withValues(alpha: 0.6),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: (_excessLeft > 0.01 ? AppColors.violet : AppColors.primary).withValues(alpha: 0.3)),
+                    ),
+                    child: Text(
+                      [
+                        'Adjusted on $selectedVisibleCount bill${selectedVisibleCount == 1 ? '' : 's'}: ${inr(_adjustedTotal)}',
+                        if (_excessLeft > 0.01) 'Excess ${inr(_excessLeft)} → Advance/Credit (cuts from future bills)',
+                      ].join(' · '),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: _excessLeft > 0.01 ? AppColors.violet : AppColors.primaryDeep,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: AppColors.line),
+
           // Table header
           Container(
             margin: const EdgeInsets.fromLTRB(14, 10, 14, 0),
@@ -236,10 +401,10 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
                 ),
               ),
               child: ListView.separated(
-                itemCount: _orderedBills.length,
+                itemCount: visibleBills.length,
                 separatorBuilder: (_, _) => const Divider(height: 1, color: AppColors.line),
                 itemBuilder: (_, idx) {
-                  final b = _orderedBills[idx];
+                  final b = visibleBills[idx];
                   final on = _selected.contains(b.order.id);
                   final alloc = _allocPreview[b.order.id] ?? 0;
                   final remDue = _r2((b.netPayable - alloc).clamp(0, double.infinity));
@@ -316,7 +481,7 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
             ),
           ),
 
-          // Docked compact settlement form
+          // Docked compact settlement mode & submit bar
           Container(
             decoration: BoxDecoration(
               color: Colors.white,
@@ -331,79 +496,15 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    LayoutBuilder(
-                      builder: (ctx, cs) {
-                        final wide = cs.maxWidth >= 560;
-                        final amtField = TextFormField(
-                          controller: _amtCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
-                          decoration: const InputDecoration(
-                            labelText: 'Settlement amount',
-                            prefixIcon: Icon(Icons.currency_rupee_rounded, size: 18),
-                            isDense: true,
-                            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                          ),
-                          onChanged: (v) => setState(() {
-                            final parsed = double.tryParse(v.trim()) ?? 0;
-                            _recomputeFromAmount(parsed, autoSelect: true);
-                          }),
-                        );
-                        final modeSeg = SegmentedButton<String>(
-                          segments: const [
-                            ButtonSegment(value: 'Cash', label: Text('Cash')),
-                            ButtonSegment(value: 'UPI', label: Text('UPI')),
-                            ButtonSegment(value: 'Bank', label: Text('Bank')),
-                          ],
-                          selected: {_mode},
-                          onSelectionChanged: (s) => setState(() => _mode = s.first),
-                        );
-
-                        if (wide) {
-                          return Row(children: [
-                            Expanded(flex: 3, child: amtField),
-                            const SizedBox(width: 10),
-                            Expanded(flex: 4, child: modeSeg),
-                          ]);
-                        }
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            amtField,
-                            const SizedBox(height: 8),
-                            modeSeg,
-                          ],
-                        );
-                      },
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(value: 'Cash', label: Text('Cash')),
+                        ButtonSegment(value: 'UPI', label: Text('UPI')),
+                        ButtonSegment(value: 'Bank', label: Text('Bank')),
+                      ],
+                      selected: {_mode},
+                      onSelectionChanged: (s) => setState(() => _mode = s.first),
                     ),
-                    if (_adjustedTotal > 0 || _excessLeft > 0.01) ...[
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: _excessLeft > 0.01 ? const Color(0xFFF5F3FF) : AppColors.primarySoft.withValues(alpha: 0.6),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: (_excessLeft > 0.01 ? AppColors.violet : AppColors.primary).withValues(alpha: 0.3)),
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                [
-                                  'Adjusted on ${_selected.length} bill${_selected.length == 1 ? '' : 's'}: ${inr(_adjustedTotal)}',
-                                  if (_excessLeft > 0.01) 'Excess ${inr(_excessLeft)} → Advance/Credit (cuts from future bills)',
-                                ].join(' · '),
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: _excessLeft > 0.01 ? AppColors.violet : AppColors.primaryDeep,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
                     const SizedBox(height: 8),
                     Row(
                       children: [

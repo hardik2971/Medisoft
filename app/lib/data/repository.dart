@@ -540,6 +540,19 @@ class Repo {
       db.collection('notifications').doc(id).update({'read': true, 'readAt': FieldValue.serverTimestamp()});
 
   // ---------------------------------------------------------------- Doctor incentives & settlements
+  Future<List<DoctorSettlement>> doctorSettlementsInRange(DateTime from, DateTime to) async {
+    try {
+      final s = await db
+          .collection('doctorSettlements')
+          .where('date', isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay(from)))
+          .where('date', isLessThanOrEqualTo: Timestamp.fromDate(endOfDay(to)))
+          .get();
+      return s.docs.map(DoctorSettlement.fromDoc).toList();
+    } catch (_) {
+      return const <DoctorSettlement>[];
+    }
+  }
+
   Stream<List<DoctorSettlement>> doctorSettlements(String doctorId) => db
       .collection('doctorSettlements')
       .where('doctorId', isEqualTo: doctorId)

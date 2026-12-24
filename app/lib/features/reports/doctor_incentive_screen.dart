@@ -8,6 +8,8 @@ import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
 
+enum _IncentiveFilter { advance, cash, pending }
+
 class DoctorIncentiveScreen extends ConsumerStatefulWidget {
   const DoctorIncentiveScreen({super.key});
 
@@ -20,8 +22,11 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
   DateTime _to = DateTime.now();
   String? _mrId;
   String _q = '';
+  _IncentiveFilter? _filter;
   final Set<String> _collapsed = {};
-  Future<Map<String, dynamic>>? _future;
+  Future<({Map<String, dynamic> report, List<DoctorSettlement> settlements})>? _future;
+
+  double _r2(double v) => (v * 100).roundToDouble() / 100;
 
   @override
   void initState() {
@@ -31,12 +36,103 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
 
   void _load() {
     final scope = ref.read(scopeMrIdProvider);
+    final repo = ref.read(repoProvider);
     setState(() {
-      _future = ref.read(repoProvider).report('doctorIncentive', from: _from, to: _to, mrId: scope ?? _mrId);
+      _future = Future.wait([
+        repo.report('doctorIncentive', from: _from, to: _to, mrId: scope ?? _mrId),
+        repo.doctorSettlementsInRange(_from, _to),
+      ]).then((res) => (
+            report: res[0] as Map<String, dynamic>,
+            settlements: res[1] as List<DoctorSettlement>,
+          ));
     });
   }
 
-  void _shareAll(List<Map> doctors) {
+  List<Map<String, dynamic>> _mergeDoctors(
+    Map<String, dynamic> report,
+    List<DoctorSettlement> settlements,
+    List<Doctor> allDoctorsMeta,
+    List<Party> allParties,
+  ) {
+    final activeMr = ref.read(scopeMrIdProvider) ?? _mrId;
+    final partyById = {for (final p in allParties) p.id: p};
+    final doctorMetaById = {for (final d in allDoctorsMeta) d.id: d};
+    Set<String>? allowedDrIds;
+    if (activeMr != null && activeMr.isNotEmpty) {
+      allowedDrIds = {};
+      for (final d in allDoctorsMeta) {
+        final partyIds = <String>{
+          if (d.relatedPartyId.isNotEmpty) d.relatedPartyId,
+          ...d.relatedPartyIds,
+        };
+        if (partyIds.any((pid) => partyById[pid]?.mrId == activeMr)) {
+          allowedDrIds.add(d.id);
+        }
+      }
+      for (final p in allParties) {
+        if (p.mrId == activeMr && p.relatedDoctorId.isNotEmpty) {
+          allowedDrIds.add(p.relatedDoctorId);
+        }
+      }
+    }
+
+    final advByDr = <String, double>{};
+    final cashByDr = <String, double>{};
+    final drMetaById = <String, DoctorSettlement>{};
+    for (final s in settlements) {
+      if (s.doctorId.isEmpty || s.amount <= 0) continue;
+      drMetaById[s.doctorId] = s;
+      if (s.isAdvance) {
+        advByDr[s.doctorId] = _r2((advByDr[s.doctorId] ?? 0) + s.amount);
+      } else {
+        cashByDr[s.doctorId] = _r2((cashByDr[s.doctorId] ?? 0) + s.amount);
+      }
+    }
+
+    final merged = <Map<String, dynamic>>[];
+    final seenIds = <String>{};
+    for (final raw in List<Map>.from(report['doctors'] ?? const [])) {
+      final d = Map<String, dynamic>.from(raw);
+      final id = '${d['drId'] ?? ''}';
+      seenIds.add(id);
+      final earned = (d['incentive'] as num?)?.toDouble() ?? 0;
+      final adv = advByDr[id] ?? 0;
+      final cash = cashByDr[id] ?? 0;
+      final pending = _r2((earned - cash - adv).clamp(0, double.infinity));
+      d['advancePaid'] = adv;
+      d['cashPaid'] = cash;
+      d['pendingCash'] = pending > 0.01 ? pending : 0.0;
+      merged.add(d);
+    }
+
+    // Include doctors who have advance or cash settlements in this range even if 0 sales in range.
+    for (final id in {...advByDr.keys, ...cashByDr.keys}) {
+      if (seenIds.contains(id)) continue;
+      if (allowedDrIds != null && !allowedDrIds.contains(id)) continue;
+      final sample = drMetaById[id]!;
+      final drMeta = doctorMetaById[id];
+      merged.add({
+        'drId': id,
+        'drName': drMeta != null && drMeta.name.isNotEmpty
+            ? drMeta.name
+            : (sample.doctorName.isNotEmpty ? sample.doctorName : 'Doctor'),
+        'drArea': drMeta?.areaName ?? '',
+        'billCount': 0,
+        'parties': const <Map>[],
+        'sales': 0.0,
+        'pct': 0.0,
+        'incentive': 0.0,
+        'products': const <Map>[],
+        'advancePaid': advByDr[id] ?? 0,
+        'cashPaid': cashByDr[id] ?? 0,
+        'pendingCash': 0.0,
+      });
+    }
+
+    return merged;
+  }
+
+  void _shareAll(List<Map<String, dynamic>> doctors) {
     final b = StringBuffer('*Doctor Incentive Report* (${fmtDate(_from)} – ${fmtDate(_to)})\n');
     double grandSales = 0;
     double grandInc = 0;
@@ -50,29 +146,25 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
       final prods = List<Map>.from(d['products'] ?? const []);
       for (final p in prods) {
         final q = (p['qty'] as num?)?.toInt() ?? 0;
-        final f = (p['free'] as num?)?.toInt() ?? 0;
         final pSales = (p['taxable'] as num?)?.toDouble() ?? 0;
-        final pct = (p['pct'] as num?)?.toDouble() ?? 0;
         final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
-        b.writeln('  • ${p['productName']}: $q${f > 0 ? '+$f' : ''} · ${inr(pSales)} @ ${pct.toStringAsFixed(1)}% = ${inr(pInc)}');
+        b.writeln('  • ${p['productName']}: $q · ${inr(pSales)} = ${inr(pInc)}');
       }
     }
     b.writeln('\nTotal Sales: ${inr(grandSales)} | Total Incentive: *${inr(grandInc)}*');
     SharePlus.instance.share(ShareParams(text: b.toString(), subject: 'Doctor Incentive Report'));
   }
 
-  void _shareOne(Map d) {
+  void _shareOne(Map<String, dynamic> d) {
     final b = StringBuffer('*${d['drName']}* Incentive (${fmtDate(_from)} – ${fmtDate(_to)})\n');
     final sales = (d['sales'] as num?)?.toDouble() ?? 0;
     final inc = (d['incentive'] as num?)?.toDouble() ?? 0;
     final prods = List<Map>.from(d['products'] ?? const []);
     for (final p in prods) {
       final q = (p['qty'] as num?)?.toInt() ?? 0;
-      final f = (p['free'] as num?)?.toInt() ?? 0;
       final pSales = (p['taxable'] as num?)?.toDouble() ?? 0;
-      final pct = (p['pct'] as num?)?.toDouble() ?? 0;
       final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
-      b.writeln('• ${p['productName']}: $q${f > 0 ? '+$f' : ''} · ${inr(pSales)} @ ${pct.toStringAsFixed(1)}% = *${inr(pInc)}*');
+      b.writeln('• ${p['productName']}: $q · ${inr(pSales)} = *${inr(pInc)}*');
     }
     b.writeln('\nTotal Sales: ${inr(sales)} | Total Incentive: *${inr(inc)}*');
     SharePlus.instance.share(ShareParams(text: b.toString(), subject: '${d['drName']} Incentive'));
@@ -82,6 +174,8 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
   Widget build(BuildContext context) {
     final me = ref.watch(currentUserProvider).valueOrNull;
     final users = me?.canSeeAll == true ? (ref.watch(usersProvider).valueOrNull ?? const <AppUser>[]) : const <AppUser>[];
+    final allDoctorsMeta = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
+    final allParties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
 
     return PremiumPage(
       title: 'Dr. Incentive',
@@ -128,7 +222,7 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
             onChanged: (v) => setState(() => _q = v.trim().toLowerCase()),
           ),
         ),
-        FutureBuilder<Map<String, dynamic>>(
+        FutureBuilder<({Map<String, dynamic> report, List<DoctorSettlement> settlements})>(
           future: _future,
           builder: (context, s) {
             if (s.connectionState != ConnectionState.done) {
@@ -144,8 +238,13 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
                 ),
               );
             }
-            final allDoctors = List<Map>.from(s.data?['doctors'] ?? const []);
-            final doctors = allDoctors.where((d) {
+            final merged = _mergeDoctors(
+              s.data?.report ?? const <String, dynamic>{},
+              s.data?.settlements ?? const <DoctorSettlement>[],
+              allDoctorsMeta,
+              allParties,
+            );
+            final searched = merged.where((d) {
               if (_q.isEmpty) return true;
               final prods = List<Map>.from(d['products'] ?? const []);
               final parties = List<Map>.from(d['parties'] ?? const []);
@@ -158,39 +257,100 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
               return haystack.contains(_q);
             }).toList();
 
-            if (doctors.isEmpty) {
-              return const SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.only(top: 32),
-                  child: EmptyState(icon: Icons.volunteer_activism_outlined, title: 'No doctor incentive data for this range'),
-                ),
-              );
-            }
+            final advCount = searched.where((d) => ((d['advancePaid'] as num?)?.toDouble() ?? 0) > 0.01).length;
+            final cashCount = searched.where((d) => ((d['cashPaid'] as num?)?.toDouble() ?? 0) > 0.01).length;
+            final pendingCount = searched.where((d) => ((d['pendingCash'] as num?)?.toDouble() ?? 0) > 0.01).length;
+
+            final doctors = searched.where((d) {
+              final adv = (d['advancePaid'] as num?)?.toDouble() ?? 0;
+              final cash = (d['cashPaid'] as num?)?.toDouble() ?? 0;
+              final pend = (d['pendingCash'] as num?)?.toDouble() ?? 0;
+              switch (_filter) {
+                case _IncentiveFilter.advance:
+                  return adv > 0.01;
+                case _IncentiveFilter.cash:
+                  return cash > 0.01;
+                case _IncentiveFilter.pending:
+                  return pend > 0.01;
+                case null:
+                  return true;
+              }
+            }).toList();
 
             final totalIncentive = doctors.fold<double>(0, (sum, d) => sum + ((d['incentive'] as num?)?.toDouble() ?? 0));
             final totalSales = doctors.fold<double>(0, (sum, d) => sum + ((d['sales'] as num?)?.toDouble() ?? 0));
-            final allCollapsed = doctors.every((d) => _collapsed.contains('${d['drId']}'));
+            final totalAdv = doctors.fold<double>(0, (sum, d) => sum + ((d['advancePaid'] as num?)?.toDouble() ?? 0));
+            final totalCash = doctors.fold<double>(0, (sum, d) => sum + ((d['cashPaid'] as num?)?.toDouble() ?? 0));
+            final totalPending = doctors.fold<double>(0, (sum, d) => sum + ((d['pendingCash'] as num?)?.toDouble() ?? 0));
+
+            final heroLabel = switch (_filter) {
+              _IncentiveFilter.advance => 'Advance payment',
+              _IncentiveFilter.cash => 'Cash payment',
+              _IncentiveFilter.pending => 'Pending cash',
+              null => 'Total doctor incentive',
+            };
+            final heroValue = switch (_filter) {
+              _IncentiveFilter.advance => totalAdv,
+              _IncentiveFilter.cash => totalCash,
+              _IncentiveFilter.pending => totalPending,
+              null => totalIncentive,
+            };
+
+            final allCollapsed = doctors.isNotEmpty && doctors.every((d) => _collapsed.contains('${d['drId']}'));
 
             return SliverList.list(children: [
+              SizedBox(
+                height: 42,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
+                    ChoiceChip(
+                      label: Text('All (${searched.length})'),
+                      selected: _filter == null,
+                      onSelected: (_) => setState(() => _filter = null),
+                    ),
+                    const SizedBox(width: 8),
+                    ChoiceChip(
+                      label: Text('Advance Payment ($advCount)'),
+                      selected: _filter == _IncentiveFilter.advance,
+                      onSelected: (sel) => setState(() => _filter = sel ? _IncentiveFilter.advance : null),
+                    ),
+                    const SizedBox(width: 8),
+                    ChoiceChip(
+                      label: Text('Cash payment ($cashCount)'),
+                      selected: _filter == _IncentiveFilter.cash,
+                      onSelected: (sel) => setState(() => _filter = sel ? _IncentiveFilter.cash : null),
+                    ),
+                    const SizedBox(width: 8),
+                    ChoiceChip(
+                      label: Text('Pending cash ($pendingCount)'),
+                      selected: _filter == _IncentiveFilter.pending,
+                      onSelected: (sel) => setState(() => _filter = sel ? _IncentiveFilter.pending : null),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                 child: Container(
                   padding: const EdgeInsets.all(18),
                   decoration: BoxDecoration(gradient: AppColors.violetGradient, borderRadius: BorderRadius.circular(24)),
                   child: Row(children: [
                     Expanded(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        const Text('Total doctor incentive', style: TextStyle(color: Colors.white70, fontSize: 12.5)),
+                        Text(heroLabel, style: const TextStyle(color: Colors.white70, fontSize: 12.5)),
                         const SizedBox(height: 2),
                         AnimatedCounter(
-                          value: totalIncentive,
+                          value: heroValue,
                           currency: true,
                           style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: Colors.white),
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          '${doctors.length} ${doctors.length == 1 ? 'doctor' : 'doctors'} · Pre-GST sales ${inr(totalSales)}',
-                          style: const TextStyle(color: Colors.white70, fontSize: 12),
+                          '${doctors.length} ${doctors.length == 1 ? 'doctor' : 'doctors'} · Sales ${inr(totalSales)} · Adv ${inrCompact(totalAdv)} · Paid ${inrCompact(totalCash)} · Pending ${inrCompact(totalPending)}',
+                          style: const TextStyle(color: Colors.white70, fontSize: 11.5),
                         ),
                       ]),
                     ),
@@ -199,34 +359,41 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
                         style: IconButton.styleFrom(backgroundColor: Colors.white24),
                         tooltip: 'Share report',
                         icon: const Icon(Icons.ios_share_rounded, color: Colors.white),
-                        onPressed: () => _shareAll(doctors),
+                        onPressed: doctors.isEmpty ? null : () => _shareAll(doctors),
                       ),
                       const SizedBox(height: 4),
-                      TextButton(
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        onPressed: () => setState(() {
-                          if (allCollapsed) {
-                            _collapsed.clear();
-                          } else {
-                            for (final d in doctors) {
-                              _collapsed.add('${d['drId']}');
+                      if (doctors.isNotEmpty)
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: () => setState(() {
+                            if (allCollapsed) {
+                              _collapsed.clear();
+                            } else {
+                              for (final d in doctors) {
+                                _collapsed.add('${d['drId']}');
+                              }
                             }
-                          }
-                        }),
-                        child: Text(allCollapsed ? 'Expand all' : 'Collapse all', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
-                      ),
+                          }),
+                          child: Text(allCollapsed ? 'Expand all' : 'Collapse all', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                        ),
                     ]),
                   ]),
                 ),
               ),
+              if (doctors.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(top: 24),
+                  child: EmptyState(icon: Icons.volunteer_activism_outlined, title: 'No doctor data matches this filter'),
+                ),
               for (final (i, d) in doctors.indexed)
                 _DoctorIncentiveCard(
                   doctor: d,
+                  filter: _filter,
                   expanded: !_collapsed.contains('${d['drId']}'),
                   onToggle: () => setState(() {
                     final id = '${d['drId']}';
@@ -250,12 +417,14 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
 class _DoctorIncentiveCard extends StatelessWidget {
   const _DoctorIncentiveCard({
     required this.doctor,
+    required this.filter,
     required this.expanded,
     required this.onToggle,
     required this.onShare,
   });
 
-  final Map doctor;
+  final Map<String, dynamic> doctor;
+  final _IncentiveFilter? filter;
   final bool expanded;
   final VoidCallback onToggle;
   final VoidCallback onShare;
@@ -266,10 +435,26 @@ class _DoctorIncentiveCard extends StatelessWidget {
     final area = '${doctor['drArea'] ?? ''}';
     final sales = (doctor['sales'] as num?)?.toDouble() ?? 0;
     final incentive = (doctor['incentive'] as num?)?.toDouble() ?? 0;
+    final adv = (doctor['advancePaid'] as num?)?.toDouble() ?? 0;
+    final cash = (doctor['cashPaid'] as num?)?.toDouble() ?? 0;
+    final pending = (doctor['pendingCash'] as num?)?.toDouble() ?? 0;
     final pct = (doctor['pct'] as num?)?.toDouble() ?? 0;
     final billCount = (doctor['billCount'] as num?)?.toInt() ?? 0;
     final parties = List<Map>.from(doctor['parties'] ?? const []);
     final products = List<Map>.from(doctor['products'] ?? const []);
+
+    final mainValue = switch (filter) {
+      _IncentiveFilter.advance => adv,
+      _IncentiveFilter.cash => cash,
+      _IncentiveFilter.pending => pending,
+      null => incentive,
+    };
+    final mainColor = switch (filter) {
+      _IncentiveFilter.advance => AppColors.violet,
+      _IncentiveFilter.cash => AppColors.primaryDeep,
+      _IncentiveFilter.pending => AppColors.danger,
+      null => incentive >= 0 ? AppColors.primaryDeep : AppColors.danger,
+    };
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -294,12 +479,8 @@ class _DoctorIncentiveCard extends StatelessWidget {
               ),
               Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                 Text(
-                  inr(incentive),
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 16,
-                    color: incentive >= 0 ? AppColors.primaryDeep : AppColors.danger,
-                  ),
+                  inr(mainValue),
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: mainColor),
                 ),
                 Text('Sales ${inrCompact(sales)} · ${pct.toStringAsFixed(1)}%', style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5)),
               ]),
@@ -313,6 +494,18 @@ class _DoctorIncentiveCard extends StatelessWidget {
               Icon(expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, color: AppColors.textMuted),
             ]),
           ),
+          if (adv > 0.01 || cash > 0.01 || pending > 0.01) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (adv > 0.01) Pill('Adv ${inr(adv)}', color: AppColors.violet, icon: Icons.payments_outlined),
+                if (cash > 0.01) Pill('Paid ${inr(cash)}', color: AppColors.primaryDeep, icon: Icons.check_circle_outline_rounded),
+                if (pending > 0.01) Pill('Pending ${inr(pending)}', color: AppColors.danger, icon: Icons.schedule_rounded),
+              ],
+            ),
+          ],
           if (expanded && products.isNotEmpty) ...[
             const Divider(height: 18),
             Container(
@@ -322,7 +515,6 @@ class _DoctorIncentiveCard extends StatelessWidget {
                 Expanded(flex: 5, child: Text('Product', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
                 Expanded(flex: 2, child: Text('Qty', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
                 Expanded(flex: 3, child: Text('Sales', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
-                Expanded(flex: 2, child: Text('%', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
                 Expanded(flex: 3, child: Text('Amount', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep))),
               ]),
             ),
@@ -332,9 +524,7 @@ class _DoctorIncentiveCard extends StatelessWidget {
               () {
                 final p = products[idx];
                 final q = (p['qty'] as num?)?.toInt() ?? 0;
-                final f = (p['free'] as num?)?.toInt() ?? 0;
                 final pSales = (p['taxable'] as num?)?.toDouble() ?? 0;
-                final pPct = (p['pct'] as num?)?.toDouble() ?? 0;
                 final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
                 return Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -342,15 +532,11 @@ class _DoctorIncentiveCard extends StatelessWidget {
                     Expanded(flex: 5, child: Text('${p['productName'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5))),
                     Expanded(
                       flex: 2,
-                      child: Text('$q${f > 0 ? '+$f' : ''}', textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                      child: Text('$q', textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
                     ),
                     Expanded(
                       flex: 3,
                       child: Text(inrCompact(pSales), textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                    ),
-                    Expanded(
-                      flex: 2,
-                      child: Text('${pPct.toStringAsFixed(1)}%', textAlign: TextAlign.right, style: const TextStyle(fontSize: 11.5, color: AppColors.violet, fontWeight: FontWeight.w700)),
                     ),
                     Expanded(
                       flex: 3,
