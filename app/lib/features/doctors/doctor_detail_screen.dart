@@ -535,32 +535,111 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
         itemCount: groups.length,
         itemBuilder: (_, i) {
           final g = groups[i];
-          final last = g.entries.isEmpty ? null : g.entries.first;
+          final rows = g.entries.take(5).toList();
           return Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: GlassCard(
               padding: const EdgeInsets.all(14),
               onTap: orderableParties.isEmpty ? null : () => _pickAndPlaceOrder(context, orderableParties, productId: g.productId),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(child: Text(g.productName, style: const TextStyle(fontWeight: FontWeight.w700))),
-                      if (orderableParties.isNotEmpty) const Icon(Icons.replay_rounded, size: 18, color: AppColors.primary),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final e in g.entries.take(5))
-                        Pill(
-                          '${fmtDateShort(e.date)} · ${e.qty}${e.free > 0 ? '+${e.free}' : ''} @ ${inr(e.rate)}',
-                          color: identical(e, last) ? AppColors.primary : AppColors.textMuted,
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: AppColors.primarySoft,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.primary.withValues(alpha: 0.25)),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            g.productName,
+                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: AppColors.primaryDeep),
+                          ),
                         ),
-                    ],
+                        if (orderableParties.isNotEmpty) const Icon(Icons.replay_rounded, size: 18, color: AppColors.primaryDeep),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppColors.line),
+                      ),
+                      child: Table(
+                        columnWidths: const {
+                          0: FlexColumnWidth(2.6),
+                          1: FlexColumnWidth(1.3),
+                          2: FlexColumnWidth(1.7),
+                        },
+                        border: TableBorder.symmetric(
+                          inside: BorderSide(color: AppColors.line.withValues(alpha: 0.7), width: 0.8),
+                        ),
+                        defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                        children: [
+                          const TableRow(
+                            decoration: BoxDecoration(color: Color(0xFFF1F5F9)),
+                            children: [
+                              Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                child: Text('Date', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.textSecondary)),
+                              ),
+                              Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                child: Text('Qty', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.textSecondary)),
+                              ),
+                              Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                child: Text('Rate', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.textSecondary)),
+                              ),
+                            ],
+                          ),
+                          for (final (idx, e) in rows.indexed)
+                            TableRow(
+                              decoration: BoxDecoration(color: idx.isEven ? Colors.white : const Color(0xFFF8FAFC)),
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(fmtDateShort(e.date), style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()])),
+                                      if (e.partyName.isNotEmpty)
+                                        Text(e.partyName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted)),
+                                    ],
+                                  ),
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  child: Text(
+                                    '${e.qty}${e.free > 0 ? '+${e.free}' : ''}',
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()]),
+                                  ),
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  child: Text(
+                                    inr(e.rate),
+                                    textAlign: TextAlign.right,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: idx == 0 ? AppColors.primaryDeep : AppColors.text,
+                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
                 ],
               ),

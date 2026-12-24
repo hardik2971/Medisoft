@@ -210,22 +210,42 @@ class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
                               ? const SizedBox(width: double.infinity)
                               : Column(children: [
                                   for (final p in groups[k]!)
-                                    Column(
-                                      children: [
-                                        ListTile(
-                                          dense: true,
-                                          title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                                          subtitle: Text('${p.areaName.isNotEmpty ? '${p.areaName} · ' : ''}Tap for bill dues', style: const TextStyle(color: AppColors.textMuted)),
-                                          onTap: () => setState(() => _expandedParties.contains(p.id) ? _expandedParties.remove(p.id) : _expandedParties.add(p.id)),
-                                          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                                            Text(inr(p.outstanding), style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.danger)),
-                                            IconButton(icon: const Icon(Icons.share_rounded, size: 18, color: AppColors.primaryDeep), tooltip: 'Share on WhatsApp', onPressed: () => sharePartyOutstanding(ref, p)),
-                                            Icon(_expandedParties.contains(p.id) ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18, color: AppColors.textMuted),
-                                          ]),
-                                        ),
-                                        if (_expandedParties.contains(p.id)) _PartyDueBillsPanel(party: p),
-                                      ],
-                                    ),
+                                    () {
+                                      final pExpanded = _expandedParties.contains(p.id);
+                                      return Column(
+                                        children: [
+                                          Container(
+                                            margin: const EdgeInsets.fromLTRB(12, 3, 12, 4),
+                                            decoration: BoxDecoration(
+                                              color: pExpanded ? AppColors.primarySoft : const Color(0xFFF1F5F9),
+                                              borderRadius: BorderRadius.circular(12),
+                                              border: Border.all(
+                                                color: pExpanded ? AppColors.primary.withValues(alpha: 0.45) : AppColors.line,
+                                              ),
+                                            ),
+                                            child: ListTile(
+                                              dense: true,
+                                              title: Text(
+                                                p.name,
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.w800,
+                                                  fontSize: 14,
+                                                  color: pExpanded ? AppColors.primaryDeep : AppColors.text,
+                                                ),
+                                              ),
+                                              subtitle: Text('${p.areaName.isNotEmpty ? '${p.areaName} · ' : ''}Tap for bill dues', style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5)),
+                                              onTap: () => setState(() => pExpanded ? _expandedParties.remove(p.id) : _expandedParties.add(p.id)),
+                                              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                                                Text(inr(p.outstanding), style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.danger)),
+                                                IconButton(icon: const Icon(Icons.share_rounded, size: 18, color: AppColors.primaryDeep), tooltip: 'Share on WhatsApp', onPressed: () => sharePartyOutstanding(ref, p)),
+                                                Icon(pExpanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18, color: AppColors.textMuted),
+                                              ]),
+                                            ),
+                                          ),
+                                          if (pExpanded) _PartyDueBillsPanel(party: p),
+                                        ],
+                                      );
+                                    }(),
                                 ]),
                         ),
                       ]),
@@ -304,38 +324,123 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                 ),
               ]),
               if (unpaid.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                for (var i = 0; i < unpaid.length; i++) ...[
-                  if (i > 0) const Divider(height: 1, color: AppColors.line),
-                  () {
-                    final u = unpaid[i];
-                    final o = u.order;
-                    return InkWell(
-                      onTap: () => context.push('/order/${o.id}'),
-                      borderRadius: BorderRadius.circular(10),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
-                        child: Row(children: [
-                          Expanded(
-                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                              Text(
-                                '${o.invoiceNo} · ${fmtDateShort(o.billedAt ?? o.createdAt)}',
-                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
-                              ),
-                              Text(
-                                'Bill ${inr(o.total)}${o.paidAmount > 0 ? ' · Paid ${inr(o.paidAmount)}' : ''}',
-                                style: const TextStyle(color: AppColors.textMuted, fontSize: 11),
-                              ),
-                            ]),
-                          ),
-                          Text(inr(u.due), style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w800, fontSize: 13)),
-                          const SizedBox(width: 4),
-                          const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.textMuted),
-                        ]),
+                const SizedBox(height: 8),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.line),
+                    ),
+                    child: Table(
+                      columnWidths: const {
+                        0: FlexColumnWidth(1.6),
+                        1: FlexColumnWidth(2.4),
+                        2: FlexColumnWidth(1.9),
+                      },
+                      border: TableBorder.symmetric(
+                        inside: BorderSide(color: AppColors.line.withValues(alpha: 0.7), width: 0.8),
                       ),
-                    );
-                  }(),
-                ],
+                      defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                      children: [
+                        TableRow(
+                          decoration: const BoxDecoration(color: AppColors.primarySoft),
+                          children: const [
+                            Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              child: Text('Date', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                            ),
+                            Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              child: Text('Bill No.', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                            ),
+                            Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              child: Text('Amount', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                            ),
+                          ],
+                        ),
+                        for (final (idx, u) in unpaid.indexed)
+                          () {
+                            final o = u.order;
+                            final dt = fmtDateShort(o.billedAt ?? o.createdAt);
+                            void openBill() => context.push('/order/${o.id}');
+                            return TableRow(
+                              decoration: BoxDecoration(color: idx.isEven ? Colors.white : const Color(0xFFF8FAFC)),
+                              children: [
+                                TableRowInkWell(
+                                  onTap: openBill,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                    child: Text(dt, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.textSecondary, fontFeatures: [FontFeature.tabularFigures()])),
+                                  ),
+                                ),
+                                TableRowInkWell(
+                                  onTap: openBill,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(o.invoiceNo, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                                        if (o.paidAmount > 0)
+                                          Text(
+                                            'Bill ${inr(o.total)} · Paid ${inr(o.paidAmount)}',
+                                            style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                TableRowInkWell(
+                                  onTap: openBill,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                    child: Row(
+                                      mainAxisAlignment: MainAxisAlignment.end,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            inr(u.due),
+                                            textAlign: TextAlign.right,
+                                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.danger, fontFeatures: [FontFeature.tabularFigures()]),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 2),
+                                        const Icon(Icons.chevron_right_rounded, size: 15, color: AppColors.textMuted),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            );
+                          }(),
+                        if (unpaid.length > 1)
+                          TableRow(
+                            decoration: BoxDecoration(color: AppColors.primarySoft.withValues(alpha: 0.65)),
+                            children: [
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                child: Text('Total', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                child: Text('${unpaid.length} bills', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.primaryDeep)),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                child: Text(
+                                  inr(unpaid.fold<double>(0, (s, u) => s + u.due)),
+                                  textAlign: TextAlign.right,
+                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w900, color: AppColors.primaryDeep, fontFeatures: [FontFeature.tabularFigures()]),
+                                ),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ],
           );

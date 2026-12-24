@@ -32,6 +32,13 @@ const fmtDateParts = (d: Date, utc = false) => {
   return `${dd}/${mm}/${yy}`;
 };
 
+const inr2Fmt = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const fmtDateDash = (v: unknown) => {
+  const d = toDate(v as TsLike);
+  if (!d) return "—";
+  return `${pad2(d.getDate())}-${pad2(d.getMonth() + 1)}-${d.getFullYear()}`;
+};
+
 export const fmtDate = (v: TsLike) => {
   const d = toDate(v);
   return d ? fmtDateParts(d) : "—";
@@ -341,4 +348,43 @@ export function buildInvoiceWhatsAppText(opts: {
     "Thank you for your business!",
   ];
   return lines.filter(Boolean).join("\n");
+}
+
+export function buildOutstandingWhatsAppText(opts: {
+  partyName: string;
+  outstanding: number;
+  bills?: Array<{ billNo: string; date?: unknown; due: number }>;
+}) {
+  const bal = inr2Fmt.format(Math.max(0, opts.outstanding));
+  const lines: string[] = [
+    "...OUTSTANDING PAYMENT REMINDER...",
+    "",
+    `Dear ${opts.partyName},`,
+    "",
+    `Your total Outstanding Balance as of ${fmtDateDash(new Date())} is ${bal}`,
+  ];
+  const bills = opts.bills ?? [];
+  if (bills.length > 0) {
+    lines.push("", "Pending Bills:");
+    for (const b of bills) {
+      const dueStr = Number.isInteger(b.due) ? b.due.toFixed(1) : b.due.toFixed(2);
+      lines.push("-------------*-------------");
+      lines.push(`Invoice No : ${b.billNo}`);
+      lines.push(`Date : ${fmtDateDash(b.date)}`);
+      lines.push(`Due Amount : ${dueStr}`);
+    }
+    lines.push("-------------*-------------");
+  }
+  lines.push(
+    "",
+    `Total pending Amount: ${bal} rs.`,
+    "",
+    "We kindly request you to clear the pending amount at the earliest.",
+    "",
+    "Thank you for your continued support.",
+    "",
+    "Regards,",
+    "Mediport Pharma Pvt Ltd",
+  );
+  return lines.join("\n");
 }

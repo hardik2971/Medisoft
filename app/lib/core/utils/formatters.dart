@@ -6,6 +6,7 @@ final _inr0 = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigit
 String inr(num v) => _inr.format(v);
 String inrCompact(num v) => _inr0.format(v);
 String fmtDate(DateTime? d) => d == null ? '-' : DateFormat('dd/MM/yy').format(d);
+String fmtDateDash(DateTime? d) => d == null ? '-' : DateFormat('dd-MM-yyyy').format(d);
 String fmtDateShort(DateTime? d) => d == null ? '-' : DateFormat('dd/MM/yy').format(d);
 String fmtTime(DateTime? d) => d == null ? '-' : DateFormat('hh:mm a').format(d);
 String fmtDateTime(DateTime? d) => d == null ? '-' : DateFormat('dd/MM/yy, hh:mm a').format(d);

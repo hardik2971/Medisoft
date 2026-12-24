@@ -14,7 +14,7 @@ import { OrderDetailDrawer } from "../components/OrderDetailDrawer";
 import { Avatar, Badge, Card, Drawer, ErrorBox, FLOW_LABEL, Modal, PageHeader, StatCard, Toast } from "../components/ui";
 import { api, db } from "../firebase";
 import { byId, notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
-import { buildPaymentWhatsAppText, fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, num, toDate, whatsappUrl } from "../lib/format";
+import { buildOutstandingWhatsAppText, buildPaymentWhatsAppText, fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, num, toDate, whatsappUrl } from "../lib/format";
 import { printInvoice, printInvoices, shareInvoicePdf } from "../lib/invoice";
 import { deleteOrderDraft, loadOrderDrafts, type OrderDraft } from "../lib/orderDrafts";
 
@@ -1683,6 +1683,28 @@ export function Outstanding() {
   const daysSince = (p: Doc) => { const d = toDate(p.lastOrderAt); return d ? Math.floor((Date.now() - d.getTime()) / 864e5) : null; };
   const rows = mr ? due.filter((p) => (p.mrName || "Unassigned") === mr) : due;
 
+  const sharePartyReminder = async (p: Doc, cachedRows?: Array<{ bill: Doc; due: number }>) => {
+    let billRows = cachedRows;
+    if (!billRows) {
+      const rows = await fetchAccountBills("party", p.id, String(p.name ?? ""), String(p.areaName ?? "")).catch(() => [] as Doc[]);
+      const dueMap = computeEffectiveBillDues(rows, new Map(), Number(p.outstanding) || 0);
+      billRows = [...rows]
+        .map((b) => ({ bill: b, due: dueMap.get(b.id)?.due ?? (Number(b.total) || 0) }))
+        .filter((x) => x.due > 0.01)
+        .reverse();
+    }
+    const text = buildOutstandingWhatsAppText({
+      partyName: String(p.name ?? ""),
+      outstanding: Number(p.outstanding) || 0,
+      bills: billRows.map((x) => ({
+        billNo: String(x.bill.billNo || `#${x.bill.orderNo}`),
+        date: x.bill.billedAt ?? x.bill.billDate ?? x.bill.createdAt,
+        due: x.due,
+      })),
+    });
+    window.open(whatsappUrl(p.mobile, text), "_blank", "noopener,noreferrer");
+  };
+
   const cols: Column<Doc>[] = [
     { key: "name", label: "Party", render: (p) => <div><div className="font-semibold">{p.name}</div><div className="text-xs text-muted">{p.mobile}</div></div> },
     { key: "areaName", label: "Area" },
@@ -1692,6 +1714,12 @@ export function Outstanding() {
       render: (p) => { const d = daysSince(p); return d == null ? "—" : <Badge color={d > 90 ? "red" : d > 45 ? "amber" : "green"}>{d} d</Badge>; } },
     { key: "creditLimit", label: "Credit limit", align: "right", value: (p) => Number(p.creditLimit) || 0, render: (p) => (p.creditLimit ? inr(p.creditLimit) : "—") },
     { key: "outstanding", label: "Outstanding", align: "right", value: (p) => Number(p.outstanding), render: (p) => <b className="text-rose-600">{inr(p.outstanding)}</b> },
+    { key: "actions", label: "", align: "right", render: (p) => (
+      <button type="button" title="Share payment reminder on WhatsApp" className="rounded-lg border border-emerald-200 p-1.5 text-emerald-700 hover:bg-emerald-50"
+        onClick={(e) => { e.stopPropagation(); sharePartyReminder(p); }}>
+        <MessageCircle className="size-3.5" />
+      </button>
+    ) },
   ];
 
   return (
@@ -1744,8 +1772,11 @@ export function Outstanding() {
                 <div className="text-xs text-muted">Pending bills</div>
                 <div className="text-lg font-extrabold">{partyBills === null ? "…" : pendingBillRows.length}</div>
               </div>
-              <div className="flex items-center justify-end">
-                <button type="button" className="btn-primary w-full" onClick={() => setPayOpen(true)}>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
+                <button type="button" className="btn-ghost border border-emerald-200 text-emerald-700 hover:bg-emerald-50" onClick={() => sharePartyReminder(selectedParty, pendingBillRows)}>
+                  <MessageCircle className="size-4" /> WhatsApp reminder
+                </button>
+                <button type="button" className="btn-primary" onClick={() => setPayOpen(true)}>
                   <HandCoins className="size-4" /> Receive payment
                 </button>
               </div>

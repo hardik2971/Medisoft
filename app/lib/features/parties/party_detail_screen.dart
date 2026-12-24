@@ -135,29 +135,106 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
             itemCount: sorted.length,
             itemBuilder: (_, i) {
               final r = sorted[i];
-                  final entries = List<Map>.from(r['entries'] ?? const []);
-                  final last = entries.isEmpty ? null : entries.first;
-                  return Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                    child: GlassCard(
-                      padding: const EdgeInsets.all(14),
-                      onTap: () => context.push('/order/new?partyId=${p.id}&productId=${r['productId']}'),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Row(children: [
-                          Expanded(child: Text('${r['productName']}', style: const TextStyle(fontWeight: FontWeight.w700))),
-                          const Icon(Icons.replay_rounded, size: 18, color: AppColors.primary),
-                        ]),
-                        const SizedBox(height: 8),
-                        Wrap(spacing: 6, runSpacing: 6, children: [
-                          for (final e in entries.take(5))
-                            Pill('${fmtDateShort((e['date'] as Timestamp?)?.toDate())} · ${e['qty']}${(e['free'] ?? 0) > 0 ? '+${e['free']}' : ''} @ ₹${e['rate']}',
-                                color: identical(e, last) ? AppColors.primary : AppColors.textMuted),
-                        ]),
+              final entries = List<Map>.from(r['entries'] ?? const []).take(5).toList();
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: GlassCard(
+                  padding: const EdgeInsets.all(14),
+                  onTap: () => context.push('/order/new?partyId=${p.id}&productId=${r['productId']}'),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: AppColors.primarySoft,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.25)),
+                      ),
+                      child: Row(children: [
+                        Expanded(child: Text('${r['productName']}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: AppColors.primaryDeep))),
+                        const Icon(Icons.replay_rounded, size: 18, color: AppColors.primaryDeep),
                       ]),
-                    ).stagger(i),
-                  );
-                },
+                    ),
+                    if (entries.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppColors.line),
+                          ),
+                          child: Table(
+                            columnWidths: const {
+                              0: FlexColumnWidth(2.2),
+                              1: FlexColumnWidth(1.4),
+                              2: FlexColumnWidth(1.8),
+                            },
+                            border: TableBorder.symmetric(
+                              inside: BorderSide(color: AppColors.line.withValues(alpha: 0.7), width: 0.8),
+                            ),
+                            defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                            children: [
+                              const TableRow(
+                                decoration: BoxDecoration(color: Color(0xFFF1F5F9)),
+                                children: [
+                                  Padding(
+                                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    child: Text('Date', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.textSecondary)),
+                                  ),
+                                  Padding(
+                                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    child: Text('Qty', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.textSecondary)),
+                                  ),
+                                  Padding(
+                                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    child: Text('Rate', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.textSecondary)),
+                                  ),
+                                ],
+                              ),
+                              for (final (idx, e) in entries.indexed)
+                                TableRow(
+                                  decoration: BoxDecoration(color: idx.isEven ? Colors.white : const Color(0xFFF8FAFC)),
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                      child: Text(
+                                        fmtDateShort((e['date'] as Timestamp?)?.toDate()),
+                                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()]),
+                                      ),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                      child: Text(
+                                        '${e['qty']}${(e['free'] ?? 0) > 0 ? '+${e['free']}' : ''}',
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()]),
+                                      ),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                      child: Text(
+                                        inr((e['rate'] as num?) ?? 0),
+                                        textAlign: TextAlign.right,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: idx == 0 ? AppColors.primaryDeep : AppColors.text,
+                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ]),
+                ).stagger(i),
               );
+            },
+          );
         },
       );
 
@@ -552,23 +629,37 @@ Future<void> shareOnWhatsApp(String text, {String mobile = '', String? subject})
   await SharePlus.instance.share(ShareParams(text: text, subject: subject));
 }
 
+String _fmtReminderDue(double due) => due == due.roundToDouble() ? due.toStringAsFixed(1) : due.toStringAsFixed(2);
+
 String buildOutstandingWhatsAppText(Party p, {List<({SalesOrder order, double due})> unpaidBills = const []}) {
+  final bal = inr(p.outstanding < 0 ? 0 : p.outstanding);
   final b = StringBuffer()
+    ..writeln('...OUTSTANDING PAYMENT REMINDER...')
+    ..writeln()
     ..writeln('Dear ${p.name},')
-    ..writeln('Your outstanding balance with Mediport Pharma Pvt. Ltd. as on ${fmtDate(DateTime.now())} is *${inr(p.outstanding)}*.');
+    ..writeln()
+    ..writeln('Your total Outstanding Balance as of ${fmtDateDash(DateTime.now())} is $bal');
   if (unpaidBills.isNotEmpty) {
     b.writeln();
-    b.writeln('*Pending Bills:*');
+    b.writeln('Pending Bills:');
     for (final u in unpaidBills) {
       final o = u.order;
-      final dt = fmtDate(o.billedAt ?? o.createdAt);
-      final isPartial = (o.total - u.due).abs() > 0.01;
-      b.writeln('• $dt · ${o.invoiceNo} — ${inr(u.due)}${isPartial ? ' (of ${inr(o.total)})' : ''}');
+      b.writeln('-------------*-------------');
+      b.writeln('Invoice No : ${o.invoiceNo}');
+      b.writeln('Date : ${fmtDateDash(o.billedAt ?? o.createdAt)}');
+      b.writeln('Due Amount : ${_fmtReminderDue(u.due)}');
     }
+    b.writeln('-------------*-------------');
   }
   b.writeln();
-  b.writeln('Kindly arrange the payment at the earliest.');
-  b.write('Thank you.');
+  b.writeln('Total pending Amount: $bal rs.');
+  b.writeln();
+  b.writeln('We kindly request you to clear the pending amount at the earliest.');
+  b.writeln();
+  b.writeln('Thank you for your continued support.');
+  b.writeln();
+  b.writeln('Regards,');
+  b.write('Mediport Pharma Pvt Ltd');
   return b.toString();
 }
 

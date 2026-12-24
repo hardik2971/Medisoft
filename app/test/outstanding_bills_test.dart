@@ -178,9 +178,12 @@ void main() {
     );
 
     final msg = buildOutstandingWhatsAppText(party, unpaidBills: [(order: b1, due: 1000), (order: b2, due: 500)]);
+    expect(msg, startsWith('...OUTSTANDING PAYMENT REMINDER...'));
     expect(msg, contains('Dear HAKEEM CHICHI SONS,'));
-    expect(msg, contains('*Pending Bills:*'));
-    expect(msg, contains('20/12/26 · SLR025 — ₹1,000.00'));
-    expect(msg, contains('22/12/26 · SLR026 — ₹500.00 (of ₹1,000.00)'));
+    expect(msg, contains('Pending Bills:\n-------------*-------------'));
+    expect(msg, contains('Invoice No : SLR025\nDate : 20-12-2026\nDue Amount : 1000.0'));
+    expect(msg, contains('Invoice No : SLR026\nDate : 22-12-2026\nDue Amount : 500.0'));
+    expect(msg, contains('Total pending Amount: ₹1,500.00 rs.'));
+    expect(msg, endsWith('Regards,\nMediport Pharma Pvt Ltd'));
   });
 }

@@ -413,6 +413,11 @@ export function BillBatchModal({ order, busy, onClose, onConfirm }: {
                                     {maxBatchAvail > 0 ? `Stock ${maxBatchAvail}` : maxBatchAvail < 0 ? `Stock ${maxBatchAvail} (Negative)` : "Out of stock (0)"}
                                   </span>
                                   {goesNegative && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">After bill: {afterStock}</span>}
+                                  {order.rateType === "retail"
+                                    ? (Number(b.ptr) > 0 ? <span>· PTR {inr(b.ptr)}</span> : null)
+                                    : order.rateType === "pts"
+                                      ? (Number(b.pts) > 0 ? <span>· PTS {inr(b.pts)}</span> : null)
+                                      : (Number(b.netRate) > 0 ? <span>· Net {inr(b.netRate)}</span> : null)}
                                   {b.mrp ? <span>· MRP {inr(b.mrp)}</span> : null}
                                 </div>
                               </div>

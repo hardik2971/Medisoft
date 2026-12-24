@@ -1841,6 +1841,18 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                       .map((b): Doc & { _avail: number; _expMs: number } => ({ ...b, _avail: (Number(b.stock) || 0) + (origAllocMap.get(b.id) ?? 0), _expMs: batchExpiryMs(b) }))
                       .sort((a, b) => a._expMs - b._expMs);
                     const pickedAllocSum = (l.alloc ?? []).reduce((s, a) => s + a.qty, 0);
+                    const batchRateSummary = (bId: string) => {
+                      const br = batchRateInfo(p, bId);
+                      const useNet = l.ptrToNet || ptrToNet || rateType === "net";
+                      const rateText = useNet
+                        ? `Net ${inr(ptrToNet || l.ptrToNet ? ptrAdjustedNet(p, bId) : br.netRate)}`
+                        : rateType === "pts"
+                          ? `PTS ${inr(br.pts)}`
+                          : rateType === "retail"
+                            ? `PTR ${inr(br.ptr)}`
+                            : [br.netRate > 0 ? `Net ${inr(br.netRate)}` : "", br.ptr > 0 ? `PTR ${inr(br.ptr)}` : ""].filter(Boolean).join(" · ");
+                      return [rateText, br.mrp > 0 ? `MRP ${inr(br.mrp)}` : ""].filter(Boolean).join(" · ");
+                    };
                     return (
                       <div className="mt-1.5 rounded-lg border border-sky-200/80 bg-sky-50/40 px-2.5 py-2">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -1852,11 +1864,14 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                               className="h-7 rounded-md border border-line bg-white px-2 text-xs font-semibold outline-none focus:border-brand-400"
                             >
                               <option value="">Auto (nearest expiry FIFO)</option>
-                              {prodBatches.map((b) => (
-                                <option key={b.id} value={b.id} disabled={b._expMs < now} style={{ color: b._avail > 0 && b._expMs >= now ? "#047857" : "#be123c" }}>
-                                  {b.batchNo} · Exp {fmtExpiry(b.expiryLabel, b.expiry)} · Avail {b._avail}{b._expMs < now ? " (Expired)" : b._avail <= 0 ? " (Out — goes negative)" : ""}
-                                </option>
-                              ))}
+                              {prodBatches.map((b) => {
+                                const rs = batchRateSummary(b.id);
+                                return (
+                                  <option key={b.id} value={b.id} disabled={b._expMs < now} style={{ color: b._avail > 0 && b._expMs >= now ? "#047857" : "#be123c" }}>
+                                    {b.batchNo} · Exp {fmtExpiry(b.expiryLabel, b.expiry)} · Avail {b._avail}{rs ? ` · ${rs}` : ""}{b._expMs < now ? " (Expired)" : b._avail <= 0 ? " (Out — goes negative)" : ""}
+                                  </option>
+                                );
+                              })}
                             </select>
                             {l.alloc && l.alloc.length > 0 && (
                               <span className="font-semibold text-emerald-700">
@@ -1888,10 +1903,11 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                               const qVal = l.alloc?.find((a) => a.batchId === b.id)?.qty ?? 0;
                               const expiredBatch = b._expMs < now;
                               const outBatch = b._avail <= 0;
+                              const rs = batchRateSummary(b.id);
                               return (
                                 <div key={b.id} className={clsx("flex items-center justify-between gap-2 rounded px-2 py-1 text-xs transition-colors focus-within:bg-emerald-100/90", expiredBatch || outBatch ? "bg-rose-50/70 text-rose-700" : "bg-white")}>
                                   <span className="truncate font-semibold">
-                                    {b.batchNo} · Exp {fmtExpiry(b.expiryLabel, b.expiry)} · <span className={expiredBatch || outBatch ? "text-rose-700" : "text-emerald-700"}>Avail {b._avail}{outBatch && !expiredBatch ? " (goes negative)" : ""}</span>
+                                    {b.batchNo} · Exp {fmtExpiry(b.expiryLabel, b.expiry)} · <span className={expiredBatch || outBatch ? "text-rose-700" : "text-emerald-700"}>Avail {b._avail}{outBatch && !expiredBatch ? " (goes negative)" : ""}</span>{rs ? <span className="text-muted"> · {rs}</span> : null}
                                   </span>
                                   <input
                                     type="number"
