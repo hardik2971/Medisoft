@@ -11,6 +11,7 @@ import '../../core/utils/formatters.dart';
 import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
+import 'doctor_incentive_ledger.dart';
 
 final _doctorVisitsProvider = StreamProvider.autoDispose.family<List<Visit>, String>((ref, id) {
   final now = DateTime.now();
@@ -83,8 +84,9 @@ class DoctorDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
-  int _tab = 0; // 0: Overview & Month Biz, 1: Product History, 2: 90d Inactive, 3: Ledger, 4: Visits
+  int _tab = 0; // 0: Overview & Month Biz, 1: Product History, 2: 90d Inactive, 3: Ledger, 4: Visits, 5: Incentive
   String _ledgerFilter = 'all'; // 'all', 'dr', 'medical'
+  final Set<String> _expandedIncBills = {};
 
   @override
   Widget build(BuildContext context) {
@@ -118,6 +120,8 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     bool canSeeOs(Party p) => sc?.canSeePartyOutstanding(p, me) ?? (mrScope == null || p.mrId.isEmpty || p.mrId == mrScope);
     final drOs = drParties.where(canSeeOs).fold<double>(0, (s, p) => s + p.outstanding);
     final medOs = medParties.where(canSeeOs).fold<double>(0, (s, p) => s + p.outstanding);
+    final settlementsAsync = ref.watch(doctorSettlementsProvider(widget.id));
+    final rulesAsync = ref.watch(doctorCommissionRulesProvider(widget.id));
     final showAnyOs = allLinkedParties.any(canSeeOs);
 
     return PremiumPage(
@@ -207,22 +211,22 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
           if (allLinkedParties.isNotEmpty)
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                 child: GlassCard(
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(10),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
                         children: [
-                          const Text('OUTSTANDING & PARTIES', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.textMuted, letterSpacing: 0.8)),
+                          const Text('OUTSTANDING & PARTIES', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: AppColors.textMuted, letterSpacing: 0.8)),
                           const Spacer(),
                           if (showAnyOs)
-                            Text('Total: ${inr(drOs + medOs)}', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: (drOs + medOs) > 0 ? AppColors.danger : AppColors.primaryDeep)),
+                            Text('Total: ${inr(drOs + medOs)}', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5, color: (drOs + medOs) > 0 ? AppColors.danger : AppColors.primaryDeep)),
                         ],
                       ),
                       if (showAnyOs) ...[
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 6),
                         Row(
                           children: [
                             Expanded(child: _osMiniBox('Dr (SELF)', drOs, AppColors.violet)),
@@ -231,26 +235,26 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                           ],
                         ),
                       ],
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
                       for (final (i, party) in allLinkedParties.indexed)
                         InkWell(
                           onTap: () => context.push('/party/${party.id}'),
                           borderRadius: BorderRadius.circular(8),
                           child: Padding(
-                            padding: EdgeInsets.only(top: i == 0 ? 2 : 6, bottom: 2),
+                            padding: EdgeInsets.only(top: i == 0 ? 2 : 4, bottom: 2),
                             child: Row(
                               children: [
                                 Pill(_isDrSelfParty(party) ? 'Dr' : 'Medical', color: _isDrSelfParty(party) ? AppColors.violet : AppColors.accent),
                                 const SizedBox(width: 8),
                                 Expanded(
-                                  child: Text(party.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                  child: Text(party.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
                                 ),
                                 if (canSeeOs(party)) ...[
                                   const SizedBox(width: 6),
                                   Text(inr(party.outstanding), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5, color: party.outstanding > 0 ? AppColors.danger : AppColors.primaryDeep)),
                                 ],
-                                const SizedBox(width: 4),
-                                const Icon(Icons.chevron_right_rounded, size: 17, color: AppColors.textMuted),
+                                const SizedBox(width: 2),
+                                const Icon(Icons.chevron_right_rounded, size: 16, color: AppColors.textMuted),
                               ],
                             ),
                           ),
@@ -264,12 +268,13 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
           // ---------------- Section Switcher
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: SegmentedButton<int>(
                   segments: const [
                     ButtonSegment(value: 0, label: Text('Month Biz')),
+                    ButtonSegment(value: 5, label: Text('Incentive')),
                     ButtonSegment(value: 1, label: Text('Prod History')),
                     ButtonSegment(value: 2, label: Text('90d Inactive')),
                     ButtonSegment(value: 3, label: Text('Ledger')),
@@ -283,6 +288,16 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
           ),
 
           if (_tab == 0) ..._buildOverviewAndMonthBiz(context, d, biz, bizAsync.isLoading),
+          if (_tab == 5)
+            ..._buildIncentiveTab(
+              context,
+              d,
+              me,
+              biz,
+              rulesAsync.valueOrNull ?? const {},
+              settlementsAsync.valueOrNull ?? const [],
+              bizAsync.isLoading || settlementsAsync.isLoading || rulesAsync.isLoading,
+            ),
           if (_tab == 1) ..._buildProductHistory(context, biz, partyById, orderableParties, bizAsync.isLoading),
           if (_tab == 2) ..._build90DayInactive(context, biz, orderableParties, bizAsync.isLoading),
           if (_tab == 3) ..._buildPartyLedger(context, biz, drIdSet, allLinkedParties, bizAsync.isLoading),
@@ -304,18 +319,17 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
   }
 
   Widget _osMiniBox(String label, double amt, Color color) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: color.withValues(alpha: 0.06),
           borderRadius: BorderRadius.circular(10),
           border: Border.all(color: color.withValues(alpha: 0.2)),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: Row(
           children: [
-            Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color)),
-            const SizedBox(height: 2),
-            Text(inr(amt), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: amt > 0 ? AppColors.danger : AppColors.primaryDeep)),
+            Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color))),
+            const Spacer(),
+            Text(inr(amt), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5, color: amt > 0 ? AppColors.danger : AppColors.primaryDeep, fontFeatures: const [FontFeature.tabularFigures()])),
           ],
         ),
       );
@@ -851,6 +865,817 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
         ClipRRect(borderRadius: BorderRadius.circular(10), child: SizedBox(height: 110, width: double.infinity, child: imgWidget)),
       ]),
     );
+  }
+
+  List<Widget> _buildIncentiveTab(
+    BuildContext context,
+    Doctor d,
+    AppUser? me,
+    _DocBizData biz,
+    Map<String, double> rules,
+    List<DoctorSettlement> settlements,
+    bool loading,
+  ) {
+    final summary = computeDoctorBillIncentives(
+      doctor: d,
+      orders: biz.orders,
+      rules: rules,
+      settlements: settlements,
+    );
+    final pendingBills = summary.bills.where((b) => !b.isReturn && b.netPayable > 0.01).toList();
+    final creditLeft = ((summary.remainingAdvance + summary.unallocatedSettlement) * 100).round() / 100;
+
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+          child: GlassCard(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final wide = constraints.maxWidth >= 540;
+                final advBtn = OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: Size(0, wide ? 34 : 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                    foregroundColor: AppColors.violet,
+                    side: BorderSide(color: AppColors.violet.withValues(alpha: 0.45)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: () => _openAdvanceSheet(context, d),
+                  icon: const Icon(Icons.payments_outlined, size: 15),
+                  label: const Text('Give Advance', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                );
+                final settleBtn = FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    minimumSize: Size(0, wide ? 34 : 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+                    backgroundColor: AppColors.primaryDeep,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: pendingBills.isEmpty ? null : () => _openSettleSheet(context, d, pendingBills),
+                  icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
+                  label: Text(pendingBills.isEmpty ? 'Settle' : 'Settle (${pendingBills.length})', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                );
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(color: AppColors.primarySoft, borderRadius: BorderRadius.circular(8)),
+                          child: const Icon(Icons.account_balance_wallet_rounded, size: 16, color: AppColors.primaryDeep),
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Bill-wise Incentive', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
+                              Text(
+                                'Default ${d.commissionPct.toStringAsFixed(1)}% · ${summary.bills.length} bills · ${creditLeft > 0.01 ? 'Credit Left ${inr(creditLeft)}' : 'Payable ${inr(summary.netPayable)}'}',
+                                style: const TextStyle(fontSize: 11, color: AppColors.textMuted, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (wide) ...[
+                          advBtn,
+                          const SizedBox(width: 8),
+                          settleBtn,
+                        ],
+                      ],
+                    ),
+                    if (creditLeft > 0.01) ...[
+                      const SizedBox(height: 7),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF5F3FF),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppColors.violet.withValues(alpha: 0.35)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.auto_fix_high_rounded, size: 15, color: AppColors.violet),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                'Advance balance ${inr(creditLeft)} active — automatically cuts from future bill compensations.',
+                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.violet),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (!wide) ...[
+                      const SizedBox(height: 7),
+                      Row(
+                        children: [
+                          Expanded(child: advBtn),
+                          const SizedBox(width: 8),
+                          Expanded(child: settleBtn),
+                        ],
+                      ),
+                    ],
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+      if (loading && summary.bills.isEmpty)
+        const SliverToBoxAdapter(child: Padding(padding: EdgeInsets.only(top: 12), child: ShimmerList(count: 3)))
+      else ...[
+        SliverToBoxAdapter(child: SectionHeader('Bill-wise Compensation (${summary.bills.length})')),
+        if (summary.bills.isEmpty)
+          const SliverToBoxAdapter(
+            child: EmptyState(
+              icon: Icons.receipt_long_outlined,
+              title: 'No billed orders yet',
+              message: 'Incentive compensation per bill appears once orders for linked parties are billed. Any given advance will auto-cut from future bills.',
+            ),
+          )
+        else
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.line),
+                  ),
+                  child: Table(
+                    columnWidths: const {
+                      0: FlexColumnWidth(2.1),
+                      1: FlexColumnWidth(1.45),
+                      2: FlexColumnWidth(1.55),
+                      3: FlexColumnWidth(1.7),
+                    },
+                    border: TableBorder.symmetric(
+                      inside: BorderSide(color: AppColors.line.withValues(alpha: 0.7), width: 0.8),
+                    ),
+                    defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                    children: [
+                      const TableRow(
+                        decoration: BoxDecoration(color: AppColors.primarySoft),
+                        children: [
+                          Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+                            child: Text('Bill / Date', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                          ),
+                          Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                            child: Text('Earned', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                          ),
+                          Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                            child: Text('Adv / Paid', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                          ),
+                          Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+                            child: Text('Balance', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                          ),
+                        ],
+                      ),
+                      for (final (idx, b) in summary.bills.indexed) ...[
+                        () {
+                          final expanded = _expandedIncBills.contains(b.order.id);
+                          final hasCut = b.advanceCut > 0.01;
+                          final hasPaid = b.settledAmount > 0.01;
+                          final cutPaidParts = <String>[
+                            if (hasCut) 'Adv -${inr(b.advanceCut)}',
+                            if (hasPaid) 'Paid ${inr(b.settledAmount)}',
+                            if (b.returnAdjusted > 0.01) 'Ret -${inr(b.returnAdjusted)}',
+                          ];
+                          void toggleExpand() => setState(() {
+                                if (expanded) {
+                                  _expandedIncBills.remove(b.order.id);
+                                } else {
+                                  _expandedIncBills.add(b.order.id);
+                                }
+                              });
+                          return TableRow(
+                            decoration: BoxDecoration(color: expanded ? const Color(0xFFF0FDF4) : (idx.isEven ? Colors.white : const Color(0xFFF8FAFC))),
+                            children: [
+                              TableRowInkWell(
+                                onTap: toggleExpand,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Flexible(
+                                            child: GestureDetector(
+                                              onTap: () => context.push('/order/${b.order.id}'),
+                                              child: Text(
+                                                b.order.invoiceNo,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep, decoration: TextDecoration.underline),
+                                              ),
+                                            ),
+                                          ),
+                                          Text(' · ${fmtDateShort(b.date)}', style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted)),
+                                          Icon(expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 15, color: AppColors.textMuted),
+                                        ],
+                                      ),
+                                      if (b.order.partyName.isNotEmpty)
+                                        Text(
+                                          '${b.order.partyName} · ${b.effectivePct.toStringAsFixed(1)}%',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 10, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+                                        )
+                                      else
+                                        Text('${b.effectivePct.toStringAsFixed(1)}%', style: const TextStyle(fontSize: 10, color: AppColors.textMuted)),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              TableRowInkWell(
+                                onTap: toggleExpand,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                  child: Text(
+                                    inr(b.earned),
+                                    textAlign: TextAlign.right,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: b.isReturn ? AppColors.danger : AppColors.text,
+                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              TableRowInkWell(
+                                onTap: toggleExpand,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                  child: cutPaidParts.isEmpty
+                                      ? const Text('—', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, color: AppColors.textMuted))
+                                      : Column(
+                                          crossAxisAlignment: CrossAxisAlignment.end,
+                                          children: [
+                                            for (final part in cutPaidParts)
+                                              Text(
+                                                part,
+                                                textAlign: TextAlign.right,
+                                                style: TextStyle(
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: part.startsWith('Adv') ? AppColors.violet : AppColors.primaryDeep,
+                                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                child: b.isReturn
+                                    ? const Text('Return', textAlign: TextAlign.right, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.danger))
+                                    : b.isSettled
+                                        ? Align(
+                                            alignment: Alignment.centerRight,
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                              decoration: BoxDecoration(
+                                                color: hasCut && !hasPaid ? const Color(0xFFF5F3FF) : AppColors.primarySoft,
+                                                borderRadius: BorderRadius.circular(8),
+                                              ),
+                                              child: Text(
+                                                hasCut && !hasPaid ? 'Adv Cut' : 'Settled',
+                                                style: TextStyle(
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: hasCut && !hasPaid ? AppColors.violet : AppColors.primaryDeep,
+                                                ),
+                                              ),
+                                            ),
+                                          )
+                                        : Wrap(
+                                            alignment: WrapAlignment.end,
+                                            crossAxisAlignment: WrapCrossAlignment.center,
+                                            spacing: 6,
+                                            runSpacing: 3,
+                                            children: [
+                                              Text(
+                                                inr(b.netPayable),
+                                                textAlign: TextAlign.right,
+                                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w900, color: AppColors.danger, fontFeatures: [FontFeature.tabularFigures()]),
+                                              ),
+                                              InkWell(
+                                                onTap: () => _openSettleSheet(context, d, pendingBills, initialBillId: b.order.id),
+                                                borderRadius: BorderRadius.circular(6),
+                                                child: Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                                  decoration: BoxDecoration(
+                                                    color: AppColors.primarySoft,
+                                                    borderRadius: BorderRadius.circular(6),
+                                                    border: Border.all(color: AppColors.primary.withValues(alpha: 0.45)),
+                                                  ),
+                                                  child: const Text('Settle', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                              ),
+                            ],
+                          );
+                        }(),
+                        if (_expandedIncBills.contains(b.order.id))
+                          TableRow(
+                            decoration: const BoxDecoration(color: Color(0xFFF8FAFC)),
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(10, 6, 4, 8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('Sale (Pre-GST): ${inr(b.taxableSales)}', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: AppColors.textSecondary)),
+                                    for (final pl in b.products)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 3),
+                                        child: Text(
+                                          '• ${pl.productName} (${pl.qty}${pl.free != 0 ? '+${pl.free}' : ''})',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(4, 6, 6, 8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    const Text('Rate%', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: AppColors.textSecondary)),
+                                    for (final pl in b.products)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 3),
+                                        child: Text('${pl.pct.toStringAsFixed(1)}%', style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted)),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const Padding(padding: EdgeInsets.all(4), child: SizedBox.shrink()),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(4, 6, 8, 8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    const Text('Inc.', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: AppColors.textSecondary)),
+                                    for (final pl in b.products)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 3),
+                                        child: Text(inr(pl.incentive), style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: AppColors.primaryDeep)),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                      ],
+                      if (summary.bills.isNotEmpty)
+                        TableRow(
+                          decoration: BoxDecoration(color: AppColors.primarySoft.withValues(alpha: 0.65)),
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              child: Text('Total (${summary.bills.length})', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                              child: Text(inr(summary.totalEarned), textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w900, color: AppColors.primaryDeep, fontFeatures: [FontFeature.tabularFigures()])),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                              child: Text(
+                                summary.totalAdvanceCut + summary.totalSettled <= 0.01
+                                    ? '—'
+                                    : [
+                                        if (summary.totalAdvanceCut > 0.01) 'Adv ${inr(summary.totalAdvanceCut)}',
+                                        if (summary.totalSettled > 0.01) 'Paid ${inr(summary.totalSettled)}',
+                                      ].join(' · '),
+                                textAlign: TextAlign.right,
+                                style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep, fontFeatures: [FontFeature.tabularFigures()]),
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              child: Text(
+                                inr(summary.netPayable),
+                                textAlign: TextAlign.right,
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: summary.netPayable > 0.01 ? AppColors.danger : AppColors.primaryDeep, fontFeatures: const [FontFeature.tabularFigures()]),
+                              ),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        SliverToBoxAdapter(child: SectionHeader('Advance & Settlement History (${settlements.length})')),
+        if (settlements.isEmpty)
+          const SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16),
+              child: Text('No advance or settlement entries recorded yet.', style: TextStyle(color: AppColors.textMuted, fontSize: 12.5)),
+            ),
+          )
+        else
+          SliverList.builder(
+            itemCount: settlements.length,
+            itemBuilder: (_, i) {
+              final s = settlements[i];
+              final isAdv = s.isAdvance;
+              final canDelete = me?.isAdmin == true || (me != null && s.createdBy == me.id);
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: GlassCard(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Pill(isAdv ? 'ADVANCE' : 'SETTLED', color: isAdv ? AppColors.violet : AppColors.primaryDeep),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('${fmtDateShort(s.date)} · ${s.mode}${s.reference.isNotEmpty ? ' · ${s.reference}' : ''}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                            if (s.note.isNotEmpty)
+                              Text(s.note, style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5)),
+                            if (s.billAllocations.isNotEmpty) ...[
+                              const SizedBox(height: 5),
+                              Wrap(
+                                spacing: 5,
+                                runSpacing: 4,
+                                children: [for (final a in s.billAllocations) Pill('${a.billNo} (${inr(a.amount)})', color: AppColors.primaryDeep)],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(inr(s.amount), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: isAdv ? AppColors.violet : AppColors.primaryDeep)),
+                          if (canDelete)
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                              tooltip: 'Delete entry',
+                              icon: const Icon(Icons.delete_outline_rounded, size: 17, color: AppColors.danger),
+                              onPressed: () => _deleteSettlement(context, s),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+      ],
+    ];
+  }
+
+  String _drTitle(Doctor d) {
+    final n = d.name.trim();
+    return RegExp(r'^dr\.?\s', caseSensitive: false).hasMatch(n) ? n : 'Dr. $n';
+  }
+
+  Future<void> _openAdvanceSheet(BuildContext context, Doctor d) async {
+    final amt = TextEditingController();
+    final note = TextEditingController();
+    final refNo = TextEditingController();
+    var mode = 'Cash';
+
+    final res = await showModalBottomSheet<({double amount, String mode, String reference, String note})>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.viewInsetsOf(ctx).bottom + 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Give Advance · ${_drTitle(d)}', style: Theme.of(ctx).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 4),
+              const Text(
+                'Advance automatically deducts from unsettled & future bill compensations.',
+                style: TextStyle(fontSize: 12.5, color: AppColors.textMuted),
+              ),
+              const SizedBox(height: 14),
+              AppField(label: 'Advance amount', controller: amt, icon: Icons.currency_rupee_rounded, keyboard: const TextInputType.numberWithOptions(decimal: true)),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'Cash', label: Text('Cash')),
+                  ButtonSegment(value: 'UPI', label: Text('UPI')),
+                  ButtonSegment(value: 'Bank', label: Text('Bank')),
+                ],
+                selected: {mode},
+                onSelectionChanged: (s) => setS(() => mode = s.first),
+              ),
+              const SizedBox(height: 12),
+              AppField(label: 'Reference (optional)', controller: refNo, icon: Icons.tag_rounded),
+              AppField(label: 'Note (optional)', controller: note, icon: Icons.notes_rounded),
+              const SizedBox(height: 12),
+              GradientButton(
+                label: 'Record Advance',
+                icon: Icons.payments_outlined,
+                onPressed: () {
+                  final v = double.tryParse(amt.text.trim()) ?? 0;
+                  if (v <= 0) {
+                    toast(ctx, 'Enter a valid advance amount', error: true);
+                    return;
+                  }
+                  Navigator.pop(ctx, (amount: v, mode: mode, reference: refNo.text.trim(), note: note.text.trim()));
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (res == null) return;
+    try {
+      await ref.read(repoProvider).recordDoctorSettlement(
+            doctorId: d.id,
+            type: 'advance',
+            amount: res.amount,
+            mode: res.mode,
+            reference: res.reference,
+            note: res.note,
+          );
+      if (context.mounted) toast(context, 'Advance ${inr(res.amount)} recorded');
+    } catch (e) {
+      if (context.mounted) toast(context, friendlyError(e), error: true);
+    }
+  }
+
+  Future<void> _openSettleSheet(
+    BuildContext context,
+    Doctor d,
+    List<DoctorBillIncentive> pendingBills, {
+    String? initialBillId,
+  }) async {
+    // Oldest -> newest order for FIFO settlement & display.
+    final orderedBills = [...pendingBills]..sort((a, b) {
+        final cmp = a.date.compareTo(b.date);
+        return cmp != 0 ? cmp : a.order.orderNo.compareTo(b.order.orderNo);
+      });
+    final selected = <String>{
+      if (initialBillId != null) initialBillId else for (final b in orderedBills) b.order.id,
+    };
+    final byId = {for (final b in orderedBills) b.order.id: b};
+    double selectedSum() => selected.fold<double>(0, (s, id) => s + (byId[id]?.netPayable ?? 0));
+
+    final amt = TextEditingController(text: selectedSum().toStringAsFixed(2));
+    final refNo = TextEditingController();
+    final note = TextEditingController();
+    var mode = 'Cash';
+
+    double r2(double v) => (v * 100).roundToDouble() / 100;
+
+    final allocPreview = <String, double>{};
+    var adjustedTotal = 0.0;
+    var excessLeft = 0.0;
+
+    void recomputeFromAmount(double entered, {required bool autoSelect}) {
+      var rem = r2(entered < 0 ? 0 : entered);
+      allocPreview.clear();
+      adjustedTotal = 0;
+      if (autoSelect) {
+        selected.clear();
+        for (final b in orderedBills) {
+          if (rem <= 0.005) break;
+          final take = rem < b.netPayable ? rem : r2(b.netPayable);
+          if (take > 0.005) {
+            selected.add(b.order.id);
+            allocPreview[b.order.id] = take;
+            adjustedTotal = r2(adjustedTotal + take);
+            rem = r2(rem - take);
+          }
+        }
+      } else {
+        for (final b in orderedBills) {
+          if (!selected.contains(b.order.id) || rem <= 0.005) continue;
+          final take = rem < b.netPayable ? rem : r2(b.netPayable);
+          if (take > 0.005) {
+            allocPreview[b.order.id] = take;
+            adjustedTotal = r2(adjustedTotal + take);
+            rem = r2(rem - take);
+          }
+        }
+      }
+      excessLeft = rem > 0.005 ? rem : 0;
+    }
+
+    recomputeFromAmount(selectedSum(), autoSelect: initialBillId == null);
+
+    final res = await showModalBottomSheet<({double amount, String mode, String reference, String note, List<Map<String, dynamic>> allocs})>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.viewInsetsOf(ctx).bottom + 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('Settle Incentive · ${_drTitle(d)}', style: Theme.of(ctx).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+                const SizedBox(height: 3),
+                const Text(
+                  'Oldest to newest bills auto-select as you enter the amount.',
+                  style: TextStyle(fontSize: 11.5, color: AppColors.textMuted),
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  constraints: const BoxConstraints(maxHeight: 220),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.line),
+                  ),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: orderedBills.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1, color: AppColors.line),
+                    itemBuilder: (_, idx) {
+                      final b = orderedBills[idx];
+                      final on = selected.contains(b.order.id);
+                      final alloc = allocPreview[b.order.id] ?? 0;
+                      final remDue = r2((b.netPayable - alloc).clamp(0, double.infinity));
+                      return CheckboxListTile(
+                        dense: true,
+                        value: on,
+                        onChanged: (v) => setS(() {
+                          if (v == true) {
+                            selected.add(b.order.id);
+                          } else {
+                            selected.remove(b.order.id);
+                          }
+                          final sum = selectedSum();
+                          amt.text = sum.toStringAsFixed(2);
+                          recomputeFromAmount(sum, autoSelect: false);
+                        }),
+                        title: Text('${b.order.invoiceNo} · ${fmtDateShort(b.date)}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Earned ${inr(b.earned)}${b.advanceCut > 0 ? ' · Adv -${inr(b.advanceCut)}' : ''}', style: const TextStyle(fontSize: 11.5)),
+                            if (alloc > 0.005)
+                              Text(
+                                'Adjust ${inr(alloc)}${remDue > 0.01 ? ' · Rem ${inr(remDue)}' : ' · Full'}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: remDue > 0.01 ? AppColors.warning : AppColors.primaryDeep,
+                                ),
+                              ),
+                          ],
+                        ),
+                        secondary: Text(inr(b.netPayable), style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.danger, fontSize: 12.5)),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 12),
+                AppField(
+                  label: 'Settlement amount',
+                  controller: amt,
+                  icon: Icons.currency_rupee_rounded,
+                  keyboard: const TextInputType.numberWithOptions(decimal: true),
+                  onChanged: (v) => setS(() {
+                    final parsed = double.tryParse(v.trim()) ?? 0;
+                    recomputeFromAmount(parsed, autoSelect: true);
+                  }),
+                ),
+                if (adjustedTotal > 0 || excessLeft > 0.01) ...[
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: excessLeft > 0.01 ? const Color(0xFFF5F3FF) : AppColors.primarySoft.withValues(alpha: 0.6),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: (excessLeft > 0.01 ? AppColors.violet : AppColors.primary).withValues(alpha: 0.3)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Adjusted on ${selected.length} bill${selected.length == 1 ? '' : 's'}: ${inr(adjustedTotal)}',
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.primaryDeep),
+                        ),
+                        if (excessLeft > 0.01)
+                          Text(
+                            'Remaining ${inr(excessLeft)} → kept as Advance/Credit & auto-cut from future bills.',
+                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.violet),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'Cash', label: Text('Cash')),
+                    ButtonSegment(value: 'UPI', label: Text('UPI')),
+                    ButtonSegment(value: 'Bank', label: Text('Bank')),
+                  ],
+                  selected: {mode},
+                  onSelectionChanged: (s) => setS(() => mode = s.first),
+                ),
+                const SizedBox(height: 12),
+                AppField(label: 'Reference (optional)', controller: refNo, icon: Icons.tag_rounded),
+                AppField(label: 'Note (optional)', controller: note, icon: Icons.notes_rounded),
+                const SizedBox(height: 12),
+                GradientButton(
+                  label: 'Record Settlement',
+                  icon: Icons.check_rounded,
+                  onPressed: () {
+                    final v = double.tryParse(amt.text.trim()) ?? 0;
+                    if (v <= 0) {
+                      toast(ctx, 'Enter a valid settlement amount', error: true);
+                      return;
+                    }
+                    final allocs = <Map<String, dynamic>>[];
+                    var rem = r2(v);
+                    for (final b in orderedBills) {
+                      if (!selected.contains(b.order.id) || rem <= 0.005) continue;
+                      final take = rem < b.netPayable ? rem : r2(b.netPayable);
+                      if (take > 0.005) {
+                        allocs.add({'orderId': b.order.id, 'billNo': b.order.invoiceNo, 'amount': take});
+                        rem = r2(rem - take);
+                      }
+                    }
+                    Navigator.pop(ctx, (amount: v, mode: mode, reference: refNo.text.trim(), note: note.text.trim(), allocs: allocs));
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (res == null) return;
+    try {
+      await ref.read(repoProvider).recordDoctorSettlement(
+            doctorId: d.id,
+            type: 'settlement',
+            amount: res.amount,
+            mode: res.mode,
+            reference: res.reference,
+            note: res.note,
+            billAllocations: res.allocs,
+          );
+      if (context.mounted) toast(context, 'Settled ${inr(res.amount)}');
+    } catch (e) {
+      if (context.mounted) toast(context, friendlyError(e), error: true);
+    }
+  }
+
+  Future<void> _deleteSettlement(BuildContext context, DoctorSettlement s) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete ${s.isAdvance ? 'advance' : 'settlement'}?'),
+        content: Text('Remove ${inr(s.amount)} recorded on ${fmtDateShort(s.date)}?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(style: TextButton.styleFrom(foregroundColor: AppColors.danger), onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await ref.read(repoProvider).deleteDoctorSettlement(s.id);
+      if (context.mounted) toast(context, 'Entry deleted');
+    } catch (e) {
+      if (context.mounted) toast(context, friendlyError(e), error: true);
+    }
   }
 }
 

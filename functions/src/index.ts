@@ -22,4 +22,5 @@ export { getDashboard, getReport } from "./reports";
 export { getAdminDashboard } from "./admin";
 export { decidePriceAlert, deletePurchase, deletePurchaseOrder, saveBatch, savePurchase, savePurchaseOrder, savePurchaseReturn } from "./purchases";
 export { getTargets } from "./targets";
+export { deleteDoctorSettlement, recordDoctorSettlement } from "./doctors";
 export { adjustSupplierAdvance, decidePaymentApproval, deleteBookEntry, deleteReceipt, onExpenseCreated, onExpenseDeleted, onExpenseUpdated, postBookEntry, updateBookEntry, updateReceipt } from "./books";

@@ -168,3 +168,15 @@ final notificationsProvider = StreamProvider.autoDispose<List<AppNotification>>(
   if (uid == null || uid.isEmpty) return Stream.value(const []);
   return guardedAuthStream(ref, () => ref.watch(repoProvider).notifications(uid), whenSignedOut: const []);
 });
+
+final doctorSettlementsProvider = StreamProvider.autoDispose.family<List<DoctorSettlement>, String>(
+  (ref, doctorId) => guardedAuthStream(
+    ref,
+    () => ref.watch(repoProvider).doctorSettlements(doctorId),
+    whenSignedOut: const [],
+  ),
+);
+
+final doctorCommissionRulesProvider = FutureProvider.autoDispose.family<Map<String, double>, String>(
+  (ref, doctorId) => ref.watch(repoProvider).doctorCommissionRules(doctorId),
+);

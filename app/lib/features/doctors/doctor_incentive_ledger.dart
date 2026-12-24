@@ -1,0 +1,249 @@
+import '../../data/models/models.dart';
+
+double _r2(double v) => (v * 100).roundToDouble() / 100;
+
+class DoctorBillProductLine {
+  final String productId;
+  final String productName;
+  final int qty;
+  final int free;
+  final double taxable;
+  final double pct;
+  final double incentive;
+
+  const DoctorBillProductLine({
+    required this.productId,
+    required this.productName,
+    required this.qty,
+    required this.free,
+    required this.taxable,
+    required this.pct,
+    required this.incentive,
+  });
+}
+
+class DoctorBillIncentive {
+  final SalesOrder order;
+  final DateTime date;
+  final double taxableSales;
+  final double earned;
+  final double settledAmount;
+  final double advanceCut;
+  final double returnAdjusted;
+  final double netPayable;
+  final double effectivePct;
+  final List<DoctorBillProductLine> products;
+
+  const DoctorBillIncentive({
+    required this.order,
+    required this.date,
+    required this.taxableSales,
+    required this.earned,
+    this.settledAmount = 0,
+    this.advanceCut = 0,
+    this.returnAdjusted = 0,
+    this.netPayable = 0,
+    this.effectivePct = 0,
+    this.products = const [],
+  });
+
+  bool get isReturn => order.isReturn || earned < 0;
+  bool get isSettled => !isReturn && netPayable <= 0.01;
+}
+
+class DoctorIncentiveSummary {
+  /// Bills ordered newest-first for UI display.
+  final List<DoctorBillIncentive> bills;
+  final double totalSales;
+  final double totalEarned;
+  final double totalAdvanceGiven;
+  final double totalAdvanceCut;
+  final double remainingAdvance;
+  final double totalSettled;
+  final double unallocatedSettlement;
+  final double netPayable;
+
+  const DoctorIncentiveSummary({
+    this.bills = const [],
+    this.totalSales = 0,
+    this.totalEarned = 0,
+    this.totalAdvanceGiven = 0,
+    this.totalAdvanceCut = 0,
+    this.remainingAdvance = 0,
+    this.totalSettled = 0,
+    this.unallocatedSettlement = 0,
+    this.netPayable = 0,
+  });
+}
+
+/// Computes bill-wise doctor incentive compensation and automatically cuts any given advance FIFO
+/// from unsettled / future bills chronologically.
+DoctorIncentiveSummary computeDoctorBillIncentives({
+  required Doctor doctor,
+  required List<SalesOrder> orders,
+  required Map<String, double> rules,
+  required List<DoctorSettlement> settlements,
+}) {
+  final relevant = orders
+      .where((o) => o.status != OrderStatus.cancelled && (o.status.isSold || o.isReturn))
+      .toList()
+    ..sort((a, b) {
+      final ad = a.billedAt ?? a.createdAt;
+      final bd = b.billedAt ?? b.createdAt;
+      final cmp = ad.compareTo(bd);
+      return cmp != 0 ? cmp : a.orderNo.compareTo(b.orderNo);
+    });
+
+  final baseBills = <DoctorBillIncentive>[];
+  var totalSales = 0.0;
+  var totalEarned = 0.0;
+
+  for (final o in relevant) {
+    final sign = o.isReturn ? -1.0 : 1.0;
+    var billTaxable = 0.0;
+    var billEarned = 0.0;
+    final prodLines = <DoctorBillProductLine>[];
+
+    for (final it in o.items) {
+      final lineTaxable = sign * it.taxable;
+      final pct = rules['${o.partyId}|${it.productId}'] ?? doctor.commissionPct;
+      final lineInc = lineTaxable * pct / 100;
+      billTaxable += lineTaxable;
+      billEarned += lineInc;
+      prodLines.add(DoctorBillProductLine(
+        productId: it.productId,
+        productName: it.productName.isEmpty ? it.productId : it.productName,
+        qty: (o.isReturn ? -1 : 1) * it.qty.abs(),
+        free: (o.isReturn ? -1 : 1) * it.free.abs(),
+        taxable: _r2(lineTaxable),
+        pct: pct,
+        incentive: _r2(lineInc),
+      ));
+    }
+
+    final bt = _r2(billTaxable);
+    final be = _r2(billEarned);
+    totalSales = _r2(totalSales + bt);
+    totalEarned = _r2(totalEarned + be);
+    final effPct = bt.abs() > 0.01 ? _r2((be / bt) * 100) : doctor.commissionPct;
+
+    baseBills.add(DoctorBillIncentive(
+      order: o,
+      date: o.billedAt ?? o.createdAt,
+      taxableSales: bt,
+      earned: be,
+      effectivePct: effPct,
+      products: prodLines,
+    ));
+  }
+
+  // Separate explicit bill settlements, unallocated settlements, and advances (oldest first).
+  final sortedEntries = [...settlements]..sort((a, b) => a.date.compareTo(b.date));
+  final explicitByBill = <String, double>{};
+  var unallocSettlePool = 0.0;
+  var totalSettled = 0.0;
+  var totalAdvanceGiven = 0.0;
+
+  for (final s in sortedEntries) {
+    if (s.amount <= 0) continue;
+    if (s.isAdvance) {
+      totalAdvanceGiven = _r2(totalAdvanceGiven + s.amount);
+    } else {
+      totalSettled = _r2(totalSettled + s.amount);
+      var allocatedOnBills = 0.0;
+      for (final a in s.billAllocations) {
+        if (a.orderId.isEmpty || a.amount <= 0) continue;
+        explicitByBill[a.orderId] = _r2((explicitByBill[a.orderId] ?? 0) + a.amount);
+        allocatedOnBills = _r2(allocatedOnBills + a.amount);
+      }
+      final leftover = _r2(s.amount - allocatedOnBills);
+      if (leftover > 0.01) {
+        unallocSettlePool = _r2(unallocSettlePool + leftover);
+      }
+    }
+  }
+
+  // 1) Apply explicit settlements & unallocated settlements FIFO to positive bills.
+  final settledMap = <String, double>{};
+  for (final b in baseBills) {
+    if (b.isReturn || b.earned <= 0) continue;
+    final expAmt = explicitByBill[b.order.id] ?? 0;
+    final capDirect = expAmt > b.earned ? b.earned : expAmt;
+    var used = _r2(capDirect);
+    final excessExp = _r2(expAmt - capDirect);
+    if (excessExp > 0.01) unallocSettlePool = _r2(unallocSettlePool + excessExp);
+
+    var rem = _r2(b.earned - used);
+    if (rem > 0.01 && unallocSettlePool > 0.01) {
+      final take = rem < unallocSettlePool ? rem : unallocSettlePool;
+      used = _r2(used + take);
+      unallocSettlePool = _r2(unallocSettlePool - take);
+    }
+    settledMap[b.order.id] = used;
+  }
+
+  // 2) Apply return credits FIFO against positive unsettled bills.
+  var returnPool = _r2(baseBills.where((b) => b.earned < 0).fold<double>(0, (s, b) => s + b.earned.abs()));
+  final returnAdjMap = <String, double>{};
+  for (final b in baseBills) {
+    if (b.isReturn || b.earned <= 0 || returnPool <= 0.01) continue;
+    final rem = _r2(b.earned - (settledMap[b.order.id] ?? 0));
+    if (rem <= 0.01) continue;
+    final adj = rem < returnPool ? rem : returnPool;
+    returnAdjMap[b.order.id] = _r2(adj);
+    returnPool = _r2(returnPool - adj);
+  }
+
+  // 3) Automatically cut given advances FIFO from remaining compensation on current & future bills!
+  var advancePool = totalAdvanceGiven;
+  var totalAdvanceCut = 0.0;
+  final advCutMap = <String, double>{};
+
+  for (final b in baseBills) {
+    if (b.isReturn || b.earned <= 0 || advancePool <= 0.01) continue;
+    final used = (settledMap[b.order.id] ?? 0) + (returnAdjMap[b.order.id] ?? 0);
+    final rem = _r2(b.earned - used);
+    if (rem <= 0.01) continue;
+    final cut = rem < advancePool ? rem : advancePool;
+    advCutMap[b.order.id] = _r2(cut);
+    advancePool = _r2(advancePool - cut);
+    totalAdvanceCut = _r2(totalAdvanceCut + cut);
+  }
+
+  final finalBills = <DoctorBillIncentive>[];
+  var sumNetPayable = 0.0;
+  for (final b in baseBills) {
+    final sAmt = settledMap[b.order.id] ?? 0;
+    final rAmt = returnAdjMap[b.order.id] ?? 0;
+    final aAmt = advCutMap[b.order.id] ?? 0;
+    final netDue = b.isReturn ? 0.0 : _r2((b.earned - sAmt - rAmt - aAmt).clamp(0, double.infinity));
+    sumNetPayable = _r2(sumNetPayable + netDue);
+    finalBills.add(DoctorBillIncentive(
+      order: b.order,
+      date: b.date,
+      taxableSales: b.taxableSales,
+      earned: b.earned,
+      settledAmount: sAmt,
+      advanceCut: aAmt,
+      returnAdjusted: rAmt,
+      netPayable: netDue,
+      effectivePct: b.effectivePct,
+      products: b.products,
+    ));
+  }
+
+  final displayBills = finalBills.reversed.toList();
+  final netPayableAfterExcess = _r2((sumNetPayable - returnPool).clamp(0, double.infinity));
+
+  return DoctorIncentiveSummary(
+    bills: displayBills,
+    totalSales: totalSales,
+    totalEarned: totalEarned,
+    totalAdvanceGiven: totalAdvanceGiven,
+    totalAdvanceCut: totalAdvanceCut,
+    remainingAdvance: advancePool,
+    totalSettled: totalSettled,
+    unallocatedSettlement: unallocSettlePool,
+    netPayable: netPayableAfterExcess,
+  );
+}

@@ -538,4 +538,62 @@ class Repo {
 
   Future<void> markNotificationRead(String id) =>
       db.collection('notifications').doc(id).update({'read': true, 'readAt': FieldValue.serverTimestamp()});
+
+  // ---------------------------------------------------------------- Doctor incentives & settlements
+  Stream<List<DoctorSettlement>> doctorSettlements(String doctorId) => db
+      .collection('doctorSettlements')
+      .where('doctorId', isEqualTo: doctorId)
+      .snapshots()
+      .transform(
+        StreamTransformer<QuerySnapshot<Map<String, dynamic>>, List<DoctorSettlement>>.fromHandlers(
+          handleData: (s, sink) =>
+              sink.add(s.docs.map(DoctorSettlement.fromDoc).toList()..sort((a, b) => b.date.compareTo(a.date))),
+          handleError: (_, _, sink) => sink.add(const <DoctorSettlement>[]),
+        ),
+      );
+
+  Future<Map<String, double>> doctorCommissionRules(String doctorId) async {
+    final rules = <String, double>{};
+    Future<void> loadByField(String field) async {
+      try {
+        final s = await db.collection('doctorCommissions').where(field, isEqualTo: doctorId).get();
+        for (final doc in s.docs) {
+          final r = doc.data();
+          final partyId = '${r['partyId'] ?? ''}'.trim();
+          final productId = '${r['productId'] ?? ''}'.trim();
+          final pct = r['pct'] != null ? ((r['pct'] as num?)?.toDouble() ?? 0) : ((r['commissionPct'] as num?)?.toDouble() ?? 0);
+          if (partyId.isNotEmpty && productId.isNotEmpty) {
+            rules['$partyId|$productId'] = pct;
+          }
+        }
+      } catch (_) {}
+    }
+
+    await loadByField('drCode');
+    await loadByField('doctorId');
+    return rules;
+  }
+
+  Future<Map<String, dynamic>> recordDoctorSettlement({
+    required String doctorId,
+    required String type,
+    required double amount,
+    required String mode,
+    String reference = '',
+    String note = '',
+    DateTime? date,
+    List<Map<String, dynamic>>? billAllocations,
+  }) =>
+      call('recordDoctorSettlement', {
+        'doctorId': doctorId,
+        'type': type,
+        'amount': amount,
+        'mode': mode,
+        'reference': reference,
+        'note': note,
+        if (date != null) 'date': date.millisecondsSinceEpoch,
+        if (billAllocations != null && billAllocations.isNotEmpty) 'billAllocations': billAllocations,
+      });
+
+  Future<void> deleteDoctorSettlement(String id) => call('deleteDoctorSettlement', {'id': id});
 }

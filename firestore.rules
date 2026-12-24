@@ -91,6 +91,7 @@ service cloud.firestore {
     match /counters/{id}            { allow read, write: if false; }
     match /adminCache/{id}          { allow read: if isAdmin(); allow write: if false; }
     match /doctorCommissions/{id}   { allow read: if active(); allow write: if isAdmin(); }
+    match /doctorSettlements/{id}   { allow read: if active(); allow write: if false; }
 
     // ---------- Purchase side (admin) — batches, purchase bills and price alerts are written by functions only
     match /suppliers/{id}   { allow read: if canSeeAll(); allow write: if isAdmin() && nonEmpty(request.resource.data.name); }

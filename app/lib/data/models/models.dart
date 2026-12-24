@@ -1603,3 +1603,70 @@ class AppNotification {
     );
   }
 }
+
+class DoctorBillAllocation {
+  final String orderId;
+  final String billNo;
+  final double amount;
+
+  const DoctorBillAllocation({required this.orderId, required this.billNo, required this.amount});
+
+  factory DoctorBillAllocation.fromMap(Map<String, dynamic> m) => DoctorBillAllocation(
+        orderId: _s(m['orderId']),
+        billNo: _s(m['billNo']),
+        amount: _d(m['amount']),
+      );
+
+  Map<String, dynamic> toMap() => {'orderId': orderId, 'billNo': billNo, 'amount': amount};
+}
+
+/// Recorded settlement or advance against a doctor's incentive compensation (`doctorSettlements` collection).
+class DoctorSettlement {
+  final String id;
+  final String doctorId;
+  final String doctorName;
+  final String type; // 'settlement' | 'advance'
+  final double amount;
+  final String mode;
+  final String reference;
+  final String note;
+  final DateTime date;
+  final List<DoctorBillAllocation> billAllocations;
+  final String createdBy;
+  final String createdByName;
+
+  const DoctorSettlement({
+    required this.id,
+    required this.doctorId,
+    this.doctorName = '',
+    this.type = 'settlement',
+    required this.amount,
+    this.mode = 'Cash',
+    this.reference = '',
+    this.note = '',
+    required this.date,
+    this.billAllocations = const [],
+    this.createdBy = '',
+    this.createdByName = '',
+  });
+
+  bool get isAdvance => type.toLowerCase() == 'advance';
+
+  factory DoctorSettlement.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return DoctorSettlement(
+      id: d.id,
+      doctorId: _s(m['doctorId']),
+      doctorName: _s(m['doctorName']),
+      type: _s(m['type']).toLowerCase() == 'advance' ? 'advance' : 'settlement',
+      amount: _d(m['amount']),
+      mode: _s(m['mode']).isEmpty ? 'Cash' : _s(m['mode']),
+      reference: _s(m['reference']),
+      note: _s(m['note']),
+      date: _ts(m['date']) ?? _ts(m['createdAt']) ?? DateTime.now(),
+      billAllocations: ((m['billAllocations'] as List?) ?? const []).whereType<Map>().map((e) => DoctorBillAllocation.fromMap(Map<String, dynamic>.from(e))).toList(),
+      createdBy: _s(m['createdBy']),
+      createdByName: _s(m['createdByName']),
+    );
+  }
+}

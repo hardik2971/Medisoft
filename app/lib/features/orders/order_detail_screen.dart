@@ -141,75 +141,11 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
               ),
             ),
             SliverToBoxAdapter(child: SectionHeader('Items · ${o.items.length}')),
-            SliverList.builder(
-              itemCount: o.items.length,
-              itemBuilder: (_, i) {
-                final it = o.items[i];
-                final qtyLabel = it.free > 0 ? 'Qty ${it.qty} + ${it.free} free' : 'Qty ${it.qty}';
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppColors.line),
-                      boxShadow: AppColors.softShadow,
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: AppColors.primarySoft,
-                            border: Border(bottom: BorderSide(color: AppColors.primary.withValues(alpha: 0.2))),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 24,
-                                height: 24,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: AppColors.primaryDeep,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text('${i + 1}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 12)),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(it.productName, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: AppColors.text)),
-                                    if (it.packing.isNotEmpty) Text(it.packing, style: const TextStyle(color: AppColors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.w600)),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Pill(qtyLabel, color: AppColors.primaryDeep),
-                            ],
-                          ),
-                        ),
-                        if (it.batchNo.isNotEmpty || it.expiry.isNotEmpty || it.shortQty > 0)
-                          Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Wrap(
-                              spacing: 8,
-                              runSpacing: 6,
-                              children: [
-                                if (it.batchNo.isNotEmpty) _metricBox('Batch', it.batchNo, accent: AppColors.accent),
-                                if (it.expiry.isNotEmpty) _metricBox('Exp', fmtExpiry(it.expiry), accent: AppColors.violet),
-                                if (it.shortQty > 0) _metricBox('Short', '${it.shortQty}', accent: AppColors.danger),
-                              ],
-                            ),
-                          ),
-                      ],
-                    ),
-                  ).stagger(i),
-                );
-              },
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: _SingleRowItemsTable(items: o.items, deliveryOnly: true),
+              ),
             ),
           ] else ...[
             if (o.status.isSold)
@@ -240,113 +176,11 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
               ),
 
             SliverToBoxAdapter(child: SectionHeader('Items · ${o.rateType.label}${o.scheme.isNotEmpty ? ' · Scheme ${o.scheme}' : ''}')),
-            SliverList.builder(
-              itemCount: o.items.length,
-              itemBuilder: (_, i) {
-                final it = o.items[i];
-                final qtyStr = it.free > 0 ? '${it.qty} + ${it.free}f' : '${it.qty}';
-                final rateStr = '₹${it.rate == it.rate.roundToDouble() ? it.rate.toStringAsFixed(0) : it.rate.toStringAsFixed(2)}';
-                final gstStr = '${it.gstPct == it.gstPct.roundToDouble() ? it.gstPct.toStringAsFixed(0) : it.gstPct.toStringAsFixed(1)}%';
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppColors.line),
-                      boxShadow: AppColors.softShadow,
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              colors: [Color(0xFFECFDF5), Color(0xFFF0F9FF)],
-                              begin: Alignment.centerLeft,
-                              end: Alignment.centerRight,
-                            ),
-                            border: Border(bottom: BorderSide(color: AppColors.primary.withValues(alpha: 0.22))),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 24,
-                                height: 24,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: AppColors.primaryDeep,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text('${i + 1}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 12)),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(it.productName, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: AppColors.text)),
-                                    if (it.packing.isNotEmpty)
-                                      Text(it.packing, style: const TextStyle(color: AppColors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.w600)),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
-                                ),
-                                child: Text(inr(it.amount), style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13.5, color: AppColors.primaryDeep)),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.all(10),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(child: _metricBox('Qty', qtyStr)),
-                                  const SizedBox(width: 6),
-                                  Expanded(child: _metricBox('Rate', rateStr, accent: AppColors.primaryDeep)),
-                                  if (it.discPct > 0) ...[
-                                    const SizedBox(width: 6),
-                                    Expanded(child: _metricBox('Disc', '${it.discPct}%')),
-                                  ],
-                                  const SizedBox(width: 6),
-                                  Expanded(child: _metricBox('GST', gstStr)),
-                                  const SizedBox(width: 6),
-                                  Expanded(child: _metricBox('Amount', inr(it.amount), accent: AppColors.text, fill: const Color(0xFFF8FAFC))),
-                                ],
-                              ),
-                              if (it.batchNo.isNotEmpty || it.expiry.isNotEmpty || it.mrp > 0 || it.shortQty > 0) ...[
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: [
-                                    if (it.batchNo.isNotEmpty) _metricBox('Batch', it.batchNo, accent: AppColors.accent, compact: true),
-                                    if (it.expiry.isNotEmpty) _metricBox('Exp', fmtExpiry(it.expiry), accent: AppColors.violet, compact: true),
-                                    if (it.mrp > 0) _metricBox('MRP', '₹${it.mrp == it.mrp.roundToDouble() ? it.mrp.toStringAsFixed(0) : it.mrp.toStringAsFixed(2)}', compact: true),
-                                    if (it.shortQty > 0) _metricBox('Short', '${it.shortQty}', accent: AppColors.danger, compact: true),
-                                  ],
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ).stagger(i),
-                );
-              },
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: _SingleRowItemsTable(items: o.items, deliveryOnly: false),
+              ),
             ),
             SliverToBoxAdapter(
               child: Padding(
@@ -435,37 +269,6 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
       };
 
   String _fmtRoundOff(double v) => v.abs() < 0.005 ? inr(0) : '${v >= 0 ? '+' : '−'} ${inr(v.abs())}';
-
-  Widget _metricBox(String label, String value, {Color? accent, Color? fill, bool compact = false}) => Container(
-        padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 8, vertical: compact ? 5 : 7),
-        decoration: BoxDecoration(
-          color: fill ?? const Color(0xFFF8FAFC),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: (accent ?? AppColors.line).withValues(alpha: accent == null ? 1 : 0.32)),
-        ),
-        child: compact
-            ? Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('$label: ', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: AppColors.textMuted)),
-                  Text(value, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: accent ?? AppColors.text)),
-                ],
-              )
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(label.toUpperCase(), style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppColors.textMuted, letterSpacing: 0.3)),
-                  const SizedBox(height: 2),
-                  Text(
-                    value,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: accent ?? AppColors.text, fontFeatures: const [FontFeature.tabularFigures()]),
-                  ),
-                ],
-              ),
-      );
 
   TableRow _gridRow(String k, String v, {required bool shade}) => TableRow(
         decoration: BoxDecoration(color: shade ? const Color(0xFFF8FAFC) : Colors.white),
@@ -1024,6 +827,256 @@ class _BillBatchSheetState extends ConsumerState<_BillBatchSheet> {
                     ]),
           ),
         ]),
+      ),
+    );
+  }
+}
+
+class _SingleRowItemsTable extends StatelessWidget {
+  const _SingleRowItemsTable({required this.items, required this.deliveryOnly});
+  final List<OrderItem> items;
+  final bool deliveryOnly;
+
+  String _n(double v) => v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+
+  Widget _cellBox(String text, {Color? color, Color? fill, TextAlign align = TextAlign.center, bool bold = false}) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+        decoration: BoxDecoration(
+          color: fill ?? const Color(0xFFF8FAFC),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: (color ?? AppColors.line).withValues(alpha: color == null ? 1 : 0.35)),
+        ),
+        child: Text(
+          text,
+          textAlign: align,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: bold ? FontWeight.w800 : FontWeight.w700,
+            color: color ?? AppColors.text,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final hasDisc = !deliveryOnly && items.any((it) => it.discPct > 0);
+    final minW = deliveryOnly ? 580.0 : (hasDisc ? 760.0 : 700.0);
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppColors.line),
+          boxShadow: AppColors.softShadow,
+        ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final tableW = constraints.maxWidth >= minW ? constraints.maxWidth : minW;
+            final table = SizedBox(
+              width: tableW,
+              child: Table(
+                columnWidths: deliveryOnly
+                    ? const {
+                        0: FixedColumnWidth(40),
+                        1: FlexColumnWidth(2.5),
+                        2: FlexColumnWidth(1.5),
+                        3: FlexColumnWidth(2.0),
+                      }
+                    : hasDisc
+                        ? const {
+                            0: FixedColumnWidth(38),
+                            1: FlexColumnWidth(2.4),
+                            2: FlexColumnWidth(1.5),
+                            3: FlexColumnWidth(0.95),
+                            4: FlexColumnWidth(0.95),
+                            5: FlexColumnWidth(1.0),
+                            6: FlexColumnWidth(0.8),
+                            7: FlexColumnWidth(0.75),
+                            8: FlexColumnWidth(1.25),
+                          }
+                        : const {
+                            0: FixedColumnWidth(38),
+                            1: FlexColumnWidth(2.5),
+                            2: FlexColumnWidth(1.55),
+                            3: FlexColumnWidth(0.95),
+                            4: FlexColumnWidth(0.95),
+                            5: FlexColumnWidth(1.05),
+                            6: FlexColumnWidth(0.75),
+                            7: FlexColumnWidth(1.25),
+                          },
+                border: TableBorder.symmetric(
+                  inside: BorderSide(color: AppColors.line.withValues(alpha: 0.7), width: 0.8),
+                ),
+                defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                children: [
+                  TableRow(
+                    decoration: const BoxDecoration(color: AppColors.primarySoft),
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                        child: Text('#', textAlign: TextAlign.center, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                        child: Text('Product', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+                        child: Text('Batch / Exp', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                      ),
+                      if (deliveryOnly)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+                          child: Text('Qty', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                        )
+                      else ...[
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                          child: Text('MRP', textAlign: TextAlign.center, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                          child: Text('Qty', textAlign: TextAlign.center, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                          child: Text('Rate', textAlign: TextAlign.center, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                        ),
+                        if (hasDisc)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                            child: Text('Disc', textAlign: TextAlign.center, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                          ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                          child: Text('GST', textAlign: TextAlign.center, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+                          child: Text('Amount', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                        ),
+                      ],
+                    ],
+                  ),
+                  for (final (i, it) in items.indexed)
+                    TableRow(
+                      decoration: BoxDecoration(color: i.isEven ? Colors.white : const Color(0xFFF8FAFC)),
+                      children: [
+                        Container(
+                          color: AppColors.primarySoft.withValues(alpha: 0.55),
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+                          alignment: Alignment.center,
+                          child: Container(
+                            width: 22,
+                            height: 22,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(color: AppColors.primaryDeep, borderRadius: BorderRadius.circular(7)),
+                            child: Text('${i + 1}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 11)),
+                          ),
+                        ),
+                        Container(
+                          color: AppColors.primarySoft.withValues(alpha: 0.45),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                it.productName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: AppColors.text),
+                              ),
+                              if (it.packing.isNotEmpty || it.shortQty > 0)
+                                Text(
+                                  [
+                                    if (it.packing.isNotEmpty) it.packing,
+                                    if (it.shortQty > 0) 'Short ${it.shortQty}',
+                                  ].join(' · '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: it.shortQty > 0 ? AppColors.danger : AppColors.textSecondary,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                          child: (it.batchNo.isEmpty && it.expiry.isEmpty)
+                              ? const Text('—', style: TextStyle(fontSize: 11.5, color: AppColors.textMuted))
+                              : Wrap(
+                                  spacing: 4,
+                                  runSpacing: 4,
+                                  children: [
+                                    if (it.batchNo.isNotEmpty) Pill(it.batchNo, color: AppColors.accent),
+                                    if (it.expiry.isNotEmpty) Pill(fmtExpiry(it.expiry), color: AppColors.violet),
+                                  ],
+                                ),
+                        ),
+                        if (deliveryOnly)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerRight,
+                                child: Pill(it.free > 0 ? 'Qty ${it.qty} + ${it.free} free' : 'Qty ${it.qty}', color: AppColors.primaryDeep),
+                              ),
+                            ),
+                          )
+                        else ...[
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                            child: _cellBox(it.mrp > 0 ? '₹${_n(it.mrp)}' : '—'),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                            child: _cellBox(it.free > 0 ? '${it.qty}+${it.free}f' : '${it.qty}'),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                            child: _cellBox('₹${_n(it.rate)}', color: AppColors.primaryDeep, bold: true),
+                          ),
+                          if (hasDisc)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                              child: _cellBox(it.discPct > 0 ? '${_n(it.discPct)}%' : '—'),
+                            ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                            child: _cellBox('${_n(it.gstPct)}%'),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                            child: _cellBox(
+                              inr(it.amount),
+                              color: AppColors.primaryDeep,
+                              fill: AppColors.primarySoft.withValues(alpha: 0.45),
+                              align: TextAlign.right,
+                              bold: true,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                ],
+              ),
+            );
+            if (constraints.maxWidth >= minW) return table;
+            return SingleChildScrollView(scrollDirection: Axis.horizontal, child: table);
+          },
+        ),
       ),
     );
   }
