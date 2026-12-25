@@ -3,7 +3,8 @@ import { addDoc, collection, doc, getDoc, getDocs, increment, limit, orderBy, qu
 import { AnimatePresence, motion } from "framer-motion";
 import { Camera, Check, CheckCircle2, ChevronDown, FileText, History, Lock, MapPinPlus, MessageCircle, Minus, PackagePlus, Plus, Printer, Receipt, Search, ShieldBan, ShoppingBag, ShoppingCart, Stethoscope, Store, Trash2, Upload, Wallet, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { useAuth } from "../auth";
 import { api, db } from "../firebase";
@@ -146,8 +147,10 @@ export function SearchSelect({ options, value, onChange, placeholder = "Searchâ€
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const [hi, setHi] = useState(0);
+  const [rect, setRect] = useState<{ top: number; bottom: number; left: number; width: number; flipUp: boolean; maxH: number } | null>(null);
   const movedRef = useRef(false);
   const ref = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const optRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const listId = useId();
   const sel = options.find((o) => o.id === value);
@@ -157,10 +160,34 @@ export function SearchSelect({ options, value, onChange, placeholder = "Searchâ€
   }, [q, options]);
 
   useEffect(() => {
-    const h = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
+    const h = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (ref.current && !ref.current.contains(t) && (!menuRef.current || !menuRef.current.contains(t))) setOpen(false);
+    };
     document.addEventListener("mousedown", h);
     return () => document.removeEventListener("mousedown", h);
   }, []);
+
+  useLayoutEffect(() => {
+    if (!open || disabled) return;
+    const update = () => {
+      const el = ref.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const spaceBelow = Math.max(80, window.innerHeight - r.bottom - 12);
+      const spaceAbove = Math.max(80, r.top - 12);
+      const flipUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+      const maxH = Math.min(288, flipUp ? spaceAbove : spaceBelow);
+      setRect({ top: r.top, bottom: r.bottom, left: r.left, width: r.width, flipUp, maxH });
+    };
+    update();
+    window.addEventListener("scroll", update, true);
+    window.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("resize", update);
+    };
+  }, [open, disabled, list.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -230,7 +257,8 @@ export function SearchSelect({ options, value, onChange, placeholder = "Searchâ€
       ref={ref}
       className="relative"
       onBlur={(e) => {
-        if (!ref.current?.contains(e.relatedTarget as Node)) setOpen(false);
+        const rt = e.relatedTarget as Node | null;
+        if (!ref.current?.contains(rt) && (!menuRef.current || !menuRef.current.contains(rt))) setOpen(false);
       }}
     >
       <div className={clsx("input flex items-center gap-2 py-0 pr-2", disabled && "bg-slate-50 text-muted")}>
@@ -252,40 +280,53 @@ export function SearchSelect({ options, value, onChange, placeholder = "Searchâ€
           <button type="button" tabIndex={-1} className="rounded p-1 text-slate-400 hover:text-rose-500" onClick={() => onChange("")}><X className="size-4" /></button>
         ) : <ChevronDown className="size-4 text-slate-400" />}
       </div>
-      <AnimatePresence>
-        {open && !disabled && (
-          <motion.div
-            id={listId}
-            role="listbox"
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            className="absolute z-30 mt-1.5 max-h-72 w-full overflow-y-auto rounded-xl border border-line bg-white p-1 shadow-[var(--shadow-lift)]"
-          >
-            {list.map((o, i) => (
-              <button
-                ref={(el) => { optRefs.current[i] = el; }}
-                id={`${listId}-opt-${i}`}
-                role="option"
-                aria-selected={o.id === value}
-                type="button"
-                tabIndex={-1}
-                key={o.id}
-                onMouseEnter={() => setHi(i)}
-                onClick={() => choose(o.id)}
-                className={clsx(
-                  "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors",
-                  i === hi ? "bg-brand-100/80 ring-1 ring-inset ring-brand-300" : o.id === value ? "bg-brand-50" : "hover:bg-brand-50",
-                )}
-              >
-                <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{o.label}</span>{o.sub && <span className="block truncate text-xs text-muted">{o.sub}</span>}</span>
-                {o.id === value && <Check className="size-4 text-brand-600" />}
-              </button>
-            ))}
-            {!list.length && <div className="px-3 py-6 text-center text-sm text-muted">No match</div>}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {typeof document !== "undefined" && createPortal(
+        <AnimatePresence>
+          {open && !disabled && rect && (
+            <motion.div
+              ref={menuRef}
+              id={listId}
+              role="listbox"
+              initial={{ opacity: 0, y: rect.flipUp ? 4 : -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: rect.flipUp ? 4 : -4 }}
+              style={{
+                position: "fixed",
+                left: rect.left,
+                width: rect.width,
+                ...(rect.flipUp ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }),
+                maxHeight: rect.maxH,
+                zIndex: 9999,
+              }}
+              className="overflow-y-auto rounded-xl border border-line bg-white p-1 shadow-[var(--shadow-lift)]"
+            >
+              {list.map((o, i) => (
+                <button
+                  ref={(el) => { optRefs.current[i] = el; }}
+                  id={`${listId}-opt-${i}`}
+                  role="option"
+                  aria-selected={o.id === value}
+                  type="button"
+                  tabIndex={-1}
+                  key={o.id}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setHi(i)}
+                  onClick={() => choose(o.id)}
+                  className={clsx(
+                    "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors",
+                    i === hi ? "bg-brand-100/80 ring-1 ring-inset ring-brand-300" : o.id === value ? "bg-brand-50" : "hover:bg-brand-50",
+                  )}
+                >
+                  <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{o.label}</span>{o.sub && <span className="block truncate text-xs text-muted">{o.sub}</span>}</span>
+                  {o.id === value && <Check className="size-4 text-brand-600" />}
+                </button>
+              ))}
+              {!list.length && <div className="px-3 py-6 text-center text-sm text-muted">No match</div>}
+            </motion.div>
+          )}
+        </AnimatePresence>,
+        document.body,
+      )}
     </div>
   );
 }

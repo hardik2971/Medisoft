@@ -59,23 +59,31 @@ const put = (ref, data) => { writes++; if (!dryRun) writer.set(ref, data, { merg
   const batches = sheet("FAPRD");
   const latest = new Map();
   const count = new Map();
+  const batchAgg = new Map();
   let withStock = 0;
   for (const b of batches) {
     const pid = s(b.PRD_CODE), bn = s(b.BATCH_NO);
     if (!pid || !bn || !prodName.has(pid)) continue;
     const cur = latest.get(pid);
     if (!cur || n(b.ID) > n(cur.ID)) latest.set(pid, b);
-    count.set(pid, (count.get(pid) || 0) + 1);
+    const id = batchId(pid, bn);
+    const prev = batchAgg.get(id);
+    if (!prev) count.set(pid, (count.get(pid) || 0) + 1);
     const exp = expiry(b.EXP_DATE);
-    const stock = Math.round(n(b.CURR_STOCK));
-    if (stock > 0) withStock++;
-    put(db.doc(`batches/${batchId(pid, bn)}`), {
+    const pur = n(b.PUR_RATE), pg = n(b.PTAX_TAKA) + n(b.PSCHG_TAKA);
+    const stock = (prev?.rawStock || 0) + n(b.CLOS_STOCK);
+    batchAgg.set(id, {
       productId: pid, productName: prodName.get(pid), batchNo: bn,
       expiry: ts(exp), expiryLabel: exp ? `${String(exp.getUTCMonth() + 1).padStart(2, "0")}/${exp.getUTCFullYear()}` : s(b.EXP_DATE),
       mrp: n(b.MRP_RATE), ptr: n(b.RETAILRATE), pts: n(b.SALES_RATE), netRate: n(b.NET_RATE),
-      purchaseRate: n(b.PUR_RATE), purchaseGstPct: n(b.PTAX_TAKA) + n(b.PSCHG_TAKA), stock,
+      purchaseRate: pur, purchaseGstPct: pg, landingCost: r2(n(b.PurRateIncTax) || pur * (1 + pg / 100)),
+      rawStock: stock, stock: Math.round(stock),
       source: "NeoSoft FAPRD", neoQtyCode: s(b.QTY_CODE), updatedAt: FieldValue.serverTimestamp(),
     });
+  }
+  for (const [id, { rawStock: _raw, ...docData }] of batchAgg) {
+    if (docData.stock > 0) withStock++;
+    put(db.doc(`batches/${id}`), docData);
   }
   for (const [pid, b] of latest) {
     const mrp = n(b.MRP_RATE), ptr = n(b.RETAILRATE), pts = n(b.SALES_RATE), pur = n(b.PUR_RATE);
