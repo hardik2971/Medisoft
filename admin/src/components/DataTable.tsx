@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Download, Search } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { downloadCsv } from "../lib/format";
 import { DateInput } from "./DateInput";
@@ -32,10 +32,11 @@ interface Props<T> {
   onToggleSelect?: (row: T) => void;
   onToggleSelectAll?: (visibleRows: T[], checked: boolean) => void;
   isSelectable?: (row: T) => boolean;
+  renderExpanded?: (row: T) => ReactNode;
 }
 
 /** Client-side table: instant search across all columns, sort, paging, CSV export. */
-export function DataTable<T extends Record<string, any>>({ rows, columns, onRowClick, onRowDoubleClick, onRowEnter, pageSize = 25, searchPlaceholder = "Search…", exportName, toolbar, initialSort, footer, selectedIds, onToggleSelect, onToggleSelectAll, isSelectable }: Props<T>) {
+export function DataTable<T extends Record<string, any>>({ rows, columns, onRowClick, onRowDoubleClick, onRowEnter, pageSize = 25, searchPlaceholder = "Search…", exportName, toolbar, initialSort, footer, selectedIds, onToggleSelect, onToggleSelectAll, isSelectable, renderExpanded }: Props<T>) {
   const [q, setQ] = useState("");
   const [sort, setSort] = useState(initialSort ?? null);
   const [page, setPage] = useState(0);
@@ -163,73 +164,84 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
               Array.from({ length: 8 }).map((_, i) => (
                 <tr key={i}>{onToggleSelect && <td className="td w-9" />}{columns.map((c) => <td key={c.key} className="td"><Skeleton className="h-4 w-full max-w-40" /></td>)}</tr>
               ))}
-            {slice.map((r, i) => (
-              <tr
-                ref={(el) => { rowRefs.current[i] = el; }}
-                key={(r.id as string) ?? i}
-                tabIndex={0}
-                onFocus={() => setActiveRow(i)}
-                onClick={() => {
-                  setActiveRow(i);
-                  onRowClick?.(r);
-                  if (onRowDoubleClick) {
-                    const rowId = String((r.id as string) ?? i);
-                    const now = Date.now();
-                    const prev = lastClickRef.current;
-                    if (prev && prev.id === rowId && now - prev.at <= 450) {
-                      fireDoubleClick(r, i);
-                    } else {
-                      lastClickRef.current = { id: rowId, at: now };
-                    }
-                  }
-                }}
-                onDoubleClick={() => fireDoubleClick(r, i)}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    focusRow(i + 1);
-                  } else if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    focusRow(i - 1);
-                  } else if (e.key === "Enter" && e.target === e.currentTarget && (onRowEnter || onRowDoubleClick || onRowClick)) {
-                    e.preventDefault();
-                    (onRowEnter ?? onRowDoubleClick ?? onRowClick)!(r);
-                  } else if (e.key === "PageDown" && p < pages - 1) {
-                    e.preventDefault();
-                    setPage(p + 1);
-                  } else if (e.key === "PageUp" && p > 0) {
-                    e.preventDefault();
-                    setPage(p - 1);
-                  }
-                }}
-                className={clsx(
-                  "transition-colors hover:bg-emerald-50/80 focus:outline-none",
-                  selectedIds?.has(String(r.id)) && "bg-emerald-50/70",
-                  activeRow === i && "bg-emerald-200/80 text-emerald-950 ring-1 ring-inset ring-emerald-500/70 hover:bg-emerald-200/90 focus:bg-emerald-200/90",
-                  (onRowClick || onRowDoubleClick) && "cursor-pointer",
-                  onRowDoubleClick && "select-none",
-                )}
-              >
-                {onToggleSelect && (
-                  <td className="td w-9 text-center" onClick={(e) => e.stopPropagation()}>
-                    {(!isSelectable || isSelectable(r)) && (
-                      <input
-                        type="checkbox"
-                        aria-label="Select row"
-                        checked={!!selectedIds?.has(String(r.id))}
-                        onChange={() => onToggleSelect(r)}
-                        className="size-4 cursor-pointer accent-emerald-600"
-                      />
+            {slice.map((r, i) => {
+              const expanded = renderExpanded?.(r);
+              return (
+                <Fragment key={(r.id as string) ?? i}>
+                  <tr
+                    ref={(el) => { rowRefs.current[i] = el; }}
+                    tabIndex={0}
+                    onFocus={() => setActiveRow(i)}
+                    onClick={() => {
+                      setActiveRow(i);
+                      onRowClick?.(r);
+                      if (onRowDoubleClick) {
+                        const rowId = String((r.id as string) ?? i);
+                        const now = Date.now();
+                        const prev = lastClickRef.current;
+                        if (prev && prev.id === rowId && now - prev.at <= 450) {
+                          fireDoubleClick(r, i);
+                        } else {
+                          lastClickRef.current = { id: rowId, at: now };
+                        }
+                      }
+                    }}
+                    onDoubleClick={() => fireDoubleClick(r, i)}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        focusRow(i + 1);
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        focusRow(i - 1);
+                      } else if (e.key === "Enter" && e.target === e.currentTarget && (onRowEnter || onRowDoubleClick || onRowClick)) {
+                        e.preventDefault();
+                        (onRowEnter ?? onRowDoubleClick ?? onRowClick)!(r);
+                      } else if (e.key === "PageDown" && p < pages - 1) {
+                        e.preventDefault();
+                        setPage(p + 1);
+                      } else if (e.key === "PageUp" && p > 0) {
+                        e.preventDefault();
+                        setPage(p - 1);
+                      }
+                    }}
+                    className={clsx(
+                      "transition-colors hover:bg-emerald-50/80 focus:outline-none",
+                      selectedIds?.has(String(r.id)) && "bg-emerald-50/70",
+                      activeRow === i && "bg-emerald-200/80 text-emerald-950 ring-1 ring-inset ring-emerald-500/70 hover:bg-emerald-200/90 focus:bg-emerald-200/90",
+                      (onRowClick || onRowDoubleClick) && "cursor-pointer",
+                      onRowDoubleClick && "select-none",
                     )}
-                  </td>
-                )}
-                {columns.map((c) => (
-                  <td key={c.key} className={clsx("td", c.align === "right" && "text-right tabular-nums", c.align === "center" && "text-center")}>
-                    {c.render ? c.render(r) : String(val(c, r) ?? "—")}
-                  </td>
-                ))}
-              </tr>
-            ))}
+                  >
+                    {onToggleSelect && (
+                      <td className="td w-9 text-center" onClick={(e) => e.stopPropagation()}>
+                        {(!isSelectable || isSelectable(r)) && (
+                          <input
+                            type="checkbox"
+                            aria-label="Select row"
+                            checked={!!selectedIds?.has(String(r.id))}
+                            onChange={() => onToggleSelect(r)}
+                            className="size-4 cursor-pointer accent-emerald-600"
+                          />
+                        )}
+                      </td>
+                    )}
+                    {columns.map((c) => (
+                      <td key={c.key} className={clsx("td", c.align === "right" && "text-right tabular-nums", c.align === "center" && "text-center")}>
+                        {c.render ? c.render(r) : String(val(c, r) ?? "—")}
+                      </td>
+                    ))}
+                  </tr>
+                  {expanded && (
+                    <tr className="bg-slate-50/80">
+                      <td colSpan={columns.length + (onToggleSelect ? 1 : 0)} className="border-b border-line px-4 py-3">
+                        {expanded}
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
           </tbody>
         </table>
         {rows && !filtered.length && <Empty title="No matching records" message={q ? `Nothing matches “${q}”.` : undefined} />}

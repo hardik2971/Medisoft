@@ -165,7 +165,8 @@ export default function YearEndClosing() {
   // Balances tab
   const [balTab, setBalTab] = useState<"doctors" | "parties" | "accounts">("doctors");
   const [balQ, setBalQ] = useState("");
-  const [drSort, setDrSort] = useState<SortState<"doctorName" | "totalEarned" | "totalSettled" | "totalAdvanceGiven" | "totalAdvanceCut" | "closingPayable" | "closingAdvanceBalance">>({ key: "closingPayable", dir: "desc" });
+  const [drBalancesVerified, setDrBalancesVerified] = useState(false);
+  const [drSort, setDrSort] = useState<SortState<"doctorName" | "totalEarned" | "totalPaid" | "closingPayable" | "closingAdvanceBalance" | "netCf">>({ key: "netCf", dir: "desc" });
   const [partySort, setPartySort] = useState<SortState<"entityName" | "areaName" | "mrName" | "openBills" | "closingBalance">>({ key: "closingBalance", dir: "desc" });
 
   // SuperAdmin re-open modal
@@ -191,6 +192,7 @@ export default function YearEndClosing() {
       setPreview(res);
       setVerifiedIds(vIds);
       setEdits(new Map());
+      setDrBalancesVerified(res.fy.status === "closed");
       notifyChanged("financialYears");
     } catch (e: unknown) {
       setError(String((e as { message?: string })?.message ?? e));
@@ -253,7 +255,13 @@ export default function YearEndClosing() {
 
   const filteredDoctors = useMemo(() => {
     const q = balQ.trim().toLowerCase();
-    const list = (preview?.doctorBalances ?? []).filter((d) => !q || `${d.doctorName} ${d.areaName}`.toLowerCase().includes(q));
+    const list = (preview?.doctorBalances ?? [])
+      .filter((d) => !q || `${d.doctorName} ${d.areaName}`.toLowerCase().includes(q))
+      .map((d) => ({
+        ...d,
+        totalPaid: Math.round((d.totalSettled + d.totalAdvanceGiven) * 100) / 100,
+        netCf: Math.round((d.closingPayable - d.closingAdvanceBalance) * 100) / 100,
+      }));
     return sortRows(list, drSort, (d, k) => d[k]);
   }, [preview?.doctorBalances, balQ, drSort]);
 
@@ -433,9 +441,11 @@ export default function YearEndClosing() {
       earned: rows.reduce((s, d) => s + d.totalEarned, 0),
       settled: rows.reduce((s, d) => s + d.totalSettled, 0),
       advGiven: rows.reduce((s, d) => s + d.totalAdvanceGiven, 0),
+      paid: rows.reduce((s, d) => s + d.totalSettled + d.totalAdvanceGiven, 0),
       advCut: rows.reduce((s, d) => s + d.totalAdvanceCut, 0),
       payable: rows.reduce((s, d) => s + d.closingPayable, 0),
       advBal: rows.reduce((s, d) => s + d.closingAdvanceBalance, 0),
+      netCf: rows.reduce((s, d) => s + (d.closingPayable - d.closingAdvanceBalance), 0),
     };
   }, [preview?.doctorBalances]);
 
@@ -859,11 +869,10 @@ export default function YearEndClosing() {
                             { key: "doctorName", label: "Doctor" },
                             { key: "areaName", label: "Area" },
                             { key: "totalEarned", label: "Earned" },
-                            { key: "totalSettled", label: "Settled" },
-                            { key: "totalAdvanceGiven", label: "Adv Given" },
-                            { key: "totalAdvanceCut", label: "Adv Cut" },
-                            { key: "closingPayable", label: "Year-End Payable" },
-                            { key: "closingAdvanceBalance", label: "Year-End Advance B/F" },
+                            { key: "totalPaid", label: "Paid" },
+                            { key: "closingPayable", label: "Payable B/F" },
+                            { key: "closingAdvanceBalance", label: "Credit / Adv B/F" },
+                            { key: "netCf", label: "Net C/F (+/-)" },
                           ],
                         );
                       } else if (balTab === "parties") {
@@ -890,38 +899,69 @@ export default function YearEndClosing() {
               </div>
 
               {balTab === "doctors" && (
-                <div className="min-h-0 flex-1 overflow-auto">
-                  <table className="w-full border-separate border-spacing-0 text-xs">
-                    <thead className="sticky top-0 bg-slate-50 text-left font-bold text-muted">
-                      <tr>
-                        <SortTh label="Doctor" col="doctorName" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k))} />
-                        <SortTh label="Earned" col="totalEarned" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
-                        <SortTh label="Settled" col="totalSettled" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
-                        <SortTh label="Adv Given" col="totalAdvanceGiven" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
-                        <SortTh label="Adv Cut" col="totalAdvanceCut" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
-                        <SortTh label="Year-End Payable" col="closingPayable" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
-                        <SortTh label="Advance B/F" col="closingAdvanceBalance" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredDoctors.map((d) => (
-                        <tr key={d.doctorId} className="hover:bg-slate-50/70">
-                          <td className="border-b border-slate-100 px-3 py-2">
-                            <div className="font-bold text-ink">{d.doctorName}</div>
-                            <div className="text-[11px] text-muted">{d.areaName || "—"} · {d.unpaidBills.length} unpaid bills</div>
-                          </td>
-                          <td className="border-b border-slate-100 px-3 py-2 text-right tabular-nums">{inr(d.totalEarned)}</td>
-                          <td className="border-b border-slate-100 px-3 py-2 text-right tabular-nums">{inr(d.totalSettled)}</td>
-                          <td className="border-b border-slate-100 px-3 py-2 text-right tabular-nums">{inr(d.totalAdvanceGiven)}</td>
-                          <td className="border-b border-slate-100 px-3 py-2 text-right tabular-nums">{inr(d.totalAdvanceCut)}</td>
-                          <td className="border-b border-slate-100 px-3 py-2 text-right font-extrabold text-rose-600 tabular-nums">{inr(d.closingPayable)}</td>
-                          <td className="border-b border-slate-100 px-3 py-2 text-right font-extrabold text-violet-700 tabular-nums">{inr(d.closingAdvanceBalance)}</td>
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-slate-50/70 px-3 py-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span>Earned: <b className="text-ink tabular-nums">{inr(drTotals.earned)}</b></span>
+                      <span>Paid: <b className="text-emerald-700 tabular-nums">{inr(drTotals.paid)}</b></span>
+                      <span>
+                        Net C/F:{" "}
+                        <b className={clsx("tabular-nums", drTotals.netCf > 0.01 ? "text-rose-600" : drTotals.netCf < -0.01 ? "text-violet-700" : "text-emerald-700")}>
+                          {inr(drTotals.netCf)}
+                        </b>
+                      </span>
+                    </div>
+                    {!isClosed && (
+                      <label className={clsx("flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition", drBalancesVerified ? "border-emerald-300 bg-emerald-50 text-emerald-800" : "border-amber-300 bg-amber-50 text-amber-800")}>
+                        <input
+                          type="checkbox"
+                          checked={drBalancesVerified}
+                          onChange={(e) => setDrBalancesVerified(e.target.checked)}
+                          className="size-3.5 accent-emerald-600"
+                        />
+                        {drBalancesVerified ? "Doctor Balances Checked ✓" : "Mark Doctor Balances Checked"}
+                      </label>
+                    )}
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-auto">
+                    <table className="w-full border-separate border-spacing-0 text-xs">
+                      <thead className="sticky top-0 bg-slate-50 text-left font-bold text-muted">
+                        <tr>
+                          <SortTh label="Doctor" col="doctorName" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k))} />
+                          <SortTh label="Earned" col="totalEarned" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
+                          <SortTh label="Paid" col="totalPaid" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
+                          <SortTh label="Payable (+)" col="closingPayable" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
+                          <SortTh label="Credit B/F (−)" col="closingAdvanceBalance" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
+                          <SortTh label="Net C/F (+ / −)" col="netCf" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  {!filteredDoctors.length && <Empty title="No doctor balances" />}
-                </div>
+                      </thead>
+                      <tbody>
+                        {filteredDoctors.map((d) => (
+                          <tr key={d.doctorId} className="hover:bg-slate-50/70">
+                            <td className="border-b border-slate-100 px-3 py-2">
+                              <div className="font-bold text-ink">{d.doctorName}</div>
+                              <div className="text-[11px] text-muted">{d.areaName || "—"}</div>
+                            </td>
+                            <td className="border-b border-slate-100 px-3 py-2 text-right tabular-nums">{inr(d.totalEarned)}</td>
+                            <td className="border-b border-slate-100 px-3 py-2 text-right font-semibold text-emerald-700 tabular-nums">{inr(d.totalPaid)}</td>
+                            <td className="border-b border-slate-100 px-3 py-2 text-right font-bold text-rose-600 tabular-nums">{d.closingPayable > 0.01 ? inr(d.closingPayable) : "—"}</td>
+                            <td className="border-b border-slate-100 px-3 py-2 text-right font-bold text-violet-700 tabular-nums">{d.closingAdvanceBalance > 0.01 ? inr(d.closingAdvanceBalance) : "—"}</td>
+                            <td className="border-b border-slate-100 px-3 py-2 text-right font-extrabold tabular-nums">
+                              {d.netCf > 0.01 ? (
+                                <span className="text-rose-600">{inr(d.netCf)}</span>
+                              ) : d.netCf < -0.01 ? (
+                                <span className="text-violet-700">{inr(d.netCf)}</span>
+                              ) : (
+                                <Badge color="green">Settled</Badge>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {!filteredDoctors.length && <Empty title="No doctor balances" />}
+                  </div>
+                </>
               )}
 
               {balTab === "parties" && (
@@ -1005,8 +1045,12 @@ export default function YearEndClosing() {
                   <span>Copy {preview.preCheck.nonExpiredBatchCount} non-expired batches (incl. 0 &amp; negative) as New FY Opening Stock</span>
                 </div>
                 <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2.5">
-                  <Stethoscope className="size-4 shrink-0 text-emerald-600" />
-                  <span>Carry forward {preview.doctorBalances.length} Doctor balances (Payable {inr(drTotals.payable)} / Adv B/F {inr(drTotals.advBal)})</span>
+                  <Stethoscope className={clsx("size-4 shrink-0", drBalancesVerified ? "text-emerald-600" : "text-amber-500")} />
+                  <span>
+                    {drBalancesVerified
+                      ? `Doctor carry-forward checked (${preview.doctorBalances.length} doctors · Net C/F ${inr(drTotals.netCf)})`
+                      : `Check & confirm Doctor Balances in Step 4 (Net C/F ${inr(drTotals.netCf)}) before closing`}
+                  </span>
                 </div>
                 <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2.5">
                   <Store className="size-4 shrink-0 text-emerald-600" />
@@ -1015,7 +1059,7 @@ export default function YearEndClosing() {
               </div>
               {!isClosed && (
                 <div className="flex justify-end">
-                  <button type="button" disabled={busy || !isFrozen} className="btn-primary" onClick={handleCloseAndRollover}>
+                  <button type="button" disabled={busy || !isFrozen || !drBalancesVerified} className="btn-primary" onClick={handleCloseAndRollover}>
                     <CalendarCheck2 className="size-4" />
                     {busy ? "Closing & Rolling Over…" : `Close ${preview.fy.label} & Open ${preview.fy.nextFyCode}`}
                   </button>

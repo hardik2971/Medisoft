@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { addDoc, collection, doc, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
-import { Award, Check, Download, History, Pencil, Percent, RotateCcw, Stethoscope, Trash2, Wallet, X } from "lucide-react";
+import { Award, Check, ChevronDown, ChevronRight, Download, History, Pencil, Percent, RotateCcw, Stethoscope, Trash2, Wallet, X } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { useAuth } from "../auth";
@@ -80,6 +80,7 @@ interface DrPartyRow extends Record<string, unknown> {
 }
 
 interface DrSummaryRow extends Record<string, unknown> {
+  id: string;
   drId: string;
   drName: string;
   drArea: string;
@@ -92,6 +93,7 @@ interface DrSummaryRow extends Record<string, unknown> {
   grossSales: number;
   effectivePct: number;
   reward: number;
+  openingNet: number;
   fySettled: number;
   advBal: number;
   fyPending: number;
@@ -139,6 +141,7 @@ export default function DrReward() {
   const [settleRef, setSettleRef] = useState("");
   const [settleNote, setSettleNote] = useState("");
   const [settleBusy, setSettleBusy] = useState(false);
+  const [expandedDrIds, setExpandedDrIds] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -562,6 +565,7 @@ export default function DrReward() {
     for (const row of pairRows) {
       const ye = yearEndMap.get(row.drId);
       const cur = drAgg.get(row.drId) ?? {
+        id: row.drId,
         drId: row.drId,
         drName: row.drName,
         drArea: row.drArea,
@@ -574,6 +578,7 @@ export default function DrReward() {
         grossSales: 0,
         effectivePct: row.drDefaultPct,
         reward: 0,
+        openingNet: r2((ye?.openingPayable ?? 0) - (ye?.openingAdvance ?? 0)),
         fySettled: ye?.fySettled ?? 0,
         advBal: ye?.closingAdvance ?? 0,
         fyPending: ye?.closingPayable ?? 0,
@@ -589,7 +594,40 @@ export default function DrReward() {
       cur.effectivePct = Math.abs(cur.taxableSales) > 0.01 ? r2((cur.reward / cur.taxableSales) * 100) : cur.drDefaultPct;
       drAgg.set(row.drId, cur);
     }
-    const doctorRows = [...drAgg.values()].sort((a, b) => b.reward - a.reward || a.drName.localeCompare(b.drName));
+
+    // Ensure doctors with Last Year Carry Forward or FY Paid/Pending appear even with ₹0 sales in this date filter.
+    for (const ye of yearEndRows) {
+      if (drAgg.has(ye.drId)) continue;
+      const openingNet = r2(ye.openingPayable - ye.openingAdvance);
+      if (Math.abs(openingNet) <= 0.01 && Math.abs(ye.netPending) <= 0.01 && ye.fySettled <= 0.01) continue;
+      const dr = drMap.get(ye.drId);
+      if (!dr) continue;
+      const pids = [...(drToParties.get(ye.drId) ?? [])];
+      if (mrFilter && pids.length > 0 && !pids.some((pid) => String(partyMap.get(pid)?.mrId ?? "") === mrFilter)) continue;
+      const partyPairs = pids.map((pid) => ({ key: `${ye.drId}|${pid}`, name: String(partyMap.get(pid)?.name || pid) }));
+      drAgg.set(ye.drId, {
+        id: ye.drId,
+        drId: ye.drId,
+        drName: ye.drName,
+        drArea: ye.drArea,
+        drDefaultPct: Number(dr.commissionPct) || 0,
+        partyNames: partyPairs.map((p) => p.name),
+        partyPairs,
+        partyCount: partyPairs.length,
+        billCount: 0,
+        taxableSales: 0,
+        grossSales: 0,
+        effectivePct: Number(dr.commissionPct) || 0,
+        reward: 0,
+        openingNet,
+        fySettled: ye.fySettled,
+        advBal: ye.closingAdvance,
+        fyPending: ye.closingPayable,
+        netPending: ye.netPending,
+      });
+    }
+
+    const doctorRows = [...drAgg.values()].sort((a, b) => b.reward - a.reward || Math.abs(b.netPending) - Math.abs(a.netPending) || a.drName.localeCompare(b.drName));
 
     const totalReward = r2(pairRows.reduce((s, r) => s + r.reward, 0));
     const totalSales = r2(pairRows.reduce((s, r) => s + r.taxableSales, 0));
@@ -790,28 +828,25 @@ export default function DrReward() {
     }
   };
 
-  const settleLedger = useMemo(() => {
-    if (!settleDrId) return null;
-    const dr = (doctorsQ.data ?? []).find((d) => d.id === settleDrId);
-    const ye = yearEndRows.find((r) => r.drId === settleDrId);
-    const periodRow = computed?.doctorRows.find((r) => r.drId === settleDrId);
+  const getDoctorMonthData = (drId: string) => {
+    const dr = (doctorsQ.data ?? []).find((d) => d.id === drId);
+    const ye = yearEndRows.find((r) => r.drId === drId);
     const history = (settlementsQ.data ?? [])
-      .filter((s) => String(s.doctorId ?? "") === settleDrId)
+      .filter((s) => String(s.doctorId ?? "") === drId)
       .filter((s) => {
         const dk = String(s.dateKey || "");
         return s.fyCode ? s.fyCode === selectedFy.code : (!dk || (dk >= selectedFy.startKey && dk <= selectedFy.endKey));
       })
       .sort((a, b) => (toDate(b.date)?.getTime() ?? 0) - (toDate(a.date)?.getTime() ?? 0));
 
-    // Month-wise earned, paid & pending inside selected FY
     const drPartyIds = new Set<string>();
     if (dr?.relatedPartyId) drPartyIds.add(String(dr.relatedPartyId));
     if (Array.isArray(dr?.relatedPartyIds)) dr.relatedPartyIds.forEach((pid: string) => drPartyIds.add(String(pid)));
-    (partiesQ.data ?? []).forEach((p) => { if (String(p.relatedDoctorId ?? "") === settleDrId) drPartyIds.add(p.id); });
+    (partiesQ.data ?? []).forEach((p) => { if (String(p.relatedDoctorId ?? "") === drId) drPartyIds.add(p.id); });
 
     const drRules = new Map<string, number>();
     (rulesQ.data ?? []).forEach((r) => {
-      if (String(r.drCode || r.doctorId) === settleDrId) {
+      if (String(r.drCode || r.doctorId) === drId) {
         drRules.set(`${String(r.partyId ?? "")}|${String(r.productId ?? "")}`, Number(r.pct ?? r.commissionPct) || 0);
       }
     });
@@ -854,11 +889,22 @@ export default function DrReward() {
     }
 
     let opDueRem = r2(ye?.openingPayable ?? 0);
+    let opCut = 0;
     if (opDueRem > 0.01 && generalPool > 0.01) {
-      const cut = Math.min(opDueRem, generalPool);
-      opDueRem = r2(opDueRem - cut);
-      generalPool = r2(generalPool - cut);
+      opCut = r2(Math.min(opDueRem, generalPool));
+      opDueRem = r2(opDueRem - opCut);
+      generalPool = r2(generalPool - opCut);
     }
+    const openingPayable = r2(ye?.openingPayable ?? 0);
+    const openingAdvance = r2(ye?.openingAdvance ?? 0);
+    const openingRow = openingPayable > 0.01 || openingAdvance > 0.01
+      ? {
+          label: `Last Year C/F${selectedFy.prevFyCode ? ` (${selectedFy.prevFyCode})` : ""}`,
+          earned: openingPayable,
+          paid: r2(openingAdvance + opCut),
+          pending: openingAdvance > 0.01 && openingPayable <= 0.01 ? r2(-openingAdvance) : opDueRem,
+        }
+      : null;
 
     const monthRowsChron = [...mMap.values()]
       .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
@@ -881,7 +927,107 @@ export default function DrReward() {
           pending: bal,
         };
       });
-    const monthRows = [...monthRowsChron].reverse();
+    return { dr, ye, history, openingRow, monthRows: [...monthRowsChron].reverse() };
+  };
+
+  const renderMonthWiseTable = (
+    drId: string,
+    monthRows: Array<{ monthKey: string; label: string; bills: number; sales: number; earned: number; paid: number; pending: number }>,
+    onPickMonth: (mk: string, amt: number) => void,
+    activeMonth?: string,
+    openingRow?: { label: string; earned: number; paid: number; pending: number } | null,
+  ) => (
+    monthRows.length > 0 || openingRow ? (
+      <div className="overflow-x-auto rounded-xl border border-line bg-white">
+        <table className="w-full text-xs">
+          <thead className="bg-slate-50">
+            <tr>
+              <th className="px-3 py-2 text-left">Month</th>
+              <th className="px-3 py-2 text-right">Sales</th>
+              <th className="px-3 py-2 text-right">Earned</th>
+              <th className="px-3 py-2 text-right">Paid</th>
+              <th className="px-3 py-2 text-right">Balance</th>
+              {!isClosedView && <th className="px-3 py-2 text-right" />}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {openingRow && (
+              <tr className="bg-amber-50/50">
+                <td className="px-3 py-2 font-bold text-amber-900 whitespace-nowrap">{openingRow.label}</td>
+                <td className="px-3 py-2 text-right text-muted tabular-nums">—</td>
+                <td className="px-3 py-2 text-right font-bold text-ink tabular-nums">{openingRow.earned > 0.01 ? inr(openingRow.earned) : "—"}</td>
+                <td className="px-3 py-2 text-right font-semibold text-emerald-700 tabular-nums">{openingRow.paid > 0.01 ? inr(openingRow.paid) : "—"}</td>
+                <td className="px-3 py-2 text-right tabular-nums">
+                  {openingRow.pending > 0.01 ? (
+                    <b className="text-amber-700">{inr(openingRow.pending)}</b>
+                  ) : openingRow.pending < -0.01 ? (
+                    <b className="text-violet-700">{inr(openingRow.pending)}</b>
+                  ) : (
+                    <Badge color="green">Settled</Badge>
+                  )}
+                </td>
+                {!isClosedView && (
+                  <td className="px-3 py-2 text-right">
+                    {openingRow.pending > 0.01 && (
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); onPickMonth("", openingRow.pending); }}
+                        className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
+                      >
+                        Settle
+                      </button>
+                    )}
+                  </td>
+                )}
+              </tr>
+            )}
+            {monthRows.map((m) => (
+              <tr key={`${drId}-${m.monthKey}`} className={activeMonth === m.monthKey ? "bg-emerald-50/70" : undefined}>
+                <td className="px-3 py-2 font-bold text-ink whitespace-nowrap">
+                  {m.label}
+                  <span className="ml-1.5 text-[10.5px] font-normal text-muted">({m.bills}b)</span>
+                </td>
+                <td className="px-3 py-2 text-right text-muted tabular-nums">{inr(m.sales)}</td>
+                <td className="px-3 py-2 text-right font-bold text-ink tabular-nums">{inr(m.earned)}</td>
+                <td className="px-3 py-2 text-right font-semibold text-emerald-700 tabular-nums">{m.paid > 0.01 ? inr(m.paid) : "—"}</td>
+                <td className="px-3 py-2 text-right tabular-nums">
+                  {m.pending > 0.01 ? (
+                    <b className="text-rose-600">{inr(m.pending)}</b>
+                  ) : m.pending < -0.01 ? (
+                    <b className="text-violet-700">{inr(m.pending)}</b>
+                  ) : (
+                    <Badge color="green">Settled</Badge>
+                  )}
+                </td>
+                {!isClosedView && (
+                  <td className="px-3 py-2 text-right">
+                    {m.pending > 0.01 && (
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); onPickMonth(m.monthKey, m.pending); }}
+                        className="rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                      >
+                        Settle
+                      </button>
+                    )}
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    ) : (
+      <div className="rounded-xl border border-dashed border-line bg-white p-3 text-center text-xs text-muted">
+        No month-wise orders found in {selectedFy.label}.
+      </div>
+    )
+  );
+
+  const settleLedger = useMemo(() => {
+    if (!settleDrId) return null;
+    const periodRow = computed?.doctorRows.find((r) => r.drId === settleDrId);
+    const { dr, ye, history, openingRow, monthRows } = getDoctorMonthData(settleDrId);
 
     return {
       drId: settleDrId,
@@ -896,6 +1042,7 @@ export default function DrReward() {
       closingPayable: ye?.closingPayable ?? 0,
       closingAdvance: ye?.closingAdvance ?? 0,
       netPending: ye?.netPending ?? 0,
+      openingRow,
       monthRows,
       history,
     };
@@ -906,12 +1053,18 @@ export default function DrReward() {
       key: "drName",
       label: "Doctor",
       value: (r) => `${r.drName} ${r.drArea}`,
-      render: (r) => (
-        <div>
-          <div className="font-bold text-ink">{r.drName}</div>
-          <div className="text-xs text-muted">{r.drArea || "—"}</div>
-        </div>
-      ),
+      render: (r) => {
+        const open = expandedDrIds.has(r.drId);
+        return (
+          <div className="flex items-center gap-2">
+            {open ? <ChevronDown className="size-4 shrink-0 text-emerald-700" /> : <ChevronRight className="size-4 shrink-0 text-slate-400" />}
+            <div>
+              <div className="font-bold text-ink">{r.drName}</div>
+              <div className="text-xs text-muted">{r.drArea || "—"}</div>
+            </div>
+          </div>
+        );
+      },
     },
     {
       key: "partyNames",
@@ -938,6 +1091,20 @@ export default function DrReward() {
     { key: "taxableSales", label: "Total Sales (Without Tax)", align: "right", value: (r) => r.taxableSales, render: (r) => <span className="font-semibold tabular-nums">{inr(r.taxableSales)}</span> },
     { key: "effectivePct", label: "Avg %", align: "right", value: (r) => r.effectivePct, render: (r) => <Badge color="violet">{r.effectivePct}%</Badge> },
     { key: "reward", label: "Period Reward", align: "right", value: (r) => r.reward, render: (r) => <b className="text-base text-emerald-600 tabular-nums">{inr(r.reward)}</b> },
+    {
+      key: "openingNet",
+      label: "Last Year C/F",
+      align: "right",
+      value: (r) => r.openingNet,
+      render: (r) =>
+        r.openingNet > 0.01 ? (
+          <b className="text-amber-700 tabular-nums">{inr(r.openingNet)}</b>
+        ) : r.openingNet < -0.01 ? (
+          <b className="text-violet-700 tabular-nums">{inr(r.openingNet)}</b>
+        ) : (
+          <span className="text-muted">—</span>
+        ),
+    },
     { key: "fySettled", label: "FY Paid", align: "right", value: (r) => r.fySettled, render: (r) => <span className="font-semibold text-emerald-700 tabular-nums">{r.fySettled > 0.01 ? inr(r.fySettled) : "—"}</span> },
     {
       key: "netPending",
@@ -1069,8 +1236,44 @@ export default function DrReward() {
           rows={computed ? computed.doctorRows : null}
           columns={drCols}
           onRowClick={(r) => {
-            if (r.partyPairs.length > 0) openPairKey(r.partyPairs[0].key);
-            else openSettleDrawer(r.drId);
+            setExpandedDrIds((cur) => {
+              const next = new Set(cur);
+              if (next.has(r.drId)) next.delete(r.drId);
+              else next.add(r.drId);
+              return next;
+            });
+          }}
+          renderExpanded={(r) => {
+            if (!expandedDrIds.has(r.drId)) return null;
+            const { openingRow, monthRows } = getDoctorMonthData(r.drId);
+            return (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-extrabold tracking-wide text-muted uppercase">
+                    Month-Wise Reward · {r.drName} ({monthRows.length} {monthRows.length === 1 ? "month" : "months"})
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {r.partyPairs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); openPairKey(r.partyPairs[0].key); }}
+                        className="rounded-lg border border-sky-200 bg-white px-2.5 py-1 text-[11px] font-bold text-sky-700 hover:bg-sky-50"
+                      >
+                        Product Rules &amp; Qty
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); openSettleDrawer(r.drId); }}
+                      className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                    >
+                      {isClosedView ? "View History" : "Open Settlement"}
+                    </button>
+                  </div>
+                </div>
+                {renderMonthWiseTable(r.drId, monthRows, (mk, amt) => openSettleDrawer(r.drId, amt, mk), undefined, openingRow)}
+              </div>
+            );
           }}
           exportName={`doctor_final_reward_${from}_${to}`}
           initialSort={{ key: "reward", dir: "desc" }}
@@ -1585,60 +1788,12 @@ export default function DrReward() {
               <h4 className="mb-2 text-xs font-extrabold tracking-wide text-muted uppercase">
                 Month-Wise Reward ({settleLedger.monthRows.length})
               </h4>
-              {settleLedger.monthRows.length > 0 ? (
-                <div className="overflow-x-auto rounded-xl border border-line">
-                  <table className="w-full text-xs">
-                    <thead className="bg-slate-50">
-                      <tr>
-                        <th className="px-3 py-2 text-left">Month</th>
-                        <th className="px-3 py-2 text-right">Sales</th>
-                        <th className="px-3 py-2 text-right">Earned</th>
-                        <th className="px-3 py-2 text-right">Paid</th>
-                        <th className="px-3 py-2 text-right">Balance</th>
-                        {!isClosedView && <th className="px-3 py-2 text-right" />}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {settleLedger.monthRows.map((m) => (
-                        <tr key={m.monthKey} className={settleMonth === m.monthKey ? "bg-emerald-50/70" : undefined}>
-                          <td className="px-3 py-2 font-bold text-ink whitespace-nowrap">
-                            {m.label}
-                            <span className="ml-1.5 text-[10.5px] font-normal text-muted">({m.bills}b)</span>
-                          </td>
-                          <td className="px-3 py-2 text-right text-muted tabular-nums">{inr(m.sales)}</td>
-                          <td className="px-3 py-2 text-right font-bold text-ink tabular-nums">{inr(m.earned)}</td>
-                          <td className="px-3 py-2 text-right font-semibold text-emerald-700 tabular-nums">{m.paid > 0.01 ? inr(m.paid) : "—"}</td>
-                          <td className="px-3 py-2 text-right tabular-nums">
-                            {m.pending > 0.01 ? (
-                              <b className="text-rose-600">{inr(m.pending)}</b>
-                            ) : m.pending < -0.01 ? (
-                              <b className="text-violet-700">{inr(m.pending)}</b>
-                            ) : (
-                              <Badge color="green">Settled</Badge>
-                            )}
-                          </td>
-                          {!isClosedView && (
-                            <td className="px-3 py-2 text-right">
-                              {m.pending > 0.01 && (
-                                <button
-                                  type="button"
-                                  onClick={() => { setSettleMonth(m.monthKey); setSettleAmt(String(m.pending)); }}
-                                  className="rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
-                                >
-                                  Settle
-                                </button>
-                              )}
-                            </td>
-                          )}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div className="rounded-xl border border-dashed border-line p-3 text-center text-xs text-muted">
-                  No month-wise orders found in {selectedFy.label}.
-                </div>
+              {renderMonthWiseTable(
+                settleLedger.drId,
+                settleLedger.monthRows,
+                (mk, amt) => { setSettleMonth(mk); setSettleAmt(String(amt)); },
+                settleMonth,
+                settleLedger.openingRow,
               )}
             </div>
 
