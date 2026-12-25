@@ -615,6 +615,7 @@ class Repo {
     required String mode,
     String reference = '',
     String note = '',
+    String? settledMonth,
     DateTime? date,
     List<Map<String, dynamic>>? billAllocations,
   }) =>
@@ -625,6 +626,7 @@ class Repo {
         'mode': mode,
         'reference': reference,
         'note': note,
+        if (settledMonth != null && settledMonth.isNotEmpty) 'settledMonth': settledMonth,
         if (date != null) 'date': date.millisecondsSinceEpoch,
         if (billAllocations != null && billAllocations.isNotEmpty) 'billAllocations': billAllocations,
       });

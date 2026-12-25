@@ -80,6 +80,9 @@ class DoctorIncentiveSummary {
     this.prevFyPayable = 0,
     this.currFyEarned = 0,
   });
+
+  /// Signed net balance: negative when settled/advance exceeds earned reward (automatically settles against future bills).
+  double get signedNetPending => _r2(netPayable - remainingAdvance - unallocatedSettlement);
 }
 
 /// Computes bill-wise doctor incentive compensation and automatically cuts any given advance FIFO

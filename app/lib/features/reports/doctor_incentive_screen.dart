@@ -98,10 +98,10 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
       final earned = (d['incentive'] as num?)?.toDouble() ?? 0;
       final adv = advByDr[id] ?? 0;
       final cash = cashByDr[id] ?? 0;
-      final pending = _r2((earned - cash - adv).clamp(0, double.infinity));
+      final pending = _r2(earned - cash - adv);
       d['advancePaid'] = adv;
       d['cashPaid'] = cash;
-      d['pendingCash'] = pending > 0.01 ? pending : 0.0;
+      d['pendingCash'] = pending.abs() > 0.01 ? pending : 0.0;
       merged.add(d);
     }
 
@@ -125,7 +125,7 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
         'products': const <Map>[],
         'advancePaid': advByDr[id] ?? 0,
         'cashPaid': cashByDr[id] ?? 0,
-        'pendingCash': 0.0,
+        'pendingCash': _r2(-(advByDr[id] ?? 0) - (cashByDr[id] ?? 0)),
       });
     }
 
@@ -494,7 +494,7 @@ class _DoctorIncentiveCard extends StatelessWidget {
               Icon(expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, color: AppColors.textMuted),
             ]),
           ),
-          if (adv > 0.01 || cash > 0.01 || pending > 0.01) ...[
+          if (adv > 0.01 || cash > 0.01 || pending.abs() > 0.01) ...[
             const SizedBox(height: 8),
             Wrap(
               spacing: 6,
@@ -503,6 +503,7 @@ class _DoctorIncentiveCard extends StatelessWidget {
                 if (adv > 0.01) Pill('Adv ${inr(adv)}', color: AppColors.violet, icon: Icons.payments_outlined),
                 if (cash > 0.01) Pill('Paid ${inr(cash)}', color: AppColors.primaryDeep, icon: Icons.check_circle_outline_rounded),
                 if (pending > 0.01) Pill('Pending ${inr(pending)}', color: AppColors.danger, icon: Icons.schedule_rounded),
+                if (pending < -0.01) Pill('Pending ${inr(pending)}', color: AppColors.violet, icon: Icons.auto_fix_high_rounded),
               ],
             ),
           ],

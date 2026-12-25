@@ -1634,6 +1634,7 @@ class DoctorSettlement {
   final String reference;
   final String note;
   final DateTime date;
+  final String settledMonth;
   final List<DoctorBillAllocation> billAllocations;
   final String createdBy;
   final String createdByName;
@@ -1648,6 +1649,7 @@ class DoctorSettlement {
     this.reference = '',
     this.note = '',
     required this.date,
+    this.settledMonth = '',
     this.billAllocations = const [],
     this.createdBy = '',
     this.createdByName = '',
@@ -1667,6 +1669,7 @@ class DoctorSettlement {
       reference: _s(m['reference']),
       note: _s(m['note']),
       date: _ts(m['date']) ?? _ts(m['createdAt']) ?? DateTime.now(),
+      settledMonth: _s(m['settledMonth']),
       billAllocations: ((m['billAllocations'] as List?) ?? const []).whereType<Map>().map((e) => DoctorBillAllocation.fromMap(Map<String, dynamic>.from(e))).toList(),
       createdBy: _s(m['createdBy']),
       createdByName: _s(m['createdByName']),

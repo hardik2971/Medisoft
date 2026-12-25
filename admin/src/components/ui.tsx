@@ -52,22 +52,21 @@ export function AnimatedNumber({ value, money = false }: { value: number; money?
   return <motion.span>{text}</motion.span>;
 }
 
-export function StatCard({ label, value, money, icon: Icon, tone = "emerald", hint, delay = 0, onClick }: {
-  label: string; value: number; money?: boolean; icon: LucideIcon; tone?: Tone; hint?: ReactNode; delay?: number; onClick?: () => void;
+export function StatCard({ label, value, money, tone = "emerald", hint, delay = 0, onClick }: {
+  label: string; value: number; money?: boolean; icon?: LucideIcon; tone?: Tone; hint?: ReactNode; delay?: number; onClick?: () => void;
 }) {
   return (
     <motion.button type="button" onClick={onClick} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, delay, ease: [0.22, 1, 0.36, 1] }}
       whileHover={{ y: -2, boxShadow: "var(--shadow-lift)" }} whileTap={{ scale: 0.98 }}
-      className="card group relative overflow-hidden p-3 text-left">
-      <div className={clsx("absolute -top-8 -right-8 size-20 rounded-full bg-gradient-to-br opacity-10 transition group-hover:opacity-20", GRADIENTS[tone])} />
-      <div className="flex items-start justify-between gap-2">
+      className="card group relative overflow-hidden px-3.5 py-2.5 text-left">
+      <div className={clsx("absolute -top-8 -right-8 size-16 rounded-full bg-gradient-to-br opacity-10 transition group-hover:opacity-20", GRADIENTS[tone])} />
+      <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="text-xs font-medium text-muted truncate">{label}</div>
-          <div className="mt-1 text-lg leading-tight font-extrabold tracking-tight text-ink tabular-nums break-words xl:text-xl"><AnimatedNumber value={value} money={money} /></div>
           {hint && <div className="mt-0.5 text-[11px] text-slate-400 truncate">{hint}</div>}
         </div>
-        <div className={clsx("grid size-8 shrink-0 place-items-center rounded-lg bg-gradient-to-br text-white shadow-sm", GRADIENTS[tone])}>
-          <Icon className="size-4" />
+        <div className="shrink-0 text-right text-lg leading-none font-extrabold tracking-tight text-ink tabular-nums xl:text-xl">
+          <AnimatedNumber value={value} money={money} />
         </div>
       </div>
     </motion.button>

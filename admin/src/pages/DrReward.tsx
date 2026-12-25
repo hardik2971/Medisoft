@@ -1,18 +1,25 @@
 import clsx from "clsx";
 import { addDoc, collection, doc, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
-import { Award, Check, Download, History, Pencil, Percent, RotateCcw, Stethoscope, Store, X } from "lucide-react";
+import { Award, Check, Download, History, Pencil, Percent, RotateCcw, Stethoscope, Trash2, Wallet, X } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { useAuth } from "../auth";
 import { DataTable, DateRange, type Column } from "../components/DataTable";
 import { Badge, Drawer, Empty, ErrorBox, KV, PageHeader, StatCard, Toast } from "../components/ui";
-import { db } from "../firebase";
+import { api, db } from "../firebase";
 import { notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
 import { downloadCsv, fmtDate, fmtDateTime, inr, toDate } from "../lib/format";
 import { useFy } from "../lib/fy";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const monthStart = (d = new Date()) => iso(new Date(d.getFullYear(), d.getMonth(), 1));
+const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const fmtMonthLabel = (mk: string) => {
+  const m = /^(\d{4})-(\d{2})$/.exec(mk);
+  if (!m) return mk || "—";
+  const mo = Number(m[2]);
+  return `${MONTHS_SHORT[(mo - 1) % 12] ?? m[2]}-${m[1].slice(2)}`;
+};
 const shiftMonthRange = (offset: number) => {
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth() + offset, 1);
@@ -78,12 +85,17 @@ interface DrSummaryRow extends Record<string, unknown> {
   drArea: string;
   drDefaultPct: number;
   partyNames: string[];
+  partyPairs: Array<{ key: string; name: string }>;
   partyCount: number;
   billCount: number;
   taxableSales: number;
   grossSales: number;
   effectivePct: number;
   reward: number;
+  fySettled: number;
+  advBal: number;
+  fyPending: number;
+  netPending: number;
 }
 
 interface DrYearEndRow extends Record<string, unknown> {
@@ -97,6 +109,7 @@ interface DrYearEndRow extends Record<string, unknown> {
   fySettled: number;
   closingPayable: number;
   closingAdvance: number;
+  netPending: number;
 }
 
 export default function DrReward() {
@@ -104,8 +117,7 @@ export default function DrReward() {
   const { selectedFy, isClosedView } = useFy();
   const [from, setFrom] = useState(() => monthStart());
   const [to, setTo] = useState(() => iso(new Date()));
-  const [view, setView] = useState<"pair" | "doctor" | "yearend">("pair");
-  const [drFilter, setDrFilter] = useState("");
+  const [view, setView] = useState<"doctor" | "yearend">("doctor");
   const [mrFilter, setMrFilter] = useState("");
   const [billedOnly, setBilledOnly] = useState(true);
   const [showZero, setShowZero] = useState(false);
@@ -118,6 +130,15 @@ export default function DrReward() {
   const [qtyNoteInput, setQtyNoteInput] = useState("");
   const [editingDefaultPct, setEditingDefaultPct] = useState(false);
   const [defaultPctInput, setDefaultPctInput] = useState("");
+  const [settleDrId, setSettleDrId] = useState<string | null>(null);
+  const [settleAmt, setSettleAmt] = useState("");
+  const [settleMonth, setSettleMonth] = useState("");
+  const [settleDate, setSettleDate] = useState(() => iso(new Date()));
+  const [settleMode, setSettleMode] = useState<"Cash" | "UPI" | "NEFT" | "Cheque">("Cash");
+  const [settleBookId, setSettleBookId] = useState("");
+  const [settleRef, setSettleRef] = useState("");
+  const [settleNote, setSettleNote] = useState("");
+  const [settleBusy, setSettleBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -132,6 +153,7 @@ export default function DrReward() {
   const usersQ = useCollection("users");
   const yeDrBalQ = useCollection("yearEndDoctorBalances");
   const settlementsQ = useCollection("doctorSettlements");
+  const cashBankQ = useCollection("cashBankAccounts");
 
   const yearEndRows = useMemo<DrYearEndRow[]>(() => {
     const snapMap = new Map((yeDrBalQ.data ?? []).filter((d) => d.fyCode === selectedFy.code).map((d) => [String(d.doctorId), d]));
@@ -147,6 +169,7 @@ export default function DrReward() {
         fySettled: Number(d.totalSettled) || 0,
         closingPayable: Number(d.closingPayable) || 0,
         closingAdvance: Number(d.closingAdvanceBalance) || 0,
+        netPending: r2((Number(d.closingPayable) || 0) - (Number(d.closingAdvanceBalance) || 0)),
       }));
     }
 
@@ -212,12 +235,14 @@ export default function DrReward() {
         const openingPayable = Number(prev?.closingPayable ?? 0);
         const openingAdvance = Number(prev?.closingAdvanceBalance ?? 0);
         const fyEarned = earnedByDr.get(drId) ?? 0;
-        const fySettled = settledByDr.get(drId) ?? 0;
+        const fySettled = r2((settledByDr.get(drId) ?? 0) + (advGivenByDr.get(drId) ?? 0));
         const advAvail = r2(openingAdvance + (advGivenByDr.get(drId) ?? 0));
-        const grossDue = r2(Math.max(0, openingPayable + fyEarned - fySettled));
+        const rawAfterSettle = r2(openingPayable - openingAdvance + fyEarned - fySettled);
+        const grossDue = r2(Math.max(0, openingPayable + fyEarned - (settledByDr.get(drId) ?? 0)));
         const advCut = r2(Math.min(grossDue, advAvail));
-        const closingPayable = r2(Math.max(0, grossDue - advCut));
-        const closingAdvance = r2(Math.max(0, advAvail - advCut));
+        const closingPayable = r2(Math.max(0, rawAfterSettle));
+        const closingAdvance = r2(Math.max(0, -rawAfterSettle));
+        const netPending = rawAfterSettle;
         return {
           drId,
           drName: String(dr.name),
@@ -229,9 +254,10 @@ export default function DrReward() {
           fySettled,
           closingPayable,
           closingAdvance,
+          netPending,
         };
       })
-      .sort((a, b) => b.closingPayable - a.closingPayable || b.closingAdvance - a.closingAdvance || a.drName.localeCompare(b.drName));
+      .sort((a, b) => b.netPending - a.netPending || a.drName.localeCompare(b.drName));
   }, [yeDrBalQ.data, selectedFy, isClosedView, doctorsQ.data, partiesQ.data, rulesQ.data, fyOrdersQ.data, settlementsQ.data]);
 
   const error = ordersQ.error || doctorsQ.error || partiesQ.error || rulesQ.error;
@@ -391,7 +417,6 @@ export default function DrReward() {
         const free = (o.isReturn ? -1 : 1) * (Math.abs(Number(it.free) || 0));
 
         for (const drId of targetDrs) {
-          if (drFilter && drId !== drFilter) continue;
           const dr = drMap.get(drId)!;
           const acc = ensurePair(drId, partyId, String(o.partyName ?? ""), String(o.mrName ?? ""));
 
@@ -448,7 +473,6 @@ export default function DrReward() {
 
     const pairRows: DrPartyRow[] = [];
     for (const acc of pairs.values()) {
-      if (drFilter && acc.drId !== drFilter) continue;
       const dr = drMap.get(acc.drId);
       if (!dr) continue;
       const party = partyMap.get(acc.partyId);
@@ -533,22 +557,30 @@ export default function DrReward() {
     pairRows.sort((a, b) => b.reward - a.reward || a.drName.localeCompare(b.drName) || a.partyName.localeCompare(b.partyName));
 
     // Consolidate across multiple parties per doctor
+    const yearEndMap = new Map(yearEndRows.map((r) => [r.drId, r]));
     const drAgg = new Map<string, DrSummaryRow>();
     for (const row of pairRows) {
+      const ye = yearEndMap.get(row.drId);
       const cur = drAgg.get(row.drId) ?? {
         drId: row.drId,
         drName: row.drName,
         drArea: row.drArea,
         drDefaultPct: row.drDefaultPct,
         partyNames: [],
+        partyPairs: [],
         partyCount: 0,
         billCount: 0,
         taxableSales: 0,
         grossSales: 0,
         effectivePct: row.drDefaultPct,
         reward: 0,
+        fySettled: ye?.fySettled ?? 0,
+        advBal: ye?.closingAdvance ?? 0,
+        fyPending: ye?.closingPayable ?? 0,
+        netPending: ye?.netPending ?? 0,
       };
       cur.partyNames.push(row.partyName);
+      cur.partyPairs.push({ key: row.key, name: row.partyName });
       cur.partyCount += 1;
       cur.billCount += row.billCount;
       cur.taxableSales = r2(cur.taxableSales + row.taxableSales);
@@ -564,7 +596,7 @@ export default function DrReward() {
     const activeDrCount = new Set(pairRows.filter((r) => r.billCount > 0 || r.returnCount > 0).map((r) => r.drId)).size;
 
     return { pairRows, doctorRows, totalReward, totalSales, activeDrCount };
-  }, [ordersQ.data, doctorsQ.data, partiesQ.data, rulesQ.data, overridesQ.data, productsQ.data, activeDoctors, drFilter, mrFilter, billedOnly, showZero, from, to]);
+  }, [ordersQ.data, doctorsQ.data, partiesQ.data, rulesQ.data, overridesQ.data, productsQ.data, activeDoctors, mrFilter, billedOnly, showZero, from, to, yearEndRows]);
 
   const selectedPair = useMemo(
     () => (selectedPairKey && computed ? computed.pairRows.find((r) => r.key === selectedPairKey) ?? null : null),
@@ -678,72 +710,196 @@ export default function DrReward() {
     }
   };
 
-  const pairCols: Column<DrPartyRow>[] = [
-    {
-      key: "drName",
-      label: "Doctor",
-      value: (r) => `${r.drName} ${r.drArea}`,
-      render: (r) => (
-        <div>
-          <div className="font-bold text-ink">{r.drName}</div>
-          <div className="text-xs text-muted">{[r.drArea, `Default ${r.drDefaultPct}%`].filter(Boolean).join(" · ")}</div>
-        </div>
-      ),
-    },
-    {
-      key: "partyName",
-      label: "Associated Party",
-      value: (r) => `${r.partyName} ${r.partyArea}`,
-      render: (r) => (
-        <div>
-          <div className="font-semibold text-brand-700">{r.partyName}</div>
-          <div className="text-xs text-muted">{[r.partyArea, r.mrName].filter(Boolean).join(" · ") || "—"}</div>
-        </div>
-      ),
-    },
-    {
-      key: "billCount",
-      label: "Bills",
-      align: "center",
-      value: (r) => r.billCount,
-      render: (r) => (
-        <div className="flex items-center justify-center gap-1">
-          <span className="font-semibold tabular-nums">{r.billCount}</span>
-          {r.returnCount > 0 && <Badge color="violet">−{r.returnCount} ret</Badge>}
-          {r.qtyAdjustedLines > 0 && <Badge color="amber">Qty adj</Badge>}
-        </div>
-      ),
-    },
-    {
-      key: "taxableSales",
-      label: "Sales (Without Tax)",
-      align: "right",
-      value: (r) => r.taxableSales,
-      render: (r) => <span className="font-semibold tabular-nums">{inr(r.taxableSales)}</span>,
-    },
-    {
-      key: "effectivePct",
-      label: "Comm %",
-      align: "right",
-      value: (r) => r.effectivePct,
-      render: (r) => (
-        <div className="flex items-center justify-end gap-1">
-          <Badge color={r.ruleLines > 0 ? "violet" : "gray"}>{r.effectivePct}%</Badge>
-        </div>
-      ),
-    },
-    {
-      key: "reward",
-      label: "Calculated Reward",
-      align: "right",
-      value: (r) => r.reward,
-      render: (r) => (
-        <b className={clsx("text-base tabular-nums", r.reward > 0 ? "text-emerald-600" : r.reward < 0 ? "text-rose-600" : "text-muted")}>
-          {inr(r.reward)}
-        </b>
-      ),
-    },
-  ];
+  const openPairKey = (key: string) => {
+    setSelectedPairKey(key);
+    setEditingRuleProdId(null);
+    setEditingQtyProdId(null);
+    setEditingDefaultPct(false);
+  };
+
+  const cashBankAccounts = useMemo(
+    () => (cashBankQ.data ?? []).filter((a) => a.active !== false),
+    [cashBankQ.data],
+  );
+  const pickDefaultBookId = (mode: "Cash" | "UPI" | "NEFT" | "Cheque") => {
+    const book = mode === "Cash" ? "cash" : "bank";
+    const matching = cashBankAccounts.filter((a) => a.book === book);
+    return String((matching.find((a) => a.isDefault) ?? matching[0])?.id ?? "");
+  };
+
+  const openSettleDrawer = (drId: string, suggestAmt?: number, monthKey = "") => {
+    const ye = yearEndRows.find((r) => r.drId === drId);
+    const drRow = computed?.doctorRows.find((r) => r.drId === drId);
+    const defAmt = suggestAmt ?? (ye && ye.netPending > 0.01 ? ye.netPending : drRow?.reward || 0);
+    setSettleDrId(drId);
+    setSettleMonth(monthKey);
+    setSettleAmt(defAmt > 0.01 ? String(r2(defAmt)) : "");
+    setSettleDate(iso(new Date()));
+    setSettleMode("Cash");
+    setSettleBookId(pickDefaultBookId("Cash"));
+    setSettleRef("");
+    setSettleNote("");
+  };
+
+  const submitSettlement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settleDrId) return;
+    const amt = r2(Number(settleAmt) || 0);
+    if (amt <= 0) {
+      setToast("Enter a valid amount greater than 0");
+      return;
+    }
+    setSettleBusy(true);
+    try {
+      const dateMs = settleDate ? new Date(`${settleDate}T12:00:00+05:30`).getTime() : undefined;
+      await api("recordDoctorSettlement", {
+        doctorId: settleDrId,
+        type: "settlement",
+        amount: amt,
+        mode: settleMode,
+        ...(settleBookId ? { accountBookId: settleBookId } : {}),
+        ...(settleMonth ? { settledMonth: settleMonth } : {}),
+        reference: settleRef.trim(),
+        note: settleNote.trim(),
+        ...(dateMs ? { date: dateMs } : {}),
+      });
+      notifyChanged("doctorSettlements", "bookEntries");
+      setSettleAmt("");
+      setSettleMonth("");
+      setSettleRef("");
+      setSettleNote("");
+      setToast(`Payment ${inr(amt)}${settleMonth ? ` (${fmtMonthLabel(settleMonth)})` : ""} recorded & synced to Cash/Bank Book ✓`);
+    } catch (err: unknown) {
+      setToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSettleBusy(false);
+    }
+  };
+
+  const removeSettlement = async (entryId: string, amt: number, isAdv: boolean) => {
+    if (!confirm(`Delete this ${isAdv ? "advance" : "settlement"} of ${inr(amt)}? This will also remove the entry from Cash/Bank Book.`)) return;
+    setSettleBusy(true);
+    try {
+      await api("deleteDoctorSettlement", { id: entryId });
+      notifyChanged("doctorSettlements", "bookEntries");
+      setToast("Settlement entry & Cash/Bank Book entry deleted ✓");
+    } catch (err: unknown) {
+      setToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSettleBusy(false);
+    }
+  };
+
+  const settleLedger = useMemo(() => {
+    if (!settleDrId) return null;
+    const dr = (doctorsQ.data ?? []).find((d) => d.id === settleDrId);
+    const ye = yearEndRows.find((r) => r.drId === settleDrId);
+    const periodRow = computed?.doctorRows.find((r) => r.drId === settleDrId);
+    const history = (settlementsQ.data ?? [])
+      .filter((s) => String(s.doctorId ?? "") === settleDrId)
+      .filter((s) => {
+        const dk = String(s.dateKey || "");
+        return s.fyCode ? s.fyCode === selectedFy.code : (!dk || (dk >= selectedFy.startKey && dk <= selectedFy.endKey));
+      })
+      .sort((a, b) => (toDate(b.date)?.getTime() ?? 0) - (toDate(a.date)?.getTime() ?? 0));
+
+    // Month-wise earned, paid & pending inside selected FY
+    const drPartyIds = new Set<string>();
+    if (dr?.relatedPartyId) drPartyIds.add(String(dr.relatedPartyId));
+    if (Array.isArray(dr?.relatedPartyIds)) dr.relatedPartyIds.forEach((pid: string) => drPartyIds.add(String(pid)));
+    (partiesQ.data ?? []).forEach((p) => { if (String(p.relatedDoctorId ?? "") === settleDrId) drPartyIds.add(p.id); });
+
+    const drRules = new Map<string, number>();
+    (rulesQ.data ?? []).forEach((r) => {
+      if (String(r.drCode || r.doctorId) === settleDrId) {
+        drRules.set(`${String(r.partyId ?? "")}|${String(r.productId ?? "")}`, Number(r.pct ?? r.commissionPct) || 0);
+      }
+    });
+    const defaultPct = Number(dr?.commissionPct) || 0;
+
+    const mMap = new Map<string, { monthKey: string; bills: number; sales: number; earned: number }>();
+    for (const o of fyOrdersQ.data ?? []) {
+      if (o.status === "cancelled" || (!SOLD_STATUSES.has(String(o.status)) && !o.isReturn)) continue;
+      const pid = String(o.partyId ?? "");
+      if (!drPartyIds.has(pid)) continue;
+      const dt = toDate(o.billedAt ?? o.createdAt);
+      const mk = String(o.monthKey || (dt ? iso(dt).slice(0, 7) : "")).slice(0, 7);
+      if (!mk) continue;
+      const sign = o.isReturn ? -1 : 1;
+      let ordSales = 0, ordEarned = 0;
+      for (const it of (o.items ?? []) as Array<Record<string, unknown>>) {
+        const lt = sign * (Number(it.taxable) || 0);
+        const pct = drRules.get(`${pid}|${String(it.productId ?? "")}`) ?? defaultPct;
+        ordSales += lt;
+        ordEarned += (lt * pct) / 100;
+      }
+      const cur = mMap.get(mk) ?? { monthKey: mk, bills: 0, sales: 0, earned: 0 };
+      if (!o.isReturn) cur.bills += 1;
+      cur.sales = r2(cur.sales + ordSales);
+      cur.earned = r2(cur.earned + ordEarned);
+      mMap.set(mk, cur);
+    }
+
+    const explicitByMonth = new Map<string, number>();
+    let generalPool = r2(ye?.openingAdvance ?? 0);
+    for (const s of history) {
+      const amt = Number(s.amount) || 0;
+      const sm = String(s.settledMonth ?? "");
+      if (sm && /^\d{4}-\d{2}$/.test(sm)) {
+        explicitByMonth.set(sm, r2((explicitByMonth.get(sm) ?? 0) + amt));
+        if (!mMap.has(sm)) mMap.set(sm, { monthKey: sm, bills: 0, sales: 0, earned: 0 });
+      } else {
+        generalPool = r2(generalPool + amt);
+      }
+    }
+
+    let opDueRem = r2(ye?.openingPayable ?? 0);
+    if (opDueRem > 0.01 && generalPool > 0.01) {
+      const cut = Math.min(opDueRem, generalPool);
+      opDueRem = r2(opDueRem - cut);
+      generalPool = r2(generalPool - cut);
+    }
+
+    const monthRowsChron = [...mMap.values()]
+      .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
+      .map((m) => {
+        const direct = explicitByMonth.get(m.monthKey) ?? 0;
+        let bal = r2(m.earned - direct);
+        let fifoPaid = 0;
+        if (bal > 0.01 && generalPool > 0.01) {
+          fifoPaid = r2(Math.min(bal, generalPool));
+          generalPool = r2(generalPool - fifoPaid);
+          bal = r2(bal - fifoPaid);
+        }
+        return {
+          monthKey: m.monthKey,
+          label: fmtMonthLabel(m.monthKey),
+          bills: m.bills,
+          sales: m.sales,
+          earned: m.earned,
+          paid: r2(direct + fifoPaid),
+          pending: bal,
+        };
+      });
+    const monthRows = [...monthRowsChron].reverse();
+
+    return {
+      drId: settleDrId,
+      drName: String(dr?.name || ye?.drName || periodRow?.drName || settleDrId),
+      drArea: String(dr?.areaName || ye?.drArea || periodRow?.drArea || ""),
+      periodReward: periodRow?.reward ?? 0,
+      openingPayable: ye?.openingPayable ?? 0,
+      openingAdvance: ye?.openingAdvance ?? 0,
+      fyEarned: ye?.fyEarned ?? 0,
+      advCut: ye?.advCut ?? 0,
+      fySettled: ye?.fySettled ?? 0,
+      closingPayable: ye?.closingPayable ?? 0,
+      closingAdvance: ye?.closingAdvance ?? 0,
+      netPending: ye?.netPending ?? 0,
+      monthRows,
+      history,
+    };
+  }, [settleDrId, doctorsQ.data, partiesQ.data, rulesQ.data, fyOrdersQ.data, yearEndRows, computed, settlementsQ.data, selectedFy]);
 
   const drCols: Column<DrSummaryRow>[] = [
     {
@@ -763,15 +919,55 @@ export default function DrReward() {
       value: (r) => r.partyNames.join(", "),
       render: (r) => (
         <div className="flex max-w-md flex-wrap gap-1">
-          {r.partyNames.slice(0, 4).map((p) => <Badge key={p} color="blue">{p}</Badge>)}
-          {r.partyNames.length > 4 && <Badge>+{r.partyNames.length - 4}</Badge>}
+          {r.partyPairs.slice(0, 4).map((p) => (
+            <button
+              key={p.key}
+              type="button"
+              onClick={(e) => { e.stopPropagation(); openPairKey(p.key); }}
+              title="Open product rules & qty breakdown"
+              className="rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-700 ring-1 ring-sky-200 transition hover:bg-sky-100"
+            >
+              {p.name}
+            </button>
+          ))}
+          {r.partyPairs.length > 4 && <Badge>+{r.partyPairs.length - 4}</Badge>}
         </div>
       ),
     },
     { key: "billCount", label: "Bills", align: "center", value: (r) => r.billCount },
     { key: "taxableSales", label: "Total Sales (Without Tax)", align: "right", value: (r) => r.taxableSales, render: (r) => <span className="font-semibold tabular-nums">{inr(r.taxableSales)}</span> },
     { key: "effectivePct", label: "Avg %", align: "right", value: (r) => r.effectivePct, render: (r) => <Badge color="violet">{r.effectivePct}%</Badge> },
-    { key: "reward", label: "Final Dr Reward", align: "right", value: (r) => r.reward, render: (r) => <b className="text-base text-emerald-600 tabular-nums">{inr(r.reward)}</b> },
+    { key: "reward", label: "Period Reward", align: "right", value: (r) => r.reward, render: (r) => <b className="text-base text-emerald-600 tabular-nums">{inr(r.reward)}</b> },
+    { key: "fySettled", label: "FY Paid", align: "right", value: (r) => r.fySettled, render: (r) => <span className="font-semibold text-emerald-700 tabular-nums">{r.fySettled > 0.01 ? inr(r.fySettled) : "—"}</span> },
+    {
+      key: "netPending",
+      label: "FY Pending",
+      align: "right",
+      value: (r) => r.netPending,
+      render: (r) =>
+        r.netPending > 0.01 ? (
+          <b className="text-rose-600 tabular-nums">{inr(r.netPending)}</b>
+        ) : r.netPending < -0.01 ? (
+          <b className="text-violet-700 tabular-nums">{inr(r.netPending)}</b>
+        ) : (
+          <Badge color="green">Settled</Badge>
+        ),
+    },
+    {
+      key: "actions",
+      label: "",
+      align: "right",
+      value: () => "",
+      render: (r) => (
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); openSettleDrawer(r.drId); }}
+          className="inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+        >
+          <Wallet className="size-3.5" /> {isClosedView ? "History" : "Settle"}
+        </button>
+      ),
+    },
   ];
 
   const yeCols: Column<DrYearEndRow>[] = [
@@ -802,16 +998,31 @@ export default function DrReward() {
     { key: "advCut", label: "Adv Cut", align: "right", value: (r) => r.advCut, render: (r) => <span className="font-semibold text-violet-700 tabular-nums">{r.advCut > 0 ? inr(r.advCut) : "—"}</span> },
     { key: "fySettled", label: `Settled (${selectedFy.label})`, align: "right", value: (r) => r.fySettled, render: (r) => <span className="font-semibold text-emerald-700 tabular-nums">{r.fySettled > 0 ? inr(r.fySettled) : "—"}</span> },
     {
-      key: "closingPayable",
+      key: "netPending",
       label: "Closing Balance",
       align: "right",
-      value: (r) => r.closingPayable - r.closingAdvance,
+      value: (r) => r.netPending,
       render: (r) => (
         <div className="flex flex-col items-end gap-0.5">
-          {r.closingPayable > 0.01 && <b className="text-rose-600 tabular-nums">Payable {inr(r.closingPayable)}</b>}
-          {r.closingAdvance > 0.01 && <b className="text-violet-700 tabular-nums">Adv B/F {inr(r.closingAdvance)}</b>}
-          {r.closingPayable <= 0.01 && r.closingAdvance <= 0.01 && <Badge color="green">Settled</Badge>}
+          {r.netPending > 0.01 && <b className="text-rose-600 tabular-nums">Payable {inr(r.netPending)}</b>}
+          {r.netPending < -0.01 && <b className="text-violet-700 tabular-nums">{inr(r.netPending)}</b>}
+          {Math.abs(r.netPending) <= 0.01 && <Badge color="green">Settled</Badge>}
         </div>
+      ),
+    },
+    {
+      key: "actions",
+      label: "",
+      align: "right",
+      value: () => "",
+      render: (r) => (
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); openSettleDrawer(r.drId); }}
+          className="inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+        >
+          <Wallet className="size-3.5" /> {isClosedView ? "History" : "Settle"}
+        </button>
       ),
     },
   ];
@@ -845,64 +1056,22 @@ export default function DrReward() {
       />
 
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        <StatCard label="Final Dr Reward" value={computed?.totalReward ?? 0} money icon={Award} tone="emerald" />
-        <StatCard label="Linked Sales (Without Tax)" value={computed?.totalSales ?? 0} money icon={Stethoscope} tone="violet" delay={0.05} />
-        <StatCard label="Active Doctors" value={computed?.activeDrCount ?? 0} icon={Stethoscope} tone="sky" delay={0.1} />
-        <StatCard label="Dr − Party Pairs" value={computed?.pairRows.length ?? 0} icon={Store} tone="amber" delay={0.15} />
+        <StatCard label="Period Dr Reward" value={computed?.totalReward ?? 0} money tone="emerald" />
+        <StatCard label={`Paid (${selectedFy.label})`} value={r2(yearEndRows.reduce((s, r) => s + r.fySettled, 0))} money tone="sky" delay={0.05} />
+        <StatCard label="Active Doctors" value={computed?.activeDrCount ?? 0} tone="violet" delay={0.1} />
+        <StatCard label={`Net Pending (${selectedFy.label})`} value={r2(yearEndRows.reduce((s, r) => s + r.netPending, 0))} money tone="rose" delay={0.15} onClick={() => setView("doctor")} />
       </div>
 
       {error && <ErrorBox error={error} />}
 
-      {view === "pair" ? (
-        <DataTable
-          rows={computed ? computed.pairRows : null}
-          columns={pairCols}
-          onRowClick={(r) => {
-            setSelectedPairKey(r.key);
-            setEditingRuleProdId(null);
-            setEditingQtyProdId(null);
-            setEditingDefaultPct(false);
-          }}
-          exportName={`dr_party_reward_${from}_${to}`}
-          initialSort={{ key: "reward", dir: "desc" }}
-          pageSize={30}
-          searchPlaceholder="Search doctor, party, area, salesman…"
-          toolbar={
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
-                <button type="button" onClick={() => setView("pair")} className="rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-brand-700 shadow">Dr − Party</button>
-                <button type="button" onClick={() => setView("doctor")} className="rounded-lg px-3 py-1.5 text-xs font-bold text-muted">Doctor Total</button>
-                <button type="button" onClick={() => setView("yearend")} className="rounded-lg px-3 py-1.5 text-xs font-bold text-muted">Year-End Balance</button>
-              </div>
-              <select className="input w-auto py-1.5 text-xs" value={drFilter} onChange={(e) => setDrFilter(e.target.value)}>
-                <option value="">All doctors ({activeDoctors.length})</option>
-                {activeDoctors.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-              </select>
-              <select className="input w-auto py-1.5 text-xs" value={mrFilter} onChange={(e) => setMrFilter(e.target.value)}>
-                <option value="">All salesmen</option>
-                {salesmen.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-              </select>
-              <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs font-semibold">
-                <input type="checkbox" checked={billedOnly} onChange={(e) => setBilledOnly(e.target.checked)} className="size-3.5 accent-emerald-600" />
-                Billed only
-              </label>
-              <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs font-semibold">
-                <input type="checkbox" checked={showZero} onChange={(e) => setShowZero(e.target.checked)} className="size-3.5 accent-brand-600" />
-                Show ₹0 parties
-              </label>
-            </div>
-          }
-          footer={(rows) => {
-            const sSales = rows.reduce((s, r) => s + r.taxableSales, 0);
-            const sRew = rows.reduce((s, r) => s + r.reward, 0);
-            return <span className="font-semibold text-ink">Total Sales {inr(sSales)} · Final Reward <b className="text-emerald-700">{inr(sRew)}</b></span>;
-          }}
-        />
-      ) : view === "doctor" ? (
+      {view === "doctor" ? (
         <DataTable
           rows={computed ? computed.doctorRows : null}
           columns={drCols}
-          onRowClick={(r) => { setDrFilter(r.drId); setView("pair"); }}
+          onRowClick={(r) => {
+            if (r.partyPairs.length > 0) openPairKey(r.partyPairs[0].key);
+            else openSettleDrawer(r.drId);
+          }}
           exportName={`doctor_final_reward_${from}_${to}`}
           initialSort={{ key: "reward", dir: "desc" }}
           pageSize={30}
@@ -910,7 +1079,6 @@ export default function DrReward() {
           toolbar={
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
-                <button type="button" onClick={() => setView("pair")} className="rounded-lg px-3 py-1.5 text-xs font-bold text-muted">Dr − Party</button>
                 <button type="button" onClick={() => setView("doctor")} className="rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-brand-700 shadow">Doctor Total</button>
                 <button type="button" onClick={() => setView("yearend")} className="rounded-lg px-3 py-1.5 text-xs font-bold text-muted">Year-End Balance</button>
               </div>
@@ -939,13 +1107,12 @@ export default function DrReward() {
           rows={yearEndRows}
           columns={yeCols}
           exportName={`doctor_yearend_balance_${selectedFy.code}`}
-          initialSort={{ key: "closingPayable", dir: "desc" }}
+          initialSort={{ key: "netPending", dir: "desc" }}
           pageSize={30}
           searchPlaceholder="Search doctor…"
           toolbar={
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex gap-1 rounded-xl bg-slate-100 p-1">
-                <button type="button" onClick={() => setView("pair")} className="rounded-lg px-3 py-1.5 text-xs font-bold text-muted">Dr − Party</button>
                 <button type="button" onClick={() => setView("doctor")} className="rounded-lg px-3 py-1.5 text-xs font-bold text-muted">Doctor Total</button>
                 <button type="button" onClick={() => setView("yearend")} className="rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-brand-700 shadow">Year-End Balance</button>
               </div>
@@ -1008,6 +1175,13 @@ export default function DrReward() {
                   </span>
                 )}
               </div>
+              <button
+                type="button"
+                className="btn-ghost py-1 text-xs"
+                onClick={() => openSettleDrawer(selectedPair.drId, selectedPair.reward)}
+              >
+                <Wallet className="size-3.5 text-emerald-700" /> Settle / History
+              </button>
               <button
                 type="button"
                 className="btn-ghost py-1 text-xs"
@@ -1237,6 +1411,302 @@ export default function DrReward() {
               <KV label="Doctor" value={selectedPair.drName} />
               <KV label="Party" value={selectedPair.partyName} />
               <KV label="Salesman" value={selectedPair.mrName} />
+            </div>
+          </div>
+        )}
+      </Drawer>
+
+      <Drawer
+        open={!!settleLedger}
+        onClose={() => setSettleDrId(null)}
+        width={680}
+        title={settleLedger ? `Dr Reward Settlement · ${settleLedger.drName}` : ""}
+        subtitle={settleLedger ? `${[settleLedger.drArea, selectedFy.label].filter(Boolean).join(" · ")} · Separate from sales bills · Synced with Cash/Bank Book & MR App` : undefined}
+      >
+        {settleLedger && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="rounded-xl bg-slate-50 p-2.5">
+                <div className="text-[11px] text-muted">Period Reward</div>
+                <div className="font-extrabold text-ink tabular-nums">{inr(settleLedger.periodReward)}</div>
+              </div>
+              <div className="rounded-xl bg-slate-50 p-2.5">
+                <div className="text-[11px] text-muted">FY Earned{settleLedger.openingPayable > 0.01 ? " + B/F" : ""}</div>
+                <div className="font-extrabold text-ink tabular-nums">{inr(r2(settleLedger.fyEarned + settleLedger.openingPayable))}</div>
+              </div>
+              <div className="rounded-xl bg-emerald-50 p-2.5">
+                <div className="text-[11px] text-emerald-700">FY Paid{settleLedger.openingAdvance > 0.01 ? " + Adv B/F" : ""}</div>
+                <div className="font-extrabold text-emerald-700 tabular-nums">{inr(r2(settleLedger.fySettled + settleLedger.openingAdvance))}</div>
+              </div>
+              <div className={clsx("rounded-xl p-2.5 text-white", settleLedger.netPending > 0.01 ? "bg-gradient-to-br from-rose-500 to-amber-500" : settleLedger.netPending < -0.01 ? "bg-gradient-to-br from-violet-600 to-indigo-600" : "bg-gradient-to-br from-emerald-500 to-teal-500")}>
+                <div className="text-[11px] text-white/85">Net Pending</div>
+                <div className="font-extrabold tabular-nums">{inr(settleLedger.netPending)}</div>
+              </div>
+            </div>
+            {settleLedger.netPending < -0.01 && (
+              <div className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-800">
+                Overpaid / Credit balance of <b>{inr(Math.abs(settleLedger.netPending))}</b> ({inr(settleLedger.netPending)}) — automatically settles against future earned bills.
+              </div>
+            )}
+
+            {!isClosedView ? (
+              <form onSubmit={submitSettlement} className="space-y-3 rounded-2xl border border-line bg-slate-50/70 p-4">
+                {(settleLedger.netPending > 0.01 || (settleLedger.periodReward > 0.01 && settleLedger.periodReward !== settleLedger.netPending)) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-muted uppercase">Add Payment</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {settleLedger.netPending > 0.01 && (
+                        <button type="button" onClick={() => setSettleAmt(String(settleLedger.netPending))} className="rounded-lg border border-emerald-300 bg-white px-2 py-1 font-bold text-emerald-700 hover:bg-emerald-50">
+                          Fill Pending {inr(settleLedger.netPending)}
+                        </button>
+                      )}
+                      {settleLedger.periodReward > 0.01 && settleLedger.periodReward !== settleLedger.netPending && (
+                        <button type="button" onClick={() => setSettleAmt(String(settleLedger.periodReward))} className="rounded-lg border border-sky-300 bg-white px-2 py-1 font-bold text-sky-700 hover:bg-sky-50">
+                          Fill Period {inr(settleLedger.periodReward)}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-muted uppercase">Amount (₹)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={settleAmt}
+                      onChange={(e) => setSettleAmt(e.target.value)}
+                      placeholder="0.00"
+                      className="input bg-white font-extrabold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-muted uppercase">For Month</label>
+                    <select
+                      value={settleMonth}
+                      onChange={(e) => {
+                        const mk = e.target.value;
+                        setSettleMonth(mk);
+                        const mr = settleLedger.monthRows.find((x) => x.monthKey === mk);
+                        if (mr && mr.pending > 0.01) setSettleAmt(String(mr.pending));
+                      }}
+                      className="input bg-white font-semibold"
+                    >
+                      <option value="">Auto FIFO (All)</option>
+                      {settleLedger.monthRows.map((m) => (
+                        <option key={m.monthKey} value={m.monthKey}>
+                          {m.label}{m.pending > 0.01 ? ` (${inr(m.pending)})` : " (Settled)"}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-muted uppercase">Date</label>
+                    <input
+                      type="date"
+                      required
+                      value={settleDate}
+                      onChange={(e) => setSettleDate(e.target.value)}
+                      className="input bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-muted uppercase">Mode</label>
+                    <select
+                      value={settleMode}
+                      onChange={(e) => {
+                        const m = e.target.value as "Cash" | "UPI" | "NEFT" | "Cheque";
+                        setSettleMode(m);
+                        setSettleBookId(pickDefaultBookId(m));
+                      }}
+                      className="input bg-white font-semibold"
+                    >
+                      <option value="Cash">Cash</option>
+                      <option value="UPI">UPI</option>
+                      <option value="NEFT">NEFT / RTGS</option>
+                      <option value="Cheque">Cheque</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-muted uppercase">Cash / Bank Account (auto-deducted)</label>
+                    <select
+                      value={settleBookId}
+                      onChange={(e) => setSettleBookId(e.target.value)}
+                      className="input bg-white font-semibold"
+                    >
+                      {cashBankAccounts.filter((a) => a.book === (settleMode === "Cash" ? "cash" : "bank")).length === 0 && (
+                        <option value="">Default {settleMode === "Cash" ? "Cash" : "Bank"} Book</option>
+                      )}
+                      {cashBankAccounts
+                        .filter((a) => a.book === (settleMode === "Cash" ? "cash" : "bank"))
+                        .map((a) => (
+                          <option key={a.id} value={a.id}>{String(a.name)}</option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-muted uppercase">Reference / UTR (optional)</label>
+                    <input
+                      type="text"
+                      value={settleRef}
+                      onChange={(e) => setSettleRef(e.target.value)}
+                      placeholder="UTR / Cheque / Receipt ref"
+                      className="input bg-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <input
+                    type="text"
+                    value={settleNote}
+                    onChange={(e) => setSettleNote(e.target.value)}
+                    placeholder="Optional note (e.g. Dec month reward settled)"
+                    className="input flex-1 bg-white"
+                  />
+                  <button type="submit" disabled={settleBusy} className="btn-primary shrink-0">
+                    {settleBusy ? "Saving…" : "Record Payment"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                Financial year {selectedFy.label} is closed. View-only history.
+              </div>
+            )}
+
+            <div>
+              <h4 className="mb-2 text-xs font-extrabold tracking-wide text-muted uppercase">
+                Month-Wise Reward ({settleLedger.monthRows.length})
+              </h4>
+              {settleLedger.monthRows.length > 0 ? (
+                <div className="overflow-x-auto rounded-xl border border-line">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50">
+                      <tr>
+                        <th className="px-3 py-2 text-left">Month</th>
+                        <th className="px-3 py-2 text-right">Sales</th>
+                        <th className="px-3 py-2 text-right">Earned</th>
+                        <th className="px-3 py-2 text-right">Paid</th>
+                        <th className="px-3 py-2 text-right">Balance</th>
+                        {!isClosedView && <th className="px-3 py-2 text-right" />}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {settleLedger.monthRows.map((m) => (
+                        <tr key={m.monthKey} className={settleMonth === m.monthKey ? "bg-emerald-50/70" : undefined}>
+                          <td className="px-3 py-2 font-bold text-ink whitespace-nowrap">
+                            {m.label}
+                            <span className="ml-1.5 text-[10.5px] font-normal text-muted">({m.bills}b)</span>
+                          </td>
+                          <td className="px-3 py-2 text-right text-muted tabular-nums">{inr(m.sales)}</td>
+                          <td className="px-3 py-2 text-right font-bold text-ink tabular-nums">{inr(m.earned)}</td>
+                          <td className="px-3 py-2 text-right font-semibold text-emerald-700 tabular-nums">{m.paid > 0.01 ? inr(m.paid) : "—"}</td>
+                          <td className="px-3 py-2 text-right tabular-nums">
+                            {m.pending > 0.01 ? (
+                              <b className="text-rose-600">{inr(m.pending)}</b>
+                            ) : m.pending < -0.01 ? (
+                              <b className="text-violet-700">{inr(m.pending)}</b>
+                            ) : (
+                              <Badge color="green">Settled</Badge>
+                            )}
+                          </td>
+                          {!isClosedView && (
+                            <td className="px-3 py-2 text-right">
+                              {m.pending > 0.01 && (
+                                <button
+                                  type="button"
+                                  onClick={() => { setSettleMonth(m.monthKey); setSettleAmt(String(m.pending)); }}
+                                  className="rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                                >
+                                  Settle
+                                </button>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-line p-3 text-center text-xs text-muted">
+                  No month-wise orders found in {selectedFy.label}.
+                </div>
+              )}
+            </div>
+
+            <div>
+              <h4 className="mb-2 flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-muted uppercase">
+                <History className="size-3.5 text-brand-700" /> Settlement &amp; Advance History ({settleLedger.history.length})
+              </h4>
+              {settleLedger.history.length > 0 ? (
+                <div className="overflow-x-auto rounded-xl border border-line">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50">
+                      <tr>
+                        <th className="px-3 py-2 text-left">Date</th>
+                        <th className="px-3 py-2 text-left">Type / Mode</th>
+                        <th className="px-3 py-2 text-left">Account / Note</th>
+                        <th className="px-3 py-2 text-right">Amount</th>
+                        {!isClosedView && <th className="px-3 py-2 text-right" />}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {settleLedger.history.map((s) => {
+                        const isAdv = s.type === "advance";
+                        const amt = Number(s.amount) || 0;
+                        return (
+                          <tr key={s.id}>
+                            <td className="px-3 py-2 whitespace-nowrap text-muted">
+                              <div className="font-semibold text-ink">{fmtDate(s.date)}</div>
+                              <div className="text-[10.5px]">{String(s.createdByName || "Admin")}</div>
+                            </td>
+                            <td className="px-3 py-2">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <Badge color={isAdv ? "violet" : "green"}>{isAdv ? "Advance" : "Settled"}</Badge>
+                                {s.settledMonth ? <Badge color="blue">{fmtMonthLabel(String(s.settledMonth))}</Badge> : null}
+                                <span className="font-semibold text-ink">{String(s.mode || "Cash")}</span>
+                              </div>
+                              {s.reference ? <div className="mt-0.5 text-[10.5px] text-muted">Ref: {String(s.reference)}</div> : null}
+                            </td>
+                            <td className="px-3 py-2 text-muted">
+                              {s.accountBookName ? <div className="font-semibold text-ink">{String(s.accountBookName)}</div> : null}
+                              {s.note ? <div>{String(s.note)}</div> : (!s.accountBookName ? "—" : null)}
+                            </td>
+                            <td className={clsx("px-3 py-2 text-right font-extrabold tabular-nums", isAdv ? "text-violet-700" : "text-emerald-700")}>
+                              {inr(amt)}
+                            </td>
+                            {!isClosedView && (
+                              <td className="px-3 py-2 text-right">
+                                <button
+                                  type="button"
+                                  disabled={settleBusy}
+                                  onClick={() => removeSettlement(String(s.id), amt, isAdv)}
+                                  className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                  title="Delete settlement entry"
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-line p-4 text-center text-xs text-muted">
+                  No settlements or advances recorded for {settleLedger.drName} in {selectedFy.label}.
+                </div>
+              )}
             </div>
           </div>
         )}

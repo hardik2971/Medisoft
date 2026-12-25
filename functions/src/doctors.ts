@@ -1,6 +1,7 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
+import { bookAccount, entryBase } from "./books";
 import { caller, db, HttpsError, istDayKey, num, round2, str, Timestamp, writeAuditLog } from "./common";
 import { assertDateWritable, fyCodeForDate } from "./yearEnd";
 
@@ -25,6 +26,8 @@ export const recordDoctorSettlement = onCall(async (req) => {
   const mode = str(d.mode) || "Cash";
   const reference = str(d.reference);
   const note = str(d.note);
+  const rawMonth = str(d.settledMonth);
+  const settledMonth = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : "";
   const dateMs = num(d.date);
   const entryDate = dateMs > 0 ? new Date(dateMs) : new Date();
   if (Number.isNaN(entryDate.getTime())) throw new HttpsError("invalid-argument", "Invalid date.");
@@ -53,6 +56,15 @@ export const recordDoctorSettlement = onCall(async (req) => {
   const drRef = db.doc(`doctors/${doctorId}`);
   const outRef = db.collection("doctorSettlements").doc();
   const dk = istDayKey(entryDate);
+  const book = /^cash$/i.test(mode) ? "cash" : "bank";
+  const reqAccountBookId = str(d.accountBookId);
+  let bookAcc: Record<string, any> | null = null;
+  try {
+    bookAcc = await bookAccount(book, reqAccountBookId || undefined);
+  } catch (err) {
+    if (reqAccountBookId) throw err;
+  }
+
   const allocBillSnaps = billAllocations.length
     ? await db.getAll(...billAllocations.map((a) => db.doc(`orders/${a.orderId}`)))
     : [];
@@ -74,6 +86,7 @@ export const recordDoctorSettlement = onCall(async (req) => {
     if (!drSnap.exists) throw new HttpsError("not-found", "Doctor not found.");
     const dr = drSnap.data()!;
     const drName = str(dr.name) || doctorId;
+    const bookRef = bookAcc ? db.collection("bookEntries").doc() : null;
 
     tx.set(outRef, {
       doctorId,
@@ -88,12 +101,34 @@ export const recordDoctorSettlement = onCall(async (req) => {
       dateKey: dk,
       monthKey: dk.slice(0, 7),
       fyCode,
+      ...(settledMonth ? { settledMonth } : {}),
       ...(settledAgainstFys.length ? { settledAgainstFy: settledAgainstFys[0], settledAgainstFys } : {}),
       billAllocations,
+      ...(bookRef && bookAcc ? { bookEntryId: bookRef.id, accountBookId: str(bookAcc.id), accountBookName: str(bookAcc.name), book } : {}),
       createdBy: c.uid,
       createdByName: c.name,
       createdAt: FieldValue.serverTimestamp(),
     });
+
+    if (bookRef && bookAcc) {
+      tx.set(bookRef, {
+        ...entryBase(book, str(bookAcc.id), "payment", amount, entryDate),
+        mode,
+        chequeNo: reference,
+        narration: note || `${type === "advance" ? "Doctor reward advance" : "Doctor reward settlement"} · Dr. ${drName}${settledMonth ? ` (${settledMonth})` : ""}`,
+        accountKind: "doctor",
+        accountId: doctorId,
+        accountName: type === "advance" ? "Dr. Reward Advance" : "Dr. Reward / Incentive",
+        accountGroup: "Doctor Reward",
+        paidTo: `Dr. ${drName}`,
+        source: "drSettlement",
+        doctorSettlementId: outRef.id,
+        voucherNo: outRef.id.slice(-6).toUpperCase(),
+        createdBy: c.uid,
+        createdByName: c.name,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    }
 
     writeAuditLog(tx, {
       vouchType: /^cash$/i.test(mode) ? "CB" : "BK",
@@ -103,7 +138,7 @@ export const recordDoctorSettlement = onCall(async (req) => {
       entryType: "Add",
       partyName: `Dr. ${drName} (${type === "advance" ? "Advance" : "Incentive Settle"})`,
       amount,
-      note: note || mode,
+      note: note || [mode, settledMonth].filter(Boolean).join(" · "),
       invDate: entryDate,
       userId: c.uid,
       userName: c.name,
@@ -131,6 +166,10 @@ export const deleteDoctorSettlement = onCall(async (req) => {
     const row = snap.data()!;
     if (!c.isAdmin && str(row.createdBy) !== c.uid) {
       throw new HttpsError("permission-denied", "Only admin or the user who recorded this entry can delete it.");
+    }
+    const bookEntryId = str(row.bookEntryId);
+    if (bookEntryId) {
+      tx.delete(db.doc(`bookEntries/${bookEntryId}`));
     }
     tx.delete(ref);
     writeAuditLog(tx, {
