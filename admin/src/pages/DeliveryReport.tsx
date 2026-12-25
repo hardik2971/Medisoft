@@ -12,16 +12,12 @@ import { fmtDateTime, inrShort } from "../lib/format";
 import { printInvoice, shareInvoicePdf } from "../lib/invoice";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
-const monthStart = () => {
-  const d = new Date();
-  return iso(new Date(d.getFullYear(), d.getMonth(), 1));
-};
 
 type DeliveryTab = "select" | "pending" | "in_transit" | "delivered";
 const SOLD_STATUSES = new Set(["billed", "ready", "dispatched", "delivered"]);
 
 export function DeliveryReport() {
-  const [from, setFrom] = useState(monthStart());
+  const [from, setFrom] = useState(iso(new Date()));
   const [to, setTo] = useState(iso(new Date()));
   const [tab, setTab] = useState<DeliveryTab>("select");
   const [personFilter, setPersonFilter] = useState("all");

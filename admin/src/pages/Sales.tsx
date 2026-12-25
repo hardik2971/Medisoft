@@ -3,7 +3,6 @@ import { collection, doc, getDoc, getDocs, query, where } from "firebase/firesto
 import { motion } from "framer-motion";
 import { CheckCircle2, ChevronDown, ChevronRight, Eye, FileText, HandCoins, MessageCircle, Pencil, Plus, Printer, Receipt, ReceiptText, RotateCcw, ShoppingCart, Trash2, Truck, Wallet, X, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { BillPaymentModal, cnAvailOf, computeEffectiveBillDues, fetchAccountBills, fetchAvailableCNs, PendingPaymentApprovals } from "./Accounts";
 
@@ -30,7 +29,6 @@ const monthBounds = (m: string) => {
   const [y, mo] = m.split("-").map(Number);
   return { start: `${m}-01`, end: iso(new Date(y, mo, 0)) };
 };
-const monthStart = () => { const d = new Date(); return iso(new Date(d.getFullYear(), d.getMonth(), 1)); };
 
 // =========================================================== Invoices & orders
 export function Invoices() {
@@ -51,6 +49,7 @@ export function Invoices() {
   const pMap = useMemo(() => byId(partiesQ.data), [partiesQ.data]);
   const printedIds = useMemo(() => new Set((printedQ.data ?? []).map((d) => String(d.id))), [printedQ.data]);
   const isPrinted = (o: Doc) => o.source === "NeoSoft invoice" || printedIds.has(o.id);
+  const isPendingPrint = (o: Doc) => o.status !== "pending" && o.status !== "cancelled" && !isPrinted(o);
   const salesmen = useMemo(
     () => (usersQ.data ?? []).filter((u) => u.active !== false && (u.role === "mr" || u.role === "manager")).sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? ""))),
     [usersQ.data],
@@ -79,9 +78,10 @@ export function Invoices() {
       salesOnly.filter((o) => {
         if (status === "all") return true;
         if (status === "billed") return o.status !== "pending" && o.status !== "cancelled";
+        if (status === "pending_print") return isPendingPrint(o);
         return o.status === status;
       }),
-    [salesOnly, status],
+    [salesOnly, status, printedIds],
   );
   const taxableOf = (o: Doc) => (o.subTotal != null ? Number(o.subTotal) || 0 : Math.max(0, (Number(o.total) || 0) - (Number(o.gst) || 0)));
   const sum = (f: (o: Doc) => boolean, k: "total" | "taxable" = "total") =>
@@ -322,6 +322,7 @@ export function Invoices() {
             ["all", `All (${salesOnly.length})`, Receipt],
             ["pending", `Pending (App order) (${salesOnly.filter((o) => o.status === "pending").length})`, Wallet],
             ["billed", `Billed (${salesOnly.filter((o) => o.status !== "pending" && o.status !== "cancelled").length})`, CheckCircle2],
+            ["pending_print", `Pending print (${salesOnly.filter(isPendingPrint).length})`, Printer],
             ["cancelled", `Cancelled (${salesOnly.filter((o) => o.status === "cancelled").length})`, XCircle],
           ] as const
         ).map(([k, label, Icon]) => (
@@ -506,7 +507,7 @@ export function Invoices() {
 
 // =========================================================== Sale Returns (separate page)
 export function SaleReturns() {
-  const [from, setFrom] = useState(monthStart());
+  const [from, setFrom] = useState(iso(new Date()));
   const [to, setTo] = useState(iso(new Date()));
   const [retFilter, setRetFilter] = useState<"all" | "normal" | "expired" | "damaged">("all");
   const [open, setOpen] = useState<Doc | null>(null);
@@ -1800,31 +1801,22 @@ export function Outstanding() {
     <>
       <PageHeader title="Outstanding" icon={Wallet} tone="rose" subtitle={`${inr(total)} receivable from ${num(due.length)} parties`} />
       {error && <ErrorBox error={error} />}
-      <div className="mb-3 grid gap-2.5 lg:grid-cols-3">
-        <Card className="p-3.5 lg:col-span-2">
-          <div className="mb-3 font-bold">By salesman <span className="text-xs font-medium text-muted">— click a bar to filter</span></div>
-          <ResponsiveContainer width="100%" height={260}>
-            <BarChart data={groups}>
-              <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} interval={0} angle={-20} textAnchor="end" height={50} />
-              <YAxis tickFormatter={(v) => inrShort(v)} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={88} />
-              <Tooltip formatter={(v) => inr(v as number)} contentStyle={{ borderRadius: 12 }} />
-              <Bar dataKey="total" name="Outstanding" radius={[8, 8, 0, 0]} onClick={(g: { name?: string }) => { if (g.name) setMr(mr === g.name ? null : g.name); }} className="cursor-pointer" animationDuration={1200}>
-                {groups.map((g) => <Cell key={g.name} fill={!mr || mr === g.name ? "#f43f5e" : "#fecdd3"} />)}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        </Card>
-        <Card className="max-h-[340px] overflow-y-auto p-3">
+      <Card className="mb-3 p-3">
+        <div className="mb-2 text-xs font-bold uppercase tracking-wider text-muted">By salesman <span className="font-medium normal-case">— click to filter</span></div>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5">
           {groups.map((g, i) => (
-            <motion.button key={g.name} initial={{ opacity: 0, x: 10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.03 }} onClick={() => setMr(mr === g.name ? null : g.name)}
-              className={clsx("flex w-full items-center gap-3 rounded-xl p-2.5 text-left transition", mr === g.name ? "bg-rose-50 ring-1 ring-rose-200" : "hover:bg-slate-50")}>
-              <Avatar name={g.name} size={34} />
-              <div className="flex-1"><div className="text-sm font-bold">{g.name}</div><div className="text-xs text-muted">{g.count} parties</div></div>
-              <div className="text-sm font-extrabold text-rose-600">{inrShort(g.total)}</div>
+            <motion.button key={g.name} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.02 }} onClick={() => setMr(mr === g.name ? null : g.name)}
+              className={clsx("flex w-full items-center gap-2.5 rounded-xl p-2 text-left transition", mr === g.name ? "bg-rose-50 ring-1 ring-rose-300" : "bg-slate-50/70 hover:bg-slate-100")}>
+              <Avatar name={g.name} size={32} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-bold">{g.name}</div>
+                <div className="text-[11px] text-muted">{g.count} parties</div>
+              </div>
+              <div className="text-sm font-extrabold text-rose-600 tabular-nums">{inrShort(g.total)}</div>
             </motion.button>
           ))}
-        </Card>
-      </div>
+        </div>
+      </Card>
       <DataTable rows={data ? rows : null} columns={cols} onRowClick={setSelectedParty} exportName="outstanding" initialSort={{ key: "outstanding", dir: "desc" }} searchPlaceholder="Search party, area…"
         toolbar={mr && <button className="btn-ghost" onClick={() => setMr(null)}>Salesman: {mr} ✕</button>}
         footer={(r) => <span className="font-semibold text-ink">Total {inr(r.reduce((s, p) => s + Number(p.outstanding), 0))}</span>} />

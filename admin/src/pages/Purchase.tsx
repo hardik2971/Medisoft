@@ -17,7 +17,6 @@ import { downloadPurchaseReturnPdf, printPurchaseReturn } from "../lib/invoice";
 import { BillPaymentModal, PendingPaymentApprovals } from "./Accounts";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
-const monthStart = () => { const d = new Date(); return iso(new Date(d.getFullYear(), d.getMonth() - 2, 1)); };
 const SIX_MONTHS = 183 * 864e5;
 const expMs = (b: Doc) => toDate(b.expiry)?.getTime() ?? Infinity;
 export function expiryState(b: Doc): "expired" | "near" | "ok" {
@@ -502,7 +501,7 @@ function useDeletePurchase(refresh: () => void, setOpen: (v: Doc | null) => void
 // =========================================================== Purchase bills (separate page)
 export function Purchases() {
   const [params, setParams] = useSearchParams();
-  const [from, setFrom] = useState(monthStart());
+  const [from, setFrom] = useState(iso(new Date()));
   const [to, setTo] = useState(iso(new Date()));
   const [open, setOpen] = useState<Doc | null>(null);
   const [form, setForm] = useState(params.get("new") === "1");
@@ -594,7 +593,7 @@ export function Purchases() {
 
 // =========================================================== Purchase Returns (separate page)
 export function PurchaseReturns() {
-  const [from, setFrom] = useState(monthStart());
+  const [from, setFrom] = useState(iso(new Date()));
   const [to, setTo] = useState(iso(new Date()));
   const [retFilter, setRetFilter] = useState<"all" | "damaged" | "expired">("all");
   const [open, setOpen] = useState<Doc | null>(null);
