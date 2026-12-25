@@ -636,8 +636,8 @@ class _BillBatchSheetState extends ConsumerState<_BillBatchSheet> {
               final b = byId[it.batchId]!;
               if (b.expiryLevel != 2) {
                 final avail = b.stock - (taken[b.id] ?? 0);
-                final q = avail > 0 ? (avail < rem ? avail : rem) : rem;
-                if (q > 0) {
+                if (avail > 0) {
+                  final q = avail < rem ? avail : rem;
                   m[b.id] = q;
                   taken[b.id] = (taken[b.id] ?? 0) + q;
                   rem -= q;
@@ -1042,7 +1042,7 @@ class _SingleRowItemsTable extends StatelessWidget {
                           ),
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                            child: _cellBox(it.free > 0 ? '${it.qty}+${it.free}f' : '${it.qty}'),
+                            child: _cellBox(it.free > 0 ? '${it.qty}+${it.free}' : '${it.qty}'),
                           ),
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),

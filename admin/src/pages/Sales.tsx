@@ -34,8 +34,8 @@ const monthStart = () => { const d = new Date(); return iso(new Date(d.getFullYe
 
 // =========================================================== Invoices & orders
 export function Invoices() {
-  const [from, setFrom] = useState(monthStart());
-  const [to, setTo] = useState(iso(new Date()));
+  const [from, setFrom] = useState(() => iso(new Date()));
+  const [to, setTo] = useState(() => iso(new Date()));
   const [status, setStatus] = useState<string>("all");
   const [toast, setToast] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<OrderDraft[]>(() => loadOrderDrafts());
@@ -47,7 +47,10 @@ export function Invoices() {
   const { data, error, refresh } = useRange("orders", "createdAt", from, to);
   const partiesQ = useCollection("parties");
   const usersQ = useCollection("users");
+  const printedQ = useCollection("printedBills");
   const pMap = useMemo(() => byId(partiesQ.data), [partiesQ.data]);
+  const printedIds = useMemo(() => new Set((printedQ.data ?? []).map((d) => String(d.id))), [printedQ.data]);
+  const isPrinted = (o: Doc) => o.source === "NeoSoft invoice" || printedIds.has(o.id);
   const salesmen = useMemo(
     () => (usersQ.data ?? []).filter((u) => u.active !== false && (u.role === "mr" || u.role === "manager")).sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? ""))),
     [usersQ.data],
@@ -213,27 +216,29 @@ export function Invoices() {
 
   const cols: Column<Doc>[] = [
     { key: "billNo", label: "Bill / Order", value: (o) => o.billNo || `#${o.orderNo}`, render: (o) => <span className="font-bold text-brand-700">{o.billNo || `#${o.orderNo}`}</span> },
-    { key: "createdAt", label: "Date", value: (o) => toDate(o.createdAt)?.getTime() ?? 0, render: (o) => fmtDateTime(o.createdAt) },
+    { key: "createdAt", label: "Date", value: (o) => toDate(o.createdAt)?.getTime() ?? 0, render: (o) => fmtDate(o.createdAt) },
     { key: "partyName", label: "Party", render: (o) => <span><span className="font-semibold">{o.partyName}</span>{o.areaName ? <span className="ml-1 text-xs text-muted">({o.areaName})</span> : null}</span> },
     { key: "mrName", label: "Salesman", value: (o) => String(pMap.get(o.partyId)?.mrName || o.mrName || "") },
-    { key: "items", label: "Items", align: "center", value: (o) => o.items?.length ?? 0 },
     { key: "subTotal", label: "Without GST", align: "right", value: (o) => Math.round(taxableOf(o)), render: (o) => <span className="tabular-nums">{inrShort(Math.round(taxableOf(o)))}</span> },
     { key: "total", label: "With GST", align: "right", value: (o) => Math.round(Number(o.total) || 0), render: (o) => <span className="font-bold tabular-nums">{inrShort(Math.round(Number(o.total) || 0))}</span> },
     {
       key: "actions",
       label: "Actions",
+      align: "right",
       value: () => "",
       render: (o) => (
         <div className="flex flex-nowrap items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            onClick={() => printInvoice(o).catch((e) => setToast(String(e?.message ?? e)))}
-            className="grid size-7 place-items-center rounded-lg border border-line bg-white text-ink hover:bg-slate-50"
-            title="Print PDF"
-            aria-label="Print PDF"
-          >
-            <Printer className="size-3.5" />
-          </button>
+          {!isPrinted(o) && (
+            <button
+              type="button"
+              onClick={() => printInvoice(o).catch((e) => setToast(String(e?.message ?? e)))}
+              className="grid size-7 place-items-center rounded-lg border border-line bg-white text-ink hover:bg-slate-50"
+              title="Print PDF"
+              aria-label="Print PDF"
+            >
+              <Printer className="size-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => shareRowWhatsAppPdf(o)}
@@ -298,8 +303,8 @@ export function Invoices() {
           </div>
         } />
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        <StatCard label="Sales (With GST)" value={sum((o) => o.status !== "cancelled")} money icon={Receipt} tone="emerald" />
-        <StatCard label="Without GST (Taxable)" value={sum((o) => o.status !== "cancelled", "taxable")} money icon={FileText} tone="sky" delay={0.05} />
+        <StatCard label="Sales (With GST)" value={sum((o) => o.status !== "pending" && o.status !== "cancelled")} money icon={Receipt} tone="emerald" />
+        <StatCard label="Without GST (Taxable)" value={sum((o) => o.status !== "pending" && o.status !== "cancelled", "taxable")} money icon={FileText} tone="sky" delay={0.05} />
         <StatCard label="Bills" value={salesOnly.length} icon={CheckCircle2} tone="violet" delay={0.1} />
         <StatCard
           label="Pending app orders"
@@ -311,7 +316,7 @@ export function Invoices() {
           onClick={() => setStatus((cur) => (cur === "pending" ? "all" : "pending"))}
         />
       </div>
-      <div className="mb-3 flex flex-wrap gap-2">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
         {(
           [
             ["all", `All (${salesOnly.length})`, Receipt],
@@ -335,6 +340,10 @@ export function Invoices() {
             {label}
           </button>
         ))}
+        <div className="ml-auto rounded-xl border border-line bg-white px-3 py-2 text-xs font-semibold text-ink tabular-nums shadow-xs">
+          Without GST <b>{inrShort(Math.round(rows.reduce((s, o) => s + taxableOf(o), 0)))}</b> · With GST{" "}
+          <b className="text-emerald-700">{inrShort(Math.round(rows.reduce((s, o) => s + (Number(o.total) || 0), 0)))}</b>
+        </div>
       </div>
       {error && <ErrorBox error={error} />}
       {selectedIds.size > 0 && (
@@ -415,11 +424,7 @@ export function Invoices() {
         searchPlaceholder="Search bill no, party, salesman…"
         initialSort={{ key: "createdAt", dir: "desc" }}
         toolbar={<DateRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />}
-        footer={(r) => (
-          <span className="font-semibold text-ink">
-            Without GST {inrShort(Math.round(r.reduce((s, o) => s + taxableOf(o), 0)))} · With GST {inrShort(Math.round(r.reduce((s, o) => s + (Number(o.total) || 0), 0)))}
-          </span>
-        )} />
+      />
       <Toast message={toast} onDone={() => setToast(null)} />
       <OrderDetailDrawer
         order={openOrder}

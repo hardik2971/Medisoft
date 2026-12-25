@@ -1037,6 +1037,7 @@ function PurchaseForm({
   const batchesQ = useCollection("batches");
   const recentPurQ = useCollection("purchases", [orderBy("billDate", "desc"), limit(150)], "purchases|recent150");
   const draftIdRef = useRef(initialDraft?.id || `pdraft_${Date.now()}`);
+  const savedDraftRef = useRef(false);
   const [supplierId, setSupplierId] = useState(String(initial?.supplierId ?? initialPo?.supplierId ?? initialDraft?.supplierId ?? ""));
   const [advAllocs, setAdvAllocs] = useState<Record<string, number>>({});
   const [expandedHist, setExpandedHist] = useState<Record<number, boolean>>({});
@@ -1260,7 +1261,7 @@ function PurchaseForm({
   const changed = (l: PLine) => { const p = pMap.get(l.productId); return !!p && ((Number(p.mrp) > 0 && Math.abs(Number(p.mrp) - l.mrp) > 0.009) || (Number(p.purchaseRate) > 0 && Math.abs(Number(p.purchaseRate) - l.rate) > 0.009)); };
 
   useEffect(() => {
-    if (initial || (!supplierId && !billNo.trim() && !remarks.trim() && lines.length === 0)) return;
+    if (initial || savedDraftRef.current || (!supplierId && !billNo.trim() && !remarks.trim() && lines.length === 0)) return;
     const supName = suppliers.data?.find((s) => s.id === supplierId)?.name ?? "Draft purchase";
     const list = upsertPurchaseDraft({
       id: draftIdRef.current,
@@ -1351,6 +1352,7 @@ function PurchaseForm({
         await api("deletePurchaseOrder", { poId: initialPo.id }).catch(() => {});
       }
       if (!initial) {
+        savedDraftRef.current = true;
         deletePurchaseDraft(draftIdRef.current);
         onDraftsChanged?.();
       }

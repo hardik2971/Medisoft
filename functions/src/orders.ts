@@ -72,19 +72,49 @@ function allocateLineBatches(params: {
   const batchById = new Map(allBatches.map((b) => [b.id, b]));
 
   if (rawPicks && rawPicks.length > 0) {
+    // Honor explicit batch picks up to each batch's available stock whenever other non-expired
+    // positive-stock batches exist, so exhausting/old batches spill excess qty to newer batches.
+    const unusedAfterPick = (bid: string) =>
+      allBatches.some((x) => x.id !== bid && stockOf(x) - (taken.get(x.id) ?? 0) > 0);
     let pickedTotal = 0;
     for (const pk of rawPicks) {
       const bid = str(pk?.batchId);
       const q = Math.max(0, Math.floor(num(pk?.qty)));
-      if (!bid || q <= 0) continue;
+      if (!bid || q <= 0 || pickedTotal >= need) continue;
       const b = batchById.get(bid);
       if (!b) throw new HttpsError("failed-precondition", `Selected batch for ${productName || pid} is unavailable or expired.`);
-      pickedTotal += q;
-      if (pickedTotal > need) throw new HttpsError("invalid-argument", `Allocated qty exceeds ordered qty for ${productName || pid}.`);
-      taken.set(bid, (taken.get(bid) ?? 0) + q);
-      alloc.push({ batchId: bid, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
+      const avail = Math.max(0, stockOf(b) - (taken.get(bid) ?? 0));
+      const desired = Math.min(q, need - pickedTotal);
+      const take = avail >= desired ? desired : (unusedAfterPick(bid) ? avail : desired);
+      if (take <= 0) continue;
+      pickedTotal += take;
+      taken.set(bid, (taken.get(bid) ?? 0) + take);
+      const existingIdx = alloc.findIndex((a) => a.batchId === bid);
+      if (existingIdx >= 0) alloc[existingIdx].qty += take;
+      else alloc.push({ batchId: bid, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: take });
     }
     need -= pickedTotal;
+    if (need > 0) {
+      for (const b of allBatches) {
+        if (need <= 0) break;
+        const avail = stockOf(b) - (taken.get(b.id) ?? 0);
+        if (avail <= 0) continue;
+        const q = Math.min(avail, need);
+        taken.set(b.id, (taken.get(b.id) ?? 0) + q);
+        const existingIdx = alloc.findIndex((a) => a.batchId === b.id);
+        if (existingIdx >= 0) alloc[existingIdx].qty += q;
+        else alloc.push({ batchId: b.id, batchNo: str(b.batchNo), expiry: str(b.expiryLabel), mrp: num(b.mrp), qty: q });
+        need -= q;
+      }
+      if (need > 0 && allBatches.length > 0) {
+        const target = (alloc.length ? batchById.get(str(alloc[0].batchId)) : undefined) ?? allBatches[0];
+        const existingIdx = alloc.findIndex((a) => a.batchId === target.id);
+        taken.set(target.id, (taken.get(target.id) ?? 0) + need);
+        if (existingIdx >= 0) alloc[existingIdx].qty += need;
+        else alloc.push({ batchId: target.id, batchNo: str(target.batchNo), expiry: str(target.expiryLabel), mrp: num(target.mrp), qty: need });
+        need = 0;
+      }
+    }
   } else {
     const ordered = prefBatchId
       ? [...allBatches.filter((b) => b.id === prefBatchId), ...allBatches.filter((b) => b.id !== prefBatchId)]

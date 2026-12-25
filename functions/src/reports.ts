@@ -33,7 +33,7 @@ import {
   reportSalesmanTopProducts,
   reportTaxCategoryPartySale,
 } from "./reportSales";
-import { loadOrders, loadParties, ReportParams, ReportResult } from "./reportUtils";
+import { loadOrders, loadParties, ReportParams, ReportResult, SOLD_STATUSES } from "./reportUtils";
 
 const ADMIN_ONLY_REPORTS = new Set<string>([
   "unregPartySale",
@@ -168,7 +168,8 @@ export const getDashboard = onCall(async (req) => {
     if (mrRule.showAllOutstanding === true) showAllOutstanding = true;
   }
 
-  const [orders, parties, visitsToday] = await Promise.all([loadOrders(rangeStart, now, mrId), loadParties(showAllOutstanding ? undefined : mrId), vq.count().get()]);
+  const [allOrders, parties, visitsToday] = await Promise.all([loadOrders(rangeStart, now, mrId, true), loadParties(showAllOutstanding ? undefined : mrId), vq.count().get()]);
+  const orders = allOrders.filter((o) => o.isReturn === true || SOLD_STATUSES.has(str(o.status)));
   const todayKey = istDayKey(now);
   const monthOrders = orders.filter((o) => (o.createdAt as FirebaseFirestore.Timestamp).toDate() >= monthStart);
   const todayOrders = orders.filter((o) => o.dateKey === todayKey);
@@ -183,15 +184,14 @@ export const getDashboard = onCall(async (req) => {
   const monthKey = todayKey.slice(0, 7);
   const tq = mrId ? db.collection("targets").where("mrId", "==", mrId).where("monthKey", "==", monthKey) : db.collection("targets").where("monthKey", "==", monthKey);
   const targetAmount = (await tq.get()).docs.reduce((s, d) => s + num(d.data().amount), 0);
-  const sold = new Set(["billed", "ready", "dispatched", "delivered"]);
-  const achieved = round2(monthOrders.filter((o) => sold.has(String(o.status))).reduce((s, o) => s + num(o.total), 0));
+  const achieved = round2(monthOrders.filter((o) => SOLD_STATUSES.has(str(o.status))).reduce((s, o) => s + num(o.total), 0));
 
   return {
     target: { month: monthKey, amount: targetAmount, achieved, pct: targetAmount > 0 ? round2((achieved / targetAmount) * 100) : 0 },
     todaySales: round2(todayOrders.reduce((s, o) => s + num(o.total), 0)),
     monthSales: round2(monthOrders.reduce((s, o) => s + num(o.total), 0)),
-    ordersToday: todayOrders.length,
-    pendingOrders: orders.filter((o) => o.status === "pending").length,
+    ordersToday: allOrders.filter((o) => o.dateKey === todayKey).length,
+    pendingOrders: allOrders.filter((o) => o.status === "pending").length,
     visitsToday: visitsToday.data().count,
     outstanding: round2(parties.reduce((s, p) => s + Math.max(0, num(p.outstanding)), 0)),
     activeParties: new Set(monthOrders.map((o) => o.partyId)).size,

@@ -44,11 +44,14 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
   const byDay = new Map<string, number>();
   let fySales = 0, monthSales = 0, todaySales = 0, returns = 0, invoices = 0, pending = 0;
   for (const o of orders) {
+    if (o.status === "pending" && !o.isReturn) {
+      pending++;
+      continue;
+    }
     const t = num(o.total);
     const mk = str(o.monthKey), dk = str(o.dateKey);
     fySales += t;
     if (o.isReturn) returns += -t; else invoices++;
-    if (o.status === "pending") pending++;
     if (mk === month) monthSales += t;
     if (dk === today) todaySales += t;
     inc(byMonth, mk, t);

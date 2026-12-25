@@ -1415,6 +1415,83 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const setLineCustomRate = (i: number, on: boolean, rate?: number) =>
     setLines((ls) => ls.map((l, j) => (j === i ? { ...l, customRate: on, savedRate: undefined, rate: on ? (rate ?? l.rate ?? defaultNewRate(l.productId)) : undefined, rateStr: undefined } : l)));
 
+  const prodBatchesOf = (productId: string) => {
+    const origAllocMap = new Map<string, number>();
+    for (const oit of (initial?.items ?? []) as Doc[]) {
+      if (oit.productId !== productId) continue;
+      for (const a of (oit.alloc ?? []) as Doc[]) {
+        const bid = String(a.batchId ?? "");
+        if (bid) origAllocMap.set(bid, (origAllocMap.get(bid) ?? 0) + (Number(a.qty) || 0));
+      }
+    }
+    return [...(batchesByProd.get(productId) ?? [])]
+      .map((b): Doc & { _avail: number; _expMs: number } => ({
+        ...b,
+        _avail: (Number(b.stock) || 0) + (origAllocMap.get(b.id) ?? 0),
+        _expMs: batchExpiryMs(b),
+      }))
+      .sort((a, b) => a._expMs - b._expMs);
+  };
+
+  const computeFifoAlloc = (
+    prodBatches: Array<Doc & { _avail: number; _expMs: number }>,
+    needQty: number,
+    prefIds: string[] = [],
+  ): Array<{ batchId: string; qty: number }> => {
+    const now = Date.now();
+    const active = prodBatches.filter((b) => b._expMs >= now);
+    const pool = active.length ? active : prodBatches;
+    const prefSet = new Set(prefIds.filter(Boolean));
+    const ordered = [
+      ...prefIds.map((id) => pool.find((b) => b.id === id)).filter((b): b is Doc & { _avail: number; _expMs: number } => !!b),
+      ...pool.filter((b) => !prefSet.has(b.id)),
+    ];
+    const res: Array<{ batchId: string; qty: number }> = [];
+    let rem = Math.max(0, needQty);
+    for (const b of ordered) {
+      if (rem <= 0) break;
+      const avail = Math.max(0, b._avail);
+      if (avail <= 0) continue;
+      const q = Math.min(avail, rem);
+      res.push({ batchId: b.id, qty: q });
+      rem -= q;
+    }
+    if (rem > 0 && ordered.length > 0) {
+      const target = res.length ? ordered.find((b) => b.id === res[0].batchId) ?? ordered[0] : ordered[0];
+      const existing = res.find((a) => a.batchId === target.id);
+      if (existing) existing.qty += rem;
+      else res.push({ batchId: target.id, qty: rem });
+    }
+    return res;
+  };
+
+  const resolveLineAlloc = (
+    l: Line,
+    prodBatches = prodBatchesOf(l.productId),
+  ): Array<{ batchId: string; qty: number }> => {
+    const needQty = Math.max(1, Number(l.qty) || 1) + Math.max(0, Number(l.free) || 0);
+    const now = Date.now();
+    const raw = l.alloc && l.alloc.length > 0 ? l.alloc : null;
+    if (!raw) return computeFifoAlloc(prodBatches, needQty, l.batchId ? [l.batchId] : []);
+    // Rebalance if any picked batch is expired or exceeds its available stock while another batch has positive stock.
+    const batchMap = new Map(prodBatches.map((b) => [b.id, b]));
+    const needsRebalance = raw.some((a) => {
+      const b = batchMap.get(a.batchId);
+      if (!b) return true;
+      const hasOtherPositive = prodBatches.some(
+        (x) => x.id !== b.id && x._expMs >= now && x._avail > 0,
+      );
+      if (b._expMs < now && prodBatches.some((x) => x._expMs >= now && x._avail > 0)) return true;
+      return hasOtherPositive && a.qty > Math.max(0, b._avail);
+    });
+    if (!needsRebalance) return raw;
+    return computeFifoAlloc(
+      prodBatches,
+      needQty,
+      raw.map((a) => a.batchId),
+    );
+  };
+
   const submit = async (andGenerateBill = false, andPrint = false) => {
     if (!partyId) return setErr("Select a party.");
     if (!lines.length) return setErr("Add at least one product.");
@@ -1441,7 +1518,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           ...(useCustom ? { customRate: true, rate: lineRateOf(l) } : {}),
           ...(!useCustom && (ptrToNet || l.ptrToNet) ? { ptrToNet: true } : {}),
           ...(l.batchId ? { batchId: l.batchId } : {}),
-          ...(l.alloc && l.alloc.length > 0 ? { alloc: l.alloc } : {}),
+          ...(l.alloc && l.alloc.length > 0 ? { alloc: resolveLineAlloc(l) } : {}),
         };
       });
       const shouldBill = (!initial && directBill) || (andGenerateBill && isPendingOrder);
@@ -1458,11 +1535,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
       let finalBillNo = r.billNo;
       const targetOrderId = r.orderId || initial?.id;
       if (shouldBill && !finalBillNo && targetOrderId) {
-        const allocations = lines.map((l) => {
-          if (l.alloc && l.alloc.length > 0) return l.alloc;
-          if (l.batchId) return [{ batchId: l.batchId, qty: Math.max(1, Number(l.qty) || 1) + Math.max(0, Number(l.free) || 0) }];
-          return [];
-        });
+        const allocations = lines.map((l) => (l.alloc && l.alloc.length > 0 ? resolveLineAlloc(l) : []));
         const billed = await api<{ billNo?: string }>("setOrderStatus", { orderId: targetOrderId, status: "billed", allocations });
         finalBillNo = billed.billNo || `#${r.orderNo}`;
       }
@@ -1870,18 +1943,9 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                   {canPickBatch && (() => {
                     const needQty = Math.max(1, l.qty) + Math.max(0, l.free);
                     const now = Date.now();
-                    const origAllocMap = new Map<string, number>();
-                    for (const oit of (initial?.items ?? []) as Doc[]) {
-                      if (oit.productId !== l.productId) continue;
-                      for (const a of (oit.alloc ?? []) as Doc[]) {
-                        const bid = String(a.batchId ?? "");
-                        if (bid) origAllocMap.set(bid, (origAllocMap.get(bid) ?? 0) + (Number(a.qty) || 0));
-                      }
-                    }
-                    const prodBatches = [...(batchesByProd.get(l.productId) ?? [])]
-                      .map((b): Doc & { _avail: number; _expMs: number } => ({ ...b, _avail: (Number(b.stock) || 0) + (origAllocMap.get(b.id) ?? 0), _expMs: batchExpiryMs(b) }))
-                      .sort((a, b) => a._expMs - b._expMs);
-                    const pickedAllocSum = (l.alloc ?? []).reduce((s, a) => s + a.qty, 0);
+                    const prodBatches = prodBatchesOf(l.productId);
+                    const effectiveAlloc = resolveLineAlloc(l, prodBatches);
+                    const pickedAllocSum = effectiveAlloc.reduce((s, a) => s + a.qty, 0);
                     const batchRateSummary = (bId: string) => {
                       const br = batchRateInfo(p, bId);
                       const useNet = l.ptrToNet || ptrToNet || rateType === "net";
@@ -1914,9 +1978,9 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                                 );
                               })}
                             </select>
-                            {l.alloc && l.alloc.length > 0 && (
+                            {(effectiveAlloc.length > 1 || (l.alloc && l.alloc.length > 0)) && effectiveAlloc.length > 0 && (
                               <span className="font-semibold text-emerald-700">
-                                Split: {l.alloc.map((a) => `${prodBatches.find((b) => b.id === a.batchId)?.batchNo ?? a.batchId} (${a.qty})`).join(" + ")}
+                                Split: {effectiveAlloc.map((a) => `${prodBatches.find((b) => b.id === a.batchId)?.batchNo ?? a.batchId} (${a.qty})`).join(" + ")}
                               </span>
                             )}
                           </div>
@@ -1941,7 +2005,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                               )}
                             </div>
                             {prodBatches.map((b) => {
-                              const qVal = l.alloc?.find((a) => a.batchId === b.id)?.qty ?? 0;
+                              const qVal = effectiveAlloc.find((a) => a.batchId === b.id)?.qty ?? 0;
                               const expiredBatch = b._expMs < now;
                               const outBatch = b._avail <= 0;
                               const rs = batchRateSummary(b.id);
@@ -1960,7 +2024,8 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                                       const v = Math.max(0, Math.floor(Number(e.target.value) || 0));
                                       setLines((ls) => ls.map((x, j) => {
                                         if (j !== i) return x;
-                                        const curMap = new Map((x.alloc ?? []).map((a) => [a.batchId, a.qty]));
+                                        const curAlloc = resolveLineAlloc(x, prodBatches);
+                                        const curMap = new Map(curAlloc.map((a) => [a.batchId, a.qty]));
                                         if (v > 0) curMap.set(b.id, v);
                                         else curMap.delete(b.id);
                                         const nextAlloc = [...curMap.entries()].map(([batchId, qty]) => ({ batchId, qty }));

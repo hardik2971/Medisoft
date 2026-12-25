@@ -133,17 +133,21 @@ export function billPreGstAmount(o: Row): number {
   return round2(num(o.total) - num(o.gst));
 }
 
-export async function loadOrders(from: Date, to: Date, mrId?: string): Promise<Row[]> {
+export async function loadOrders(from: Date, to: Date, mrId?: string, includePending = false): Promise<Row[]> {
   let q: FirebaseFirestore.Query = db
     .collection("orders")
     .where("createdAt", ">=", ts(from))
     .where("createdAt", "<=", ts(to));
   if (mrId) q = q.where("mrId", "==", mrId);
-  return snapDocs(await q.get()).filter((o) => o.status !== "cancelled");
+  return snapDocs(await q.get()).filter(
+    (o) => o.status !== "cancelled" && (includePending || o.isReturn === true || SOLD_STATUSES.has(str(o.status))),
+  );
 }
 
-export async function loadOrdersAll(): Promise<Row[]> {
-  return snapDocs(await db.collection("orders").get()).filter((o) => o.status !== "cancelled");
+export async function loadOrdersAll(includePending = false): Promise<Row[]> {
+  return snapDocs(await db.collection("orders").get()).filter(
+    (o) => o.status !== "cancelled" && (includePending || o.isReturn === true || SOLD_STATUSES.has(str(o.status))),
+  );
 }
 
 export async function loadPurchases(from?: Date, to?: Date): Promise<Row[]> {

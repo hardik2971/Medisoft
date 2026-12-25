@@ -794,7 +794,7 @@ class _OrderLineCard extends ConsumerStatefulWidget {
 
 class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
   late final TextEditingController _qtyCtrl = TextEditingController(text: '${widget.item.qty}');
-  late final TextEditingController _freeCtrl = TextEditingController(text: '${widget.item.free}');
+  late final TextEditingController _freeCtrl = TextEditingController(text: widget.item.free > 0 ? '${widget.item.free}' : '');
   late final TextEditingController _discCtrl = TextEditingController(text: _fmtNum(widget.item.discPct));
   late final TextEditingController _rateCtrl = TextEditingController(text: _fmtNum(widget.item.rate));
   final FocusNode _qtyFocus = FocusNode();
@@ -804,6 +804,7 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
   bool _showHist = false;
 
   String _fmtNum(double v) => v == v.roundToDouble() ? '${v.toInt()}' : v.toStringAsFixed(2);
+  String _freeText(int v) => v > 0 ? '$v' : '';
 
   @override
   void initState() {
@@ -812,10 +813,18 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
       fn.addListener(() {
         if (fn.hasFocus) {
           widget.onFocus();
+          if (fn == _freeFocus) {
+            if (_freeCtrl.text.trim() == '0') {
+              _freeCtrl.clear();
+            } else if (_freeCtrl.text.isNotEmpty) {
+              _freeCtrl.selection = TextSelection(baseOffset: 0, extentOffset: _freeCtrl.text.length);
+            }
+          }
         } else if (fn == _qtyFocus && _qtyCtrl.text.trim().isEmpty) {
           _qtyCtrl.text = '${widget.item.qty}';
-        } else if (fn == _freeFocus && _freeCtrl.text.trim().isEmpty) {
-          _freeCtrl.text = '${widget.item.free}';
+        } else if (fn == _freeFocus) {
+          final want = _freeText(widget.item.free);
+          if (_freeCtrl.text.trim().isEmpty || _freeCtrl.text.trim() == '0') _freeCtrl.text = want;
         } else if (fn == _discFocus && _discCtrl.text.trim().isEmpty) {
           _discCtrl.text = _fmtNum(widget.item.discPct);
         } else if (fn == _rateFocus && _rateCtrl.text.trim().isEmpty) {
@@ -843,8 +852,9 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
     if (!_qtyFocus.hasFocus && '${widget.item.qty}' != _qtyCtrl.text) {
       _qtyCtrl.text = '${widget.item.qty}';
     }
-    if (!_freeFocus.hasFocus && '${widget.item.free}' != _freeCtrl.text) {
-      _freeCtrl.text = '${widget.item.free}';
+    final wantFree = _freeText(widget.item.free);
+    if (!_freeFocus.hasFocus && wantFree != _freeCtrl.text) {
+      _freeCtrl.text = wantFree;
     }
     if (!_discFocus.hasFocus && double.tryParse(_discCtrl.text) != widget.item.discPct) {
       _discCtrl.text = _fmtNum(widget.item.discPct);
@@ -882,7 +892,7 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
         _qtyCtrl.selection = TextSelection.collapsed(offset: _qtyCtrl.text.length);
       }
     }
-    if (useScheme || widget.ptrToNet || widget.item.ptrToNet || underSchemeMin) _freeCtrl.text = '$nextFree';
+    if (useScheme || widget.ptrToNet || widget.item.ptrToNet || underSchemeMin) _freeCtrl.text = _freeText(nextFree);
     widget.onChanged(widget.item.copyWith(qty: nextQty, free: nextFree));
   }
 
@@ -991,7 +1001,7 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
                         widget.onFreeTouched();
                         widget.onManualRate();
                         _qtyCtrl.text = '${h.qty}';
-                        _freeCtrl.text = '${h.free}';
+                        _freeCtrl.text = _freeText(h.free);
                         if (h.rate > 0) _rateCtrl.text = _fmtNum(h.rate);
                         widget.onChanged(it.copyWith(
                           qty: h.qty,
@@ -1062,6 +1072,7 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
                   controller: _freeCtrl,
                   focusNode: _freeFocus,
                   width: 54,
+                  hintText: '0',
                   onChanged: (v) {
                     widget.onFreeTouched();
                     final parsed = v.trim().isEmpty ? 0 : int.tryParse(v.trim());
@@ -1111,13 +1122,13 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
                         final netVal = sch != null && bPtr > 0
                             ? double.parse(((bPtr * sch.buy) / (sch.buy + sch.free)).toStringAsFixed(2))
                             : (selectedBatch != null && selectedBatch.netRate > 0 ? selectedBatch.netRate : p.netRate);
-                        _freeCtrl.text = '0';
+                        _freeCtrl.text = '';
                         _rateCtrl.text = _fmtNum(netVal);
                         widget.onChanged(it.copyWith(ptrToNet: true, free: 0, rate: netVal));
                       } else {
                         final std = selectedBatch != null ? selectedBatch.rateFor(RateType.retail, p) : p.ptr;
                         final schFree = widget.party != null ? schemeFreeFor(widget.party!.scheme, it.qty) : 0;
-                        _freeCtrl.text = '$schFree';
+                        _freeCtrl.text = _freeText(schFree);
                         _rateCtrl.text = _fmtNum(std);
                         widget.onChanged(it.copyWith(ptrToNet: false, free: schFree, rate: std));
                       }
@@ -1150,6 +1161,7 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
     required FocusNode focusNode,
     required double width,
     bool decimal = false,
+    String? hintText,
     required ValueChanged<String> onChanged,
   }) =>
       Container(
@@ -1173,12 +1185,14 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
                 textAlign: TextAlign.right,
                 keyboardType: TextInputType.numberWithOptions(decimal: decimal),
                 style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   isDense: true,
+                  hintText: hintText,
+                  hintStyle: const TextStyle(color: AppColors.textMuted, fontWeight: FontWeight.w600, fontSize: 12.5),
                   border: InputBorder.none,
                   enabledBorder: InputBorder.none,
                   focusedBorder: InputBorder.none,
-                  contentPadding: EdgeInsets.symmetric(vertical: 6),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 6),
                   filled: false,
                 ),
                 onChanged: onChanged,

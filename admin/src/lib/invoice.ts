@@ -1,7 +1,7 @@
-import { collection, doc, getDoc, getDocs, limit, orderBy, query, where } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, where, writeBatch } from "firebase/firestore";
 
-import { db } from "../firebase";
-import type { Doc } from "./data";
+import { auth, db } from "../firebase";
+import { notifyChanged, type Doc } from "./data";
 import { buildInvoiceWhatsAppText, fmtDate, fmtExpiry, toDate, whatsappUrl } from "./format";
 
 const esc = (v: unknown) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
@@ -172,6 +172,26 @@ td{padding:4px;border-bottom:1px solid #e2e8f0;text-align:center;font-size:10.5p
 @media screen{body{background:#e2e8f0;padding:20px;display:grid;gap:20px}.wrap{background:#fff;width:100%;max-width:1180px;margin:auto;box-shadow:0 10px 40px rgba(0,0,0,.15)}}
 </style></head><body>${bodyHtml}<script>setTimeout(()=>window.print(),350)</script></body></html>`);
     win.document.close();
+
+    const batch = writeBatch(db);
+    let dirty = false;
+    for (const o of orders) {
+      if (!o.id) continue;
+      batch.set(
+        doc(db, "printedBills", String(o.id)),
+        {
+          orderId: String(o.id),
+          billNo: String(o.billNo || ""),
+          printedAt: serverTimestamp(),
+          printedBy: auth.currentUser?.uid ?? "",
+        },
+        { merge: true },
+      );
+      dirty = true;
+    }
+    if (dirty) {
+      batch.commit().then(() => notifyChanged("printedBills")).catch(() => {});
+    }
   } catch (e) {
     win.close();
     throw e;

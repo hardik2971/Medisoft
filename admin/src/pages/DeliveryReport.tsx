@@ -37,7 +37,10 @@ export function DeliveryReport() {
   const { data, error, refresh } = useRange("orders", "createdAt", from, to);
   const usersQ = useCollection("users");
   const partiesQ = useCollection("parties");
+  const printedQ = useCollection("printedBills");
   const pMap = useMemo(() => byId(partiesQ.data), [partiesQ.data]);
+  const printedIds = useMemo(() => new Set((printedQ.data ?? []).map((d) => String(d.id))), [printedQ.data]);
+  const isPrinted = (o: Doc) => o.source === "NeoSoft invoice" || printedIds.has(o.id);
   const { open: openForm } = useForms();
 
   const salesmen = useMemo(
@@ -320,14 +323,16 @@ export function DeliveryReport() {
           >
             <Eye className="size-3.5" />
           </button>
-          <button
-            type="button"
-            onClick={() => printInvoice(o).catch((e) => setToast(String(e?.message ?? e)))}
-            className="grid size-7 place-items-center rounded-lg border border-line bg-white text-ink hover:bg-slate-50"
-            title="Print PDF"
-          >
-            <Printer className="size-3.5" />
-          </button>
+          {!isPrinted(o) && (
+            <button
+              type="button"
+              onClick={() => printInvoice(o).catch((e) => setToast(String(e?.message ?? e)))}
+              className="grid size-7 place-items-center rounded-lg border border-line bg-white text-ink hover:bg-slate-50"
+              title="Print PDF"
+            >
+              <Printer className="size-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>

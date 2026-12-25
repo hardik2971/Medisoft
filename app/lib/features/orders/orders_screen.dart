@@ -260,7 +260,9 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
               );
             }
             final hasOwnOrders = list.any((o) => !o.isDeliveryOnlyFor(me));
-            final total = list.where((o) => o.status != OrderStatus.cancelled && !o.isDeliveryOnlyFor(me)).fold<double>(0, (s, o) => s + o.total);
+            final total = list
+                .where((o) => o.status != OrderStatus.cancelled && (_status == OrderStatus.pending || o.status != OrderStatus.pending) && !o.isDeliveryOnlyFor(me))
+                .fold<double>(0, (s, o) => s + o.total);
             final allSelected = isDelivery && list.isNotEmpty && list.every((o) => _selectedIds.contains(o.id));
             return SliverList.list(children: [
               Padding(

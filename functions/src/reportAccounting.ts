@@ -445,7 +445,7 @@ export async function reportOutstanding(p: ReportParams, groupBySalesman: boolea
 
 /** #24 Entry details Report & #25 Log Report (only change bill Entry) [Only Admin]. */
 export async function reportEntryAuditLog(p: ReportParams, onlyEdits: boolean): Promise<ReportResult> {
-  const [logs, orders] = await Promise.all([loadAuditLogs(p.from, p.to), loadOrders(p.from, p.to)]);
+  const [logs, orders] = await Promise.all([loadAuditLogs(p.from, p.to), loadOrders(p.from, p.to, undefined, true)]);
   const seenDocIds = new Set<string>();
   const rows: ReportRow[] = [];
 

@@ -1,14 +1,14 @@
 import clsx from "clsx";
-import { doc, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
-import { Award, Check, Download, Pencil, Percent, Stethoscope, Store } from "lucide-react";
+import { addDoc, collection, doc, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
+import { Award, Check, Download, History, Pencil, Percent, RotateCcw, Stethoscope, Store, X } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
+import { useAuth } from "../auth";
 import { DataTable, DateRange, type Column } from "../components/DataTable";
-import { Badge, ChartCard, Drawer, Empty, ErrorBox, KV, PageHeader, StatCard, Toast } from "../components/ui";
+import { Badge, Drawer, Empty, ErrorBox, KV, PageHeader, StatCard, Toast } from "../components/ui";
 import { db } from "../firebase";
 import { notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
-import { downloadCsv, fmtDate, inr, inrShort, toDate } from "../lib/format";
+import { downloadCsv, fmtDate, fmtDateTime, inr, toDate } from "../lib/format";
 import { useFy } from "../lib/fy";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -22,12 +22,13 @@ const shiftMonthRange = (offset: number) => {
 
 const SOLD_STATUSES = new Set(["billed", "ready", "dispatched", "delivered"]);
 const r2 = (n: number) => Math.round(n * 100) / 100;
-const COLORS = ["#8b5cf6", "#10b981", "#0ea5e9", "#f59e0b", "#f43f5e", "#14b8a6", "#6366f1", "#ec4899"];
 
 interface ProductLineBreakdown {
   productId: string;
   productName: string;
   qty: number;
+  billedQty: number;
+  qtyDelta: number;
   free: number;
   taxable: number;
   grossAmt: number;
@@ -35,6 +36,7 @@ interface ProductLineBreakdown {
   pctMixed: boolean;
   hasRule: boolean;
   reward: number;
+  overrideNote?: string;
 }
 
 interface BillBreakdown {
@@ -65,6 +67,7 @@ interface DrPartyRow extends Record<string, unknown> {
   effectivePct: number;
   reward: number;
   ruleLines: number;
+  qtyAdjustedLines: number;
   products: ProductLineBreakdown[];
   bills: BillBreakdown[];
 }
@@ -97,6 +100,7 @@ interface DrYearEndRow extends Record<string, unknown> {
 }
 
 export default function DrReward() {
+  const { profile } = useAuth();
   const { selectedFy, isClosedView } = useFy();
   const [from, setFrom] = useState(() => monthStart());
   const [to, setTo] = useState(() => iso(new Date()));
@@ -109,6 +113,9 @@ export default function DrReward() {
   const [selectedPairKey, setSelectedPairKey] = useState<string | null>(null);
   const [editingRuleProdId, setEditingRuleProdId] = useState<string | null>(null);
   const [rulePctInput, setRulePctInput] = useState("");
+  const [editingQtyProdId, setEditingQtyProdId] = useState<string | null>(null);
+  const [qtyInput, setQtyInput] = useState("");
+  const [qtyNoteInput, setQtyNoteInput] = useState("");
   const [editingDefaultPct, setEditingDefaultPct] = useState(false);
   const [defaultPctInput, setDefaultPctInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -119,6 +126,8 @@ export default function DrReward() {
   const doctorsQ = useCollection("doctors");
   const partiesQ = useCollection("parties");
   const rulesQ = useCollection("doctorCommissions");
+  const overridesQ = useCollection("doctorRewardOverrides");
+  const qtyHistoryQ = useCollection("doctorRewardQtyHistory");
   const productsQ = useCollection("products");
   const usersQ = useCollection("users");
   const yeDrBalQ = useCollection("yearEndDoctorBalances");
@@ -274,6 +283,15 @@ export default function DrReward() {
     for (const r of rulesQ.data) {
       const k = `${String(r.drCode ?? "")}|${String(r.partyId ?? "")}|${String(r.productId ?? "")}`;
       ruleMap.set(k, Number(r.pct) || 0);
+    }
+
+    // Quantity overrides for reward calculation only (never modifies bills/orders)
+    const ovByProdKey = new Map<string, Doc[]>();
+    for (const ov of overridesQ.data ?? []) {
+      const k = `${String(ov.drId ?? "")}|${String(ov.partyId ?? "")}|${String(ov.productId ?? "")}`;
+      const arr = ovByProdKey.get(k) ?? [];
+      arr.push(ov);
+      ovByProdKey.set(k, arr);
     }
 
     type PairAcc = {
@@ -439,24 +457,51 @@ export default function DrReward() {
       const hasActivity = acc.billAcc.size > 0 || Math.abs(acc.taxableSales) > 0.001;
       if (!showZero && !hasActivity) continue;
 
-      const taxableSales = r2(acc.taxableSales);
-      const reward = r2(acc.reward);
-      const effectivePct = Math.abs(taxableSales) > 0.01 ? r2((reward / taxableSales) * 100) : (Number(dr.commissionPct) || 0);
-
       const products: ProductLineBreakdown[] = [...acc.prodAcc.values()]
-        .map((pa) => ({
-          productId: pa.productId,
-          productName: pa.productName,
-          qty: pa.qty,
-          free: pa.free,
-          taxable: r2(pa.taxable),
-          grossAmt: r2(pa.grossAmt),
-          pct: Math.abs(pa.taxable) > 0.01 ? r2((pa.reward / pa.taxable) * 100) : ([...pa.pcts][0] ?? 0),
-          pctMixed: pa.pcts.size > 1,
-          hasRule: pa.hasRule,
-          reward: r2(pa.reward),
-        }))
+        .map((pa) => {
+          const ovList = ovByProdKey.get(`${acc.drId}|${acc.partyId}|${pa.productId}`) ?? [];
+          const exactOv = ovList.find((o) => String(o.from ?? "") === from && String(o.to ?? "") === to);
+          let effectiveQty = pa.qty;
+          let overrideNote = "";
+          if (exactOv) {
+            effectiveQty = Number(exactOv.adjustedQty);
+            overrideNote = String(exactOv.note ?? "");
+          } else {
+            const contained = ovList.filter((o) => String(o.from ?? "") >= from && String(o.to ?? "") <= to && (Number(o.deltaQty) || 0) !== 0);
+            if (contained.length > 0) {
+              const sumDelta = contained.reduce((s, o) => s + (Number(o.deltaQty) || 0), 0);
+              effectiveQty = pa.qty + sumDelta;
+              overrideNote = String(contained[contained.length - 1].note ?? "");
+            }
+          }
+          const qtyDelta = r2(effectiveQty - pa.qty);
+          const factor = qtyDelta !== 0 && pa.qty !== 0 ? effectiveQty / pa.qty : 1;
+          const adjTaxable = r2(pa.taxable * factor);
+          const adjGross = r2(pa.grossAmt * factor);
+          const adjReward = r2(pa.reward * factor);
+          return {
+            productId: pa.productId,
+            productName: pa.productName,
+            qty: effectiveQty,
+            billedQty: pa.qty,
+            qtyDelta,
+            free: pa.free,
+            taxable: adjTaxable,
+            grossAmt: adjGross,
+            pct: Math.abs(pa.taxable) > 0.01 ? r2((pa.reward / pa.taxable) * 100) : ([...pa.pcts][0] ?? 0),
+            pctMixed: pa.pcts.size > 1,
+            hasRule: pa.hasRule,
+            reward: adjReward,
+            overrideNote,
+          };
+        })
         .sort((a, b) => Math.abs(b.reward) - Math.abs(a.reward));
+
+      const adjPairTaxable = r2(products.reduce((s, p) => s + p.taxable, 0));
+      const adjPairGross = r2(products.reduce((s, p) => s + p.grossAmt, 0));
+      const adjPairReward = r2(products.reduce((s, p) => s + p.reward, 0));
+      const effectivePct = Math.abs(adjPairTaxable) > 0.01 ? r2((adjPairReward / adjPairTaxable) * 100) : (Number(dr.commissionPct) || 0);
+      const qtyAdjustedLines = products.filter((p) => p.qtyDelta !== 0).length;
 
       const bills: BillBreakdown[] = [...acc.billAcc.values()]
         .map((b) => ({ ...b, taxable: r2(b.taxable), grossAmt: r2(b.grossAmt), reward: r2(b.reward) }))
@@ -474,11 +519,12 @@ export default function DrReward() {
         mrName: String(party?.mrName || acc.mrNameFallback || ""),
         billCount: acc.orderIds.size,
         returnCount: acc.returnOrderIds.size,
-        taxableSales,
-        grossSales: r2(acc.grossSales),
+        taxableSales: adjPairTaxable,
+        grossSales: adjPairGross,
         effectivePct,
-        reward,
+        reward: adjPairReward,
         ruleLines: acc.ruleLines,
+        qtyAdjustedLines,
         products,
         bills,
       });
@@ -518,12 +564,19 @@ export default function DrReward() {
     const activeDrCount = new Set(pairRows.filter((r) => r.billCount > 0 || r.returnCount > 0).map((r) => r.drId)).size;
 
     return { pairRows, doctorRows, totalReward, totalSales, activeDrCount };
-  }, [ordersQ.data, doctorsQ.data, partiesQ.data, rulesQ.data, productsQ.data, activeDoctors, drFilter, mrFilter, billedOnly, showZero]);
+  }, [ordersQ.data, doctorsQ.data, partiesQ.data, rulesQ.data, overridesQ.data, productsQ.data, activeDoctors, drFilter, mrFilter, billedOnly, showZero, from, to]);
 
   const selectedPair = useMemo(
     () => (selectedPairKey && computed ? computed.pairRows.find((r) => r.key === selectedPairKey) ?? null : null),
     [selectedPairKey, computed],
   );
+
+  const pairQtyHistory = useMemo(() => {
+    if (!selectedPair) return [];
+    return (qtyHistoryQ.data ?? [])
+      .filter((h) => String(h.drId ?? "") === selectedPair.drId && String(h.partyId ?? "") === selectedPair.partyId)
+      .sort((a, b) => (toDate(b.changedAt)?.getTime() ?? 0) - (toDate(a.changedAt)?.getTime() ?? 0));
+  }, [qtyHistoryQ.data, selectedPair]);
 
   const saveProductRule = async (drId: string, partyId: string, productId: string) => {
     const pct = Math.max(0, Math.min(100, Number(rulePctInput) || 0));
@@ -540,6 +593,69 @@ export default function DrReward() {
       notifyChanged("doctorCommissions");
       setEditingRuleProdId(null);
       setToast(`Saved ${pct}% rule for product`);
+    } catch (e: unknown) {
+      setToast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveProductQty = async (pair: DrPartyRow, prod: ProductLineBreakdown, targetQty?: number, noteOverride?: string) => {
+    const newQty = targetQty !== undefined ? targetQty : Math.round((Number(qtyInput) || 0) * 100) / 100;
+    if (!Number.isFinite(newQty)) {
+      setToast("Enter a valid quantity");
+      return;
+    }
+    if (newQty === prod.qty) {
+      setEditingQtyProdId(null);
+      return;
+    }
+    setBusy(true);
+    try {
+      const ovId = `${pair.drId}__${pair.partyId}__${prod.productId}__${from}_${to}`;
+      const deltaFromBill = r2(newQty - prod.billedQty);
+      const editDelta = r2(newQty - prod.qty);
+      const note = (noteOverride ?? qtyNoteInput).trim();
+      await setDoc(doc(db, "doctorRewardOverrides", ovId), {
+        drId: pair.drId,
+        drName: pair.drName,
+        partyId: pair.partyId,
+        partyName: pair.partyName,
+        productId: prod.productId,
+        productName: prod.productName,
+        from,
+        to,
+        billedQty: prod.billedQty,
+        adjustedQty: newQty,
+        deltaQty: deltaFromBill,
+        note,
+        updatedBy: profile?.uid ?? "",
+        updatedByName: profile?.name ?? "Admin",
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+      await addDoc(collection(db, "doctorRewardQtyHistory"), {
+        drId: pair.drId,
+        drName: pair.drName,
+        partyId: pair.partyId,
+        partyName: pair.partyName,
+        productId: prod.productId,
+        productName: prod.productName,
+        from,
+        to,
+        billedQty: prod.billedQty,
+        previousQty: prod.qty,
+        newQty,
+        deltaQty: editDelta,
+        netDeltaFromBill: deltaFromBill,
+        note,
+        changedBy: profile?.uid ?? "",
+        changedByName: profile?.name ?? "Admin",
+        changedAt: serverTimestamp(),
+      });
+      notifyChanged("doctorRewardOverrides", "doctorRewardQtyHistory");
+      setEditingQtyProdId(null);
+      setQtyNoteInput("");
+      setToast(`Updated ${prod.productName} qty (${prod.qty} → ${newQty}) · Bill untouched`);
     } catch (e: unknown) {
       setToast(e instanceof Error ? e.message : String(e));
     } finally {
@@ -594,6 +710,7 @@ export default function DrReward() {
         <div className="flex items-center justify-center gap-1">
           <span className="font-semibold tabular-nums">{r.billCount}</span>
           {r.returnCount > 0 && <Badge color="violet">−{r.returnCount} ret</Badge>}
+          {r.qtyAdjustedLines > 0 && <Badge color="amber">Qty adj</Badge>}
         </div>
       ),
     },
@@ -699,8 +816,6 @@ export default function DrReward() {
     },
   ];
 
-  const chartData = (computed?.doctorRows ?? []).filter((d) => d.reward > 0).slice(0, 10);
-
   return (
     <>
       <PageHeader
@@ -736,22 +851,6 @@ export default function DrReward() {
         <StatCard label="Dr − Party Pairs" value={computed?.pairRows.length ?? 0} icon={Store} tone="amber" delay={0.15} />
       </div>
 
-      {chartData.length > 0 && (
-        <ChartCard title="Top doctors by calculated reward" subtitle={`${fmtDate(from)} – ${fmtDate(to)}`} className="mb-4">
-          <ResponsiveContainer width="100%" height={220}>
-            <BarChart data={chartData}>
-              <CartesianGrid strokeDasharray="4 4" stroke="#eef2f7" vertical={false} />
-              <XAxis dataKey="drName" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
-              <YAxis tickFormatter={(v) => inrShort(v)} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} width={80} />
-              <Tooltip formatter={(v) => inr(v as number)} contentStyle={{ borderRadius: 12 }} cursor={{ fill: "rgb(139 92 246 / 0.08)" }} />
-              <Bar dataKey="reward" name="Final Reward" radius={[6, 6, 0, 0]}>
-                {chartData.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        </ChartCard>
-      )}
-
       {error && <ErrorBox error={error} />}
 
       {view === "pair" ? (
@@ -761,6 +860,7 @@ export default function DrReward() {
           onRowClick={(r) => {
             setSelectedPairKey(r.key);
             setEditingRuleProdId(null);
+            setEditingQtyProdId(null);
             setEditingDefaultPct(false);
           }}
           exportName={`dr_party_reward_${from}_${to}`}
@@ -917,14 +1017,16 @@ export default function DrReward() {
                     doctor: selectedPair.drName,
                     party: selectedPair.partyName,
                     product: p.productName,
-                    qty: p.qty,
+                    billedQty: p.billedQty,
+                    adjustedQty: p.qty,
+                    qtyDelta: p.qtyDelta,
                     free: p.free,
                     taxable: p.taxable,
                     pct: p.pct,
                     source: p.hasRule ? "Product rule" : "Default %",
                     reward: p.reward,
                   })),
-                  ["doctor", "party", "product", "qty", "free", "taxable", "pct", "source", "reward"].map((k) => ({ key: k, label: k })),
+                  ["doctor", "party", "product", "billedQty", "adjustedQty", "qtyDelta", "free", "taxable", "pct", "source", "reward"].map((k) => ({ key: k, label: k })),
                 )}
               >
                 <Download className="size-3.5" /> Export product breakdown
@@ -950,10 +1052,65 @@ export default function DrReward() {
                     <tbody className="divide-y divide-line">
                       {selectedPair.products.map((p) => {
                         const isEdit = editingRuleProdId === p.productId;
+                        const isEditQty = editingQtyProdId === p.productId;
                         return (
                           <tr key={p.productId}>
                             <td className="px-3 py-2 font-semibold">{p.productName}</td>
-                            <td className="px-3 py-2 text-right tabular-nums">{p.qty}{p.free ? `+${p.free}` : ""}</td>
+                            <td className="px-3 py-2 text-right tabular-nums">
+                              {isEditQty ? (
+                                <div className="inline-flex flex-col items-end gap-1">
+                                  <span className="inline-flex items-center gap-1">
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      value={qtyInput}
+                                      onChange={(e) => setQtyInput(e.target.value)}
+                                      className="w-20 rounded border border-brand-300 px-1.5 py-0.5 text-right font-bold tabular-nums"
+                                      autoFocus
+                                    />
+                                    <button type="button" disabled={busy} onClick={() => saveProductQty(selectedPair, p)} className="rounded bg-emerald-600 p-1 text-white" title="Save quantity (bill unchanged)"><Check className="size-3" /></button>
+                                    <button type="button" onClick={() => { setEditingQtyProdId(null); setQtyNoteInput(""); }} className="rounded bg-slate-200 p-1 text-slate-600" title="Cancel"><X className="size-3" /></button>
+                                  </span>
+                                  <input
+                                    type="text"
+                                    placeholder="Reason (optional)…"
+                                    value={qtyNoteInput}
+                                    onChange={(e) => setQtyNoteInput(e.target.value)}
+                                    className="w-36 rounded border border-line px-1.5 py-0.5 text-[11px]"
+                                  />
+                                </div>
+                              ) : (
+                                <span className="inline-flex items-center justify-end gap-1">
+                                  <button
+                                    type="button"
+                                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-slate-100"
+                                    onClick={() => { setEditingQtyProdId(p.productId); setQtyInput(String(p.qty)); setQtyNoteInput(p.overrideNote ?? ""); }}
+                                    title="Edit quantity for Dr Reward (bill stays unchanged)"
+                                  >
+                                    <span className={clsx("font-bold", p.qtyDelta !== 0 && "text-amber-700")}>
+                                      {p.qty}{p.free ? `+${p.free}` : ""}
+                                    </span>
+                                    <Pencil className="size-3 text-slate-400" />
+                                  </button>
+                                  {p.qtyDelta !== 0 && (
+                                    <>
+                                      <Badge color={p.qtyDelta > 0 ? "green" : "amber"}>
+                                        Bill {p.billedQty} ({p.qtyDelta > 0 ? `+${p.qtyDelta}` : p.qtyDelta})
+                                      </Badge>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => saveProductQty(selectedPair, p, p.billedQty, "Reset to bill qty")}
+                                        className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
+                                        title="Reset to bill quantity"
+                                      >
+                                        <RotateCcw className="size-3" />
+                                      </button>
+                                    </>
+                                  )}
+                                </span>
+                              )}
+                            </td>
                             <td className="px-3 py-2 text-right tabular-nums">{inr(p.taxable)}</td>
                             <td className="px-3 py-2 text-right">
                               {isEdit ? (
@@ -1025,6 +1182,54 @@ export default function DrReward() {
                 </div>
               ) : (
                 <div className="text-xs text-muted">No bills for this Dr − Party pair in the selected dates.</div>
+              )}
+            </div>
+
+            <div>
+              <h4 className="mb-2 flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-muted uppercase">
+                <History className="size-3.5 text-amber-600" /> Qty Change History ({pairQtyHistory.length})
+              </h4>
+              {pairQtyHistory.length > 0 ? (
+                <div className="overflow-x-auto rounded-xl border border-line">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50">
+                      <tr>
+                        <th className="px-3 py-2 text-left">When</th>
+                        <th className="px-3 py-2 text-left">Product</th>
+                        <th className="px-3 py-2 text-right">Change</th>
+                        <th className="px-3 py-2 text-right">Diff</th>
+                        <th className="px-3 py-2 text-left">Period / Note</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {pairQtyHistory.map((h) => {
+                        const d = Number(h.deltaQty) || 0;
+                        return (
+                          <tr key={h.id}>
+                            <td className="px-3 py-2 whitespace-nowrap text-muted">
+                              <div>{fmtDateTime(h.changedAt)}</div>
+                              <div className="text-[11px]">{String(h.changedByName || "Admin")}</div>
+                            </td>
+                            <td className="px-3 py-2 font-semibold">{String(h.productName || h.productId)}</td>
+                            <td className="px-3 py-2 text-right font-bold tabular-nums">
+                              {Number(h.previousQty) || 0} → <span className="text-brand-700">{Number(h.newQty) || 0}</span>
+                              <div className="text-[10px] font-normal text-muted">Bill: {Number(h.billedQty) || 0}</div>
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              <Badge color={d > 0 ? "green" : d < 0 ? "red" : "gray"}>{d > 0 ? `+${d}` : d}</Badge>
+                            </td>
+                            <td className="px-3 py-2 text-muted">
+                              <div className="text-[11px]">{fmtDate(String(h.from || ""))} – {fmtDate(String(h.to || ""))}</div>
+                              {h.note ? <div className="text-ink">{String(h.note)}</div> : null}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="text-xs text-muted">No quantity edits recorded for this Dr − Party pair yet.</div>
               )}
             </div>
 
