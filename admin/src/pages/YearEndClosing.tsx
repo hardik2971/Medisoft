@@ -1,15 +1,73 @@
 import clsx from "clsx";
+import { collection, getDocs } from "firebase/firestore";
 import {
-  AlertTriangle, ArrowRight, Building2, CalendarCheck2, CheckCircle2, ClipboardCheck, Download, FileCheck2, Landmark, Lock, LockOpen, PackageCheck, RefreshCw, Save, ShieldAlert, Stethoscope, Store, Upload, Wallet,
+  AlertTriangle, ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, Building2, CalendarCheck2, Check, CheckCircle2, ClipboardCheck, Download, FileCheck2, Landmark, Lock, LockOpen, PackageCheck, RefreshCw, Save, ShieldAlert, Stethoscope, Store, Upload, Wallet,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "../auth";
 import { Badge, Card, Empty, ErrorBox, Modal, PageHeader, StatCard, Toast } from "../components/ui";
-import { api } from "../firebase";
+import { api, db } from "../firebase";
 import { notifyChanged } from "../lib/data";
 import { downloadCsv, inr, num } from "../lib/format";
 import { useFy } from "../lib/fy";
+
+type SortDir = "asc" | "desc";
+type SortState<K extends string> = { key: K; dir: SortDir };
+
+const expirySortVal = (label: string) => {
+  const m = /^(\d{1,2})\s*[/-]\s*(\d{2,4})/.exec(label.trim());
+  if (!m) return 999999;
+  const y = Number(m[2]) < 100 ? 2000 + Number(m[2]) : Number(m[2]);
+  return y * 100 + Number(m[1]);
+};
+
+function sortRows<T, K extends string>(list: T[], sort: SortState<K>, getter: (row: T, key: K) => string | number): T[] {
+  const mul = sort.dir === "asc" ? 1 : -1;
+  return [...list].sort((a, b) => {
+    const va = getter(a, sort.key);
+    const vb = getter(b, sort.key);
+    if (typeof va === "number" && typeof vb === "number") return (va - vb) * mul;
+    return String(va).localeCompare(String(vb), undefined, { numeric: true, sensitivity: "base" }) * mul;
+  });
+}
+
+function toggleSort<K extends string>(cur: SortState<K>, key: K, defaultDesc = false): SortState<K> {
+  if (cur.key === key) return { key, dir: cur.dir === "asc" ? "desc" : "asc" };
+  return { key, dir: defaultDesc ? "desc" : "asc" };
+}
+
+function SortTh<K extends string>({
+  label,
+  col,
+  sort,
+  onSort,
+  align = "left",
+}: {
+  label: string;
+  col: K;
+  sort: SortState<K>;
+  onSort: (k: K) => void;
+  align?: "left" | "right";
+}) {
+  const active = sort.key === col;
+  const Icon = !active ? ArrowUpDown : sort.dir === "asc" ? ArrowUp : ArrowDown;
+  return (
+    <th
+      onClick={() => onSort(col)}
+      className={clsx(
+        "cursor-pointer select-none border-b border-line px-3 py-2 transition-colors hover:text-ink",
+        align === "right" && "text-right",
+        active && "text-brand-700",
+      )}
+    >
+      <span className={clsx("inline-flex items-center gap-1", align === "right" && "flex-row-reverse")}>
+        <span>{label}</span>
+        <Icon className={clsx("size-3 shrink-0", active ? "opacity-100" : "opacity-35")} />
+      </span>
+    </th>
+  );
+}
 
 interface StockTallyRow {
   batchId: string;
@@ -23,6 +81,7 @@ interface StockTallyRow {
   systemQty: number;
   verifiedQty: number;
   diffQty: number;
+  verified?: boolean;
   mrp: number;
   ptr: number;
   pts: number;
@@ -93,13 +152,21 @@ export default function YearEndClosing() {
 
   // Stock tally edits
   const [edits, setEdits] = useState<Map<string, number>>(new Map());
+  const [verifiedIds, setVerifiedIds] = useState<Set<string>>(new Set());
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [stockQ, setStockQ] = useState("");
-  const [stockFilter, setStockFilter] = useState<"all" | "changed" | "nonpos" | "expired">("all");
+  const [stockFilter, setStockFilter] = useState<"all" | "changed" | "nonpos" | "expired" | "verified" | "pending">("all");
+  const [stockSort, setStockSort] = useState<SortState<"productName" | "batchNo" | "expiry" | "systemQty" | "verifiedQty" | "diffQty" | "landingCost" | "closingValue" | "verified">>({ key: "productName", dir: "asc" });
+  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
+  const [pinnedOrder, setPinnedOrder] = useState<string[] | null>(null);
+  const stockBodyRef = useRef<HTMLTableSectionElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
 
   // Balances tab
   const [balTab, setBalTab] = useState<"doctors" | "parties" | "accounts">("doctors");
   const [balQ, setBalQ] = useState("");
+  const [drSort, setDrSort] = useState<SortState<"doctorName" | "totalEarned" | "totalSettled" | "totalAdvanceGiven" | "totalAdvanceCut" | "closingPayable" | "closingAdvanceBalance">>({ key: "closingPayable", dir: "desc" });
+  const [partySort, setPartySort] = useState<SortState<"entityName" | "areaName" | "mrName" | "openBills" | "closingBalance">>({ key: "closingBalance", dir: "desc" });
 
   // SuperAdmin re-open modal
   const [unlockOpen, setUnlockOpen] = useState(false);
@@ -114,7 +181,15 @@ export default function YearEndClosing() {
     setError(null);
     try {
       const res = await api<YearEndPreview>("getYearEndPreview", { fyCode: code });
+      const vIds = new Set(res.stockItems.filter((x) => x.verified).map((x) => x.batchId));
+      if (res.stockItems.length > 0 && res.stockItems[0].verified === undefined) {
+        const snap = await getDocs(collection(db, "yearEndStockSnapshots", code, "items"));
+        snap.docs.forEach((d) => {
+          if (d.data()?.verified !== false) vIds.add(d.id);
+        });
+      }
       setPreview(res);
+      setVerifiedIds(vIds);
       setEdits(new Map());
       notifyChanged("financialYears");
     } catch (e: unknown) {
@@ -128,6 +203,15 @@ export default function YearEndClosing() {
     load(targetCode);
   }, [targetCode, load]);
 
+  useEffect(() => {
+    if (!pinnedOrder) return;
+    const onDown = (e: MouseEvent) => {
+      if (stockBodyRef.current && !stockBodyRef.current.contains(e.target as Node)) setPinnedOrder(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [pinnedOrder]);
+
   const isClosed = preview?.fy.status === "closed";
   const isFrozen = preview?.fy.stockFinalized === true;
   const canEditStock = Boolean(preview && !isClosed && !isFrozen);
@@ -138,36 +222,52 @@ export default function YearEndClosing() {
       const vQty = edits.has(item.batchId) ? edits.get(item.batchId)! : item.verifiedQty;
       const diff = vQty - item.systemQty;
       const val = Math.round(Math.max(0, vQty) * item.landingCost * 100) / 100;
-      return { ...item, verifiedQty: vQty, diffQty: diff, closingValue: val };
+      const isVerified = verifiedIds.has(item.batchId) && !edits.has(item.batchId);
+      return { ...item, verifiedQty: vQty, diffQty: diff, closingValue: val, verified: isVerified };
     });
-  }, [preview?.stockItems, edits]);
+  }, [preview?.stockItems, edits, verifiedIds]);
+
+  const verifiedCount = useMemo(() => mergedStock.filter((it) => it.verified).length, [mergedStock]);
+
+  const totalStockDiffValue = useMemo(() => {
+    return Math.round(mergedStock.reduce((sum, it) => sum + it.diffQty * it.landingCost, 0) * 100) / 100;
+  }, [mergedStock]);
 
   const filteredStock = useMemo(() => {
+    if (pinnedOrder) {
+      const byId = new Map(mergedStock.map((it) => [it.batchId, it]));
+      return pinnedOrder.map((id) => byId.get(id)).filter((it): it is StockTallyRow & { verified: boolean } => Boolean(it));
+    }
     const q = stockQ.trim().toLowerCase();
-    return mergedStock.filter((item) => {
+    const list = mergedStock.filter((item) => {
       if (stockFilter === "changed" && item.diffQty === 0 && !edits.has(item.batchId)) return false;
       if (stockFilter === "nonpos" && item.verifiedQty > 0) return false;
       if (stockFilter === "expired" && !item.expired) return false;
+      if (stockFilter === "verified" && !item.verified) return false;
+      if (stockFilter === "pending" && item.verified) return false;
       if (!q) return true;
       return `${item.productName} ${item.batchNo} ${item.company} ${item.expiryLabel}`.toLowerCase().includes(q);
     });
-  }, [mergedStock, stockQ, stockFilter, edits]);
+    return sortRows(list, stockSort, (it, k) => (k === "expiry" ? expirySortVal(it.expiryLabel) : k === "verified" ? (it.verified ? 1 : 0) : it[k]));
+  }, [mergedStock, stockQ, stockFilter, edits, stockSort, pinnedOrder]);
 
   const filteredDoctors = useMemo(() => {
     const q = balQ.trim().toLowerCase();
-    return (preview?.doctorBalances ?? []).filter((d) => !q || `${d.doctorName} ${d.areaName}`.toLowerCase().includes(q));
-  }, [preview?.doctorBalances, balQ]);
+    const list = (preview?.doctorBalances ?? []).filter((d) => !q || `${d.doctorName} ${d.areaName}`.toLowerCase().includes(q));
+    return sortRows(list, drSort, (d, k) => d[k]);
+  }, [preview?.doctorBalances, balQ, drSort]);
 
   const filteredParties = useMemo(() => {
     const q = balQ.trim().toLowerCase();
-    return (preview?.partyBalances ?? []).filter((p) => !q || `${p.entityName} ${p.areaName} ${p.mrName}`.toLowerCase().includes(q));
-  }, [preview?.partyBalances, balQ]);
+    const list = (preview?.partyBalances ?? []).filter((p) => !q || `${p.entityName} ${p.areaName} ${p.mrName}`.toLowerCase().includes(q));
+    return sortRows(list, partySort, (p, k) => (k === "openBills" ? p.openBills.length : p[k]));
+  }, [preview?.partyBalances, balQ, partySort]);
 
   const saveTally = async () => {
     if (!preview || !edits.size) return;
     setBusy(true);
     try {
-      const updates = [...edits.entries()].map(([batchId, verifiedQty]) => ({ batchId, verifiedQty }));
+      const updates = [...edits.entries()].map(([batchId, verifiedQty]) => ({ batchId, verifiedQty, verified: true }));
       await api("saveYearEndStockTally", { fyCode: preview.fy.code, updates });
       notifyChanged("batches", "products", "financialYears");
       setToast(`Saved physical stock for ${updates.length} batch(es)`);
@@ -176,6 +276,49 @@ export default function YearEndClosing() {
       setToast(String((e as { message?: string })?.message ?? e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const verifyRow = async (it: StockTallyRow) => {
+    if (!preview || !canEditStock) return;
+    setSelectedBatchId(it.batchId);
+    setVerifyingId(it.batchId);
+    try {
+      await api("saveYearEndStockTally", {
+        fyCode: preview.fy.code,
+        updates: [{ batchId: it.batchId, verifiedQty: it.verifiedQty, verified: true }],
+      });
+      notifyChanged("batches", "products", "financialYears");
+      setVerifiedIds((prev) => new Set(prev).add(it.batchId));
+      setEdits((prev) => {
+        if (!prev.has(it.batchId)) return prev;
+        const next = new Map(prev);
+        next.delete(it.batchId);
+        return next;
+      });
+      setPreview((prev) =>
+        prev
+          ? {
+              ...prev,
+              stockItems: prev.stockItems.map((x) =>
+                x.batchId === it.batchId
+                  ? {
+                      ...x,
+                      systemQty: it.verifiedQty,
+                      verifiedQty: it.verifiedQty,
+                      diffQty: 0,
+                      closingValue: Math.round(Math.max(0, it.verifiedQty) * x.landingCost * 100) / 100,
+                      verified: true,
+                    }
+                  : x,
+              ),
+            }
+          : prev,
+      );
+    } catch (e: unknown) {
+      setToast(String((e as { message?: string })?.message ?? e));
+    } finally {
+      setVerifyingId(null);
     }
   };
 
@@ -432,26 +575,36 @@ export default function YearEndClosing() {
 
           {/* Step 2: Stock Tally */}
           {step === 2 && (
-            <Card className="overflow-hidden">
+            <Card className="flex h-[calc(100vh-195px)] min-h-[420px] flex-col overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     className="input w-56 py-1.5 text-xs"
                     placeholder="Search product, batch, expiry…"
                     value={stockQ}
-                    onChange={(e) => setStockQ(e.target.value)}
+                    onChange={(e) => { setPinnedOrder(null); setStockQ(e.target.value); }}
                   />
-                  {(["all", "changed", "nonpos", "expired"] as const).map((f) => (
+                  {(["all", "verified", "pending", "changed", "nonpos", "expired"] as const).map((f) => (
                     <button
                       key={f}
                       type="button"
-                      onClick={() => setStockFilter(f)}
+                      onClick={() => { setPinnedOrder(null); setStockFilter(f); }}
                       className={clsx(
                         "rounded-lg px-2.5 py-1.5 text-xs font-bold transition",
                         stockFilter === f ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200",
                       )}
                     >
-                      {f === "all" ? `All (${mergedStock.length})` : f === "changed" ? `Edited (${edits.size})` : f === "nonpos" ? "0 / Negative" : "Expired"}
+                      {f === "all"
+                        ? `All (${mergedStock.length})`
+                        : f === "verified"
+                          ? `Verified (${verifiedCount})`
+                          : f === "pending"
+                            ? `Unverified (${mergedStock.length - verifiedCount})`
+                            : f === "changed"
+                              ? `Edited (${edits.size})`
+                              : f === "nonpos"
+                                ? "0 / Negative"
+                                : "Expired"}
                     </button>
                   ))}
                 </div>
@@ -513,6 +666,20 @@ export default function YearEndClosing() {
                   <button type="button" className="btn-ghost py-1.5 text-xs" onClick={() => setStep(3)}>
                     Next: Freeze <ArrowRight className="size-3.5" />
                   </button>
+                  <div
+                    className={clsx(
+                      "rounded-lg border px-2.5 py-1.5 text-xs font-extrabold tabular-nums",
+                      totalStockDiffValue > 0
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                        : totalStockDiffValue < 0
+                          ? "border-rose-200 bg-rose-50 text-rose-600"
+                          : "border-line bg-slate-100 text-slate-600",
+                    )}
+                    title="Total stock difference value"
+                  >
+                    {totalStockDiffValue > 0 ? "+" : totalStockDiffValue < 0 ? "-" : ""}
+                    {inr(Math.abs(totalStockDiffValue))}
+                  </div>
                 </div>
               </div>
 
@@ -522,25 +689,47 @@ export default function YearEndClosing() {
                 </div>
               )}
 
-              <div className="max-h-[58vh] overflow-auto">
+              <div className="min-h-0 flex-1 overflow-auto">
                 <table className="w-full border-separate border-spacing-0 text-xs">
                   <thead className="sticky top-0 z-10 bg-slate-50 text-left font-bold text-muted">
                     <tr>
-                      <th className="border-b border-line px-3 py-2">Product</th>
-                      <th className="border-b border-line px-3 py-2">Batch</th>
-                      <th className="border-b border-line px-3 py-2">Expiry</th>
-                      <th className="border-b border-line px-3 py-2 text-right">System</th>
-                      <th className="border-b border-line px-3 py-2 text-right">Verified Physical</th>
-                      <th className="border-b border-line px-3 py-2 text-right">Diff</th>
-                      <th className="border-b border-line px-3 py-2 text-right">Cost</th>
-                      <th className="border-b border-line px-3 py-2 text-right">Value</th>
+                      <SortTh label="Product" col="productName" sort={stockSort} onSort={(k) => { setPinnedOrder(null); setStockSort((s) => toggleSort(s, k)); }} />
+                      <SortTh label="Batch" col="batchNo" sort={stockSort} onSort={(k) => { setPinnedOrder(null); setStockSort((s) => toggleSort(s, k)); }} />
+                      <SortTh label="Expiry" col="expiry" sort={stockSort} onSort={(k) => { setPinnedOrder(null); setStockSort((s) => toggleSort(s, k)); }} />
+                      <SortTh label="System" col="systemQty" sort={stockSort} onSort={(k) => { setPinnedOrder(null); setStockSort((s) => toggleSort(s, k, true)); }} align="right" />
+                      <SortTh label="Verified Physical" col="verifiedQty" sort={stockSort} onSort={(k) => { setPinnedOrder(null); setStockSort((s) => toggleSort(s, k, true)); }} align="right" />
+                      <SortTh label="Diff" col="diffQty" sort={stockSort} onSort={(k) => { setPinnedOrder(null); setStockSort((s) => toggleSort(s, k, true)); }} align="right" />
+                      <SortTh label="Cost" col="landingCost" sort={stockSort} onSort={(k) => { setPinnedOrder(null); setStockSort((s) => toggleSort(s, k, true)); }} align="right" />
+                      <SortTh label="Value" col="closingValue" sort={stockSort} onSort={(k) => { setPinnedOrder(null); setStockSort((s) => toggleSort(s, k, true)); }} align="right" />
+                      <SortTh label="Verify" col="verified" sort={stockSort} onSort={(k) => { setPinnedOrder(null); setStockSort((s) => toggleSort(s, k, true)); }} align="right" />
                     </tr>
                   </thead>
-                  <tbody>
-                    {filteredStock.map((it) => (
-                      <tr key={it.batchId} className={clsx("hover:bg-slate-50/70", it.expired && "bg-rose-50/30")}>
+                  <tbody
+                    ref={stockBodyRef}
+                    onBlur={(e) => {
+                      if (!stockBodyRef.current?.contains(e.relatedTarget as Node)) setPinnedOrder(null);
+                    }}
+                  >
+                    {filteredStock.map((it) => {
+                      const selected = selectedBatchId === it.batchId;
+                      return (
+                      <tr
+                        key={it.batchId}
+                        onClick={() => setSelectedBatchId(it.batchId)}
+                        className={clsx(
+                          "cursor-pointer transition-colors",
+                          selected
+                            ? "bg-emerald-100/80 ring-1 ring-inset ring-emerald-300"
+                            : it.expired
+                              ? "bg-rose-50/30 hover:bg-slate-50/70"
+                              : "hover:bg-slate-50/70",
+                        )}
+                      >
                         <td className="border-b border-slate-100 px-3 py-2">
-                          <div className="font-semibold text-ink">{it.productName}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-ink">{it.productName}</span>
+                            {it.verified && <Badge color="green">Verified</Badge>}
+                          </div>
                           {it.company && <div className="text-[11px] text-muted">{it.company}</div>}
                         </td>
                         <td className="border-b border-slate-100 px-3 py-2 font-bold text-brand-700">{it.batchNo}</td>
@@ -554,6 +743,10 @@ export default function YearEndClosing() {
                               type="number"
                               className="input w-24 py-1 text-right text-xs font-bold tabular-nums"
                               value={it.verifiedQty}
+                              onFocus={() => {
+                                setSelectedBatchId(it.batchId);
+                                if (!pinnedOrder) setPinnedOrder(filteredStock.map((x) => x.batchId));
+                              }}
                               onChange={(e) => {
                                 const v = Math.trunc(Number(e.target.value) || 0);
                                 setEdits((prev) => {
@@ -573,8 +766,28 @@ export default function YearEndClosing() {
                         </td>
                         <td className="border-b border-slate-100 px-3 py-2 text-right tabular-nums">{inr(it.landingCost)}</td>
                         <td className="border-b border-slate-100 px-3 py-2 text-right font-semibold tabular-nums">{inr(it.closingValue)}</td>
+                        <td className="border-b border-slate-100 px-3 py-2 text-right">
+                          {it.verified ? (
+                            <Badge color="green"><Check className="mr-0.5 size-3" /> Verified</Badge>
+                          ) : canEditStock ? (
+                            <button
+                              type="button"
+                              disabled={verifyingId === it.batchId}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                verifyRow(it);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 transition hover:bg-emerald-600 hover:text-white disabled:opacity-50"
+                            >
+                              <Check className="size-3" />
+                              {verifyingId === it.batchId ? "Saving…" : "Verify"}
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-muted">Pending</span>
+                          )}
+                        </td>
                       </tr>
-                    ))}
+                    );})}
                   </tbody>
                 </table>
                 {!filteredStock.length && <Empty title="No matching batches" />}
@@ -617,7 +830,7 @@ export default function YearEndClosing() {
 
           {/* Step 4: Year-End Balances */}
           {step === 4 && (
-            <Card className="overflow-hidden">
+            <Card className="flex h-[calc(100vh-195px)] min-h-[420px] flex-col overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line p-3">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button type="button" onClick={() => setBalTab("doctors")} className={clsx("inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold", balTab === "doctors" ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-600")}>
@@ -677,17 +890,17 @@ export default function YearEndClosing() {
               </div>
 
               {balTab === "doctors" && (
-                <div className="max-h-[56vh] overflow-auto">
+                <div className="min-h-0 flex-1 overflow-auto">
                   <table className="w-full border-separate border-spacing-0 text-xs">
                     <thead className="sticky top-0 bg-slate-50 text-left font-bold text-muted">
                       <tr>
-                        <th className="border-b border-line px-3 py-2">Doctor</th>
-                        <th className="border-b border-line px-3 py-2 text-right">Earned</th>
-                        <th className="border-b border-line px-3 py-2 text-right">Settled</th>
-                        <th className="border-b border-line px-3 py-2 text-right">Adv Given</th>
-                        <th className="border-b border-line px-3 py-2 text-right">Adv Cut</th>
-                        <th className="border-b border-line px-3 py-2 text-right">Year-End Payable</th>
-                        <th className="border-b border-line px-3 py-2 text-right">Advance B/F</th>
+                        <SortTh label="Doctor" col="doctorName" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k))} />
+                        <SortTh label="Earned" col="totalEarned" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
+                        <SortTh label="Settled" col="totalSettled" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
+                        <SortTh label="Adv Given" col="totalAdvanceGiven" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
+                        <SortTh label="Adv Cut" col="totalAdvanceCut" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
+                        <SortTh label="Year-End Payable" col="closingPayable" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
+                        <SortTh label="Advance B/F" col="closingAdvanceBalance" sort={drSort} onSort={(k) => setDrSort((s) => toggleSort(s, k, true))} align="right" />
                       </tr>
                     </thead>
                     <tbody>
@@ -712,15 +925,15 @@ export default function YearEndClosing() {
               )}
 
               {balTab === "parties" && (
-                <div className="max-h-[56vh] overflow-auto">
+                <div className="min-h-0 flex-1 overflow-auto">
                   <table className="w-full border-separate border-spacing-0 text-xs">
                     <thead className="sticky top-0 bg-slate-50 text-left font-bold text-muted">
                       <tr>
-                        <th className="border-b border-line px-3 py-2">Party</th>
-                        <th className="border-b border-line px-3 py-2">Area</th>
-                        <th className="border-b border-line px-3 py-2">Salesman</th>
-                        <th className="border-b border-line px-3 py-2 text-right">Open Bills</th>
-                        <th className="border-b border-line px-3 py-2 text-right">31/03 Closing Due</th>
+                        <SortTh label="Party" col="entityName" sort={partySort} onSort={(k) => setPartySort((s) => toggleSort(s, k))} />
+                        <SortTh label="Area" col="areaName" sort={partySort} onSort={(k) => setPartySort((s) => toggleSort(s, k))} />
+                        <SortTh label="Salesman" col="mrName" sort={partySort} onSort={(k) => setPartySort((s) => toggleSort(s, k))} />
+                        <SortTh label="Open Bills" col="openBills" sort={partySort} onSort={(k) => setPartySort((s) => toggleSort(s, k, true))} align="right" />
+                        <SortTh label="31/03 Closing Due" col="closingBalance" sort={partySort} onSort={(k) => setPartySort((s) => toggleSort(s, k, true))} align="right" />
                       </tr>
                     </thead>
                     <tbody>
@@ -740,7 +953,7 @@ export default function YearEndClosing() {
               )}
 
               {balTab === "accounts" && (
-                <div className="grid gap-4 p-4 lg:grid-cols-2">
+                <div className="grid min-h-0 flex-1 gap-4 overflow-auto p-4 lg:grid-cols-2">
                   <div>
                     <div className="mb-2 text-xs font-extrabold uppercase text-muted">Cash &amp; Bank Closing Balances</div>
                     <div className="space-y-2">
@@ -755,9 +968,9 @@ export default function YearEndClosing() {
                       ))}
                     </div>
                   </div>
-                  <div>
+                  <div className="flex min-h-0 flex-col">
                     <div className="mb-2 text-xs font-extrabold uppercase text-muted">Supplier Payables ({preview.supplierBalances.length})</div>
-                    <div className="max-h-80 space-y-2 overflow-auto">
+                    <div className="min-h-0 flex-1 space-y-2 overflow-auto">
                       {preview.supplierBalances.map((s) => (
                         <div key={s.entityId} className="flex items-center justify-between rounded-xl border border-line px-3 py-2 text-xs">
                           <div>

@@ -238,6 +238,7 @@ async function computeYearEndState(fyCode: string) {
       const sysQty = Math.trunc(num(b.stock));
       const savedSnap = existingSnapByBatch.get(d.id);
       const verifiedQty = savedSnap != null ? Math.trunc(num(savedSnap.verifiedQty, sysQty)) : sysQty;
+      const verified = savedSnap != null && savedSnap.verified !== false;
       const expired = batchExpMs(b) <= endCutoffMs;
       const landingCost = round2(num(b.landingCost, num(prod?.landingCost, num(b.purchaseRate, num(prod?.purchaseRate)))));
       const closingValue = round2(Math.max(0, verifiedQty) * landingCost);
@@ -260,6 +261,7 @@ async function computeYearEndState(fyCode: string) {
         systemQty: sysQty,
         verifiedQty,
         diffQty: verifiedQty - sysQty,
+        verified,
         mrp: round2(num(b.mrp, num(prod?.mrp))),
         ptr: round2(num(b.ptr, num(prod?.ptr))),
         pts: round2(num(b.pts, num(prod?.pts))),
@@ -671,8 +673,10 @@ async function computeYearEndState(fyCode: string) {
   };
 }
 
+const YEAR_END_OPTS = { memory: "1GiB" as const, timeoutSeconds: 180 };
+
 /** Admin: returns full Year-End pre-check, stock tally, and Year-End balances preview for a Financial Year. */
-export const getYearEndPreview = onCall(async (req) => {
+export const getYearEndPreview = onCall(YEAR_END_OPTS, async (req) => {
   const me = await caller(req);
   requireAdmin(me);
   const fyCode = str((req.data as Record<string, unknown> | undefined)?.fyCode) || fyCodeForDate(new Date());
@@ -696,7 +700,7 @@ export const getYearEndPreview = onCall(async (req) => {
 });
 
 /** Admin: updates verified physical stock quantities on batches before freezing stock. */
-export const saveYearEndStockTally = onCall(async (req) => {
+export const saveYearEndStockTally = onCall(YEAR_END_OPTS, async (req) => {
   const me = await caller(req);
   requireAdmin(me);
   const d = (req.data ?? {}) as Record<string, unknown>;
@@ -735,6 +739,7 @@ export const saveYearEndStockTally = onCall(async (req) => {
         systemQty: sysQty,
         verifiedQty,
         diffQty: verifiedQty - sysQty,
+        verified: u.verified !== false,
         landingCost: round2(num(bData.landingCost)),
         closingValue: round2(Math.max(0, verifiedQty) * num(bData.landingCost)),
         updatedAt: FieldValue.serverTimestamp(),
@@ -758,7 +763,7 @@ export const saveYearEndStockTally = onCall(async (req) => {
 });
 
 /** Admin: permanently freezes verified closing stock for the financial year and writes immutable stock snapshots. */
-export const freezeYearEndStock = onCall(async (req) => {
+export const freezeYearEndStock = onCall(YEAR_END_OPTS, async (req) => {
   const me = await caller(req);
   requireAdmin(me);
   const fyCode = fyBounds(str((req.data as Record<string, unknown> | undefined)?.fyCode) || fyCodeForDate(new Date())).code;
@@ -811,7 +816,7 @@ export const freezeYearEndStock = onCall(async (req) => {
 });
 
 /** Admin: closes the frozen Financial Year, snapshots Party/Supplier/Account/Doctor balances, carries non-expired stock & pending orders into New FY, and resets invoice counters with FY prefix. */
-export const closeYearEndAndRollover = onCall(async (req) => {
+export const closeYearEndAndRollover = onCall({ memory: "1GiB" as const, timeoutSeconds: 300 }, async (req) => {
   const me = await caller(req);
   requireAdmin(me);
   const fyCode = fyBounds(str((req.data as Record<string, unknown> | undefined)?.fyCode) || fyCodeForDate(new Date())).code;
@@ -1007,7 +1012,7 @@ export const closeYearEndAndRollover = onCall(async (req) => {
 });
 
 /** SuperAdmin only: emergency unlock / re-open of a closed or frozen financial year. */
-export const reopenFinancialYear = onCall(async (req) => {
+export const reopenFinancialYear = onCall(YEAR_END_OPTS, async (req) => {
   const me = await caller(req);
   if (me.role !== "superadmin") {
     throw new HttpsError("permission-denied", "Only SuperAdmin can unlock or re-open a closed financial year.");
