@@ -123,7 +123,7 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
           ), isAdmin: me?.isAdmin == true, original: _orig);
       if (!mounted) return;
       final needsApproval = me?.isAdmin != true && (!_isEdit || (_orig != null && (_orig!.rateType != _rate || _orig!.scheme != _normScheme(_scheme.text))));
-      toast(context, needsApproval ? 'Saved — sent to admin for approval' : (_isEdit ? 'Party updated' : 'Party created'));
+      toast(context, needsApproval ? 'Saved — sent to admin for approval (you can place a pending order now)' : (_isEdit ? 'Party updated' : 'Party created'));
       _isEdit ? context.pop() : context.pushReplacement('/party/$id');
     } catch (e) {
       if (mounted) toast(context, friendlyError(e), error: true);

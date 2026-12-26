@@ -536,7 +536,7 @@ class Party {
 
   bool get isPending => approval == 'pending';
   bool get isRejected => approval == 'rejected';
-  bool get canOrder => !isPending && !isRejected;
+  bool get canOrder => !isRejected;
 
   factory Party.fromDoc(DocumentSnapshot d) {
     final m = (d.data() as Map<String, dynamic>?) ?? {};

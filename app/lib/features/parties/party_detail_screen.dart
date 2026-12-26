@@ -48,13 +48,13 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
               elevation: p.canOrder ? null : 0,
               onPressed: p.canOrder
                   ? () => context.push('/order/new?partyId=${p.id}')
-                  : () => toast(context, p.isPending ? 'Orders are blocked until an admin approves this party.' : 'This party was rejected by admin — orders are blocked.', error: true),
+                  : () => toast(context, 'This party was rejected by admin — orders are blocked.', error: true),
               icon: Icon(p.canOrder ? Icons.add_shopping_cart_rounded : Icons.lock_outline_rounded),
               label: const Text('Place order'),
             ),
       slivers: [
         if (party.isLoading) const SliverToBoxAdapter(child: ShimmerList(count: 3, height: 110)),
-        if (p != null && !p.canOrder) SliverToBoxAdapter(child: _approvalCard(p)),
+        if (p != null && (p.isPending || p.isRejected)) SliverToBoxAdapter(child: _approvalCard(p)),
         if (p != null) ...[
           if (showOs)
             SliverToBoxAdapter(
@@ -348,7 +348,7 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(p.isPending ? 'Awaiting approval' : 'Rejected by admin', style: TextStyle(fontWeight: FontWeight.w800, color: color, fontSize: 15)),
                 Text(
-                  p.isPending ? 'Rate ${p.rateType.label}${p.scheme.isEmpty ? '' : ' · scheme ${p.scheme}'} needs admin approval. Orders are blocked until then.' : 'Orders cannot be placed for this party.',
+                  p.isPending ? 'Rate ${p.rateType.label}${p.scheme.isEmpty ? '' : ' · scheme ${p.scheme}'} awaits admin approval. You can place orders now; Admin will verify before billing.' : 'Orders cannot be placed for this party.',
                   style: const TextStyle(color: AppColors.textMuted, fontSize: 12.5),
                 ),
               ]),

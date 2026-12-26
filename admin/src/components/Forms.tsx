@@ -1019,9 +1019,14 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const initPartyId = initial?.partyId ?? startDraft?.partyId ?? preset.partyId ?? "";
   const draftIdRef = useRef<string>(startDraft?.id || (initPartyId ? `draft_${initPartyId}` : `draft-${Date.now()}`));
   const [drafts, setDrafts] = useState<OrderDraft[]>(() => loadOrderDrafts());
+  const { user } = useAuth();
   const [partyId, setPartyId] = useState<string>(initial?.partyId ?? startDraft?.partyId ?? preset.partyId ?? "");
   const [mrId, setMrId] = useState<string>(initial?.mrId ?? startDraft?.mrId ?? "");
-  const [billDate, setBillDate] = useState<string>(() => tsToInput(initial?.billedAt ?? initial?.createdAt) || nowLocal().slice(0, 10));
+  const [billDate, setBillDate] = useState<string>(() =>
+    initial && initial.status !== "pending"
+      ? (tsToInput(initial?.billedAt ?? initial?.createdAt) || nowLocal().slice(0, 10))
+      : nowLocal().slice(0, 10),
+  );
   const [rateType, setRateType] = useState<string>(
     initial?.rateType === "retail" || initial?.rateType === "pts"
       ? initial.rateType
@@ -1288,7 +1293,26 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   [filteredSaleProducts, batchesByProd, rateType, ptrToNet, past, drPast, extraHist, party?.scheme]);
 
-  const blocked = party?.approval === "pending" ? "This party is awaiting admin approval — approve it from Parties first." : party?.approval === "rejected" ? "This party was rejected." : null;
+  const hardBlocked = party?.approval === "rejected" ? "This party was rejected." : null;
+  const partyPendingApproval = party?.approval === "pending";
+  const [approvingParty, setApprovingParty] = useState(false);
+  const approveCurrentParty = async () => {
+    if (!party || party.approval !== "pending") return;
+    setApprovingParty(true);
+    setErr(null);
+    try {
+      await updateDoc(doc(db, "parties", party.id), {
+        approval: "approved",
+        approvedBy: user?.uid ?? "",
+        approvedAt: serverTimestamp(),
+      });
+      notifyChanged("parties");
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setApprovingParty(false);
+    }
+  };
   const lineGstOf = (l: Line) => {
     if (l.gstPct != null) return l.gstPct;
     const p = prodMap.get(l.productId);
@@ -1495,7 +1519,11 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const submit = async (andGenerateBill = false, andPrint = false) => {
     if (!partyId) return setErr("Select a party.");
     if (!lines.length) return setErr("Add at least one product.");
-    if (blocked) return setErr(blocked);
+    if (hardBlocked) return setErr(hardBlocked);
+    const shouldBill = (!initial && directBill) || (andGenerateBill && isPendingOrder);
+    if (partyPendingApproval && shouldBill) {
+      return setErr("New party is awaiting approval — click 'Approve Party' above before generating the bill.");
+    }
     // Open print window synchronously on user gesture so Safari/Chrome pop-up blockers don't block it after await.
     const preWin = andPrint ? window.open("", "_blank") : null;
     if (preWin) {
@@ -1521,7 +1549,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           ...(l.alloc && l.alloc.length > 0 ? { alloc: resolveLineAlloc(l) } : {}),
         };
       });
-      const shouldBill = (!initial && directBill) || (andGenerateBill && isPendingOrder);
+      const billDateMs = billDate ? new Date(billDate + "T12:00:00+05:30").getTime() : 0;
       const r = await api<{ orderId?: string; orderNo: number; billNo?: string; total: number }>("placeOrder", {
         orderId: initial?.id ?? null,
         partyId,
@@ -1529,14 +1557,19 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
         remarks,
         mrId: mrId || null,
         ...(!initial && directBill ? { directBill: true } : {}),
-        ...(billDate ? { billDate: new Date(billDate + "T12:00:00+05:30").getTime() } : {}),
+        ...(billDateMs > 0 ? { billDate: billDateMs } : {}),
         items: payloadItems,
       });
       let finalBillNo = r.billNo;
       const targetOrderId = r.orderId || initial?.id;
       if (shouldBill && !finalBillNo && targetOrderId) {
         const allocations = lines.map((l) => (l.alloc && l.alloc.length > 0 ? resolveLineAlloc(l) : []));
-        const billed = await api<{ billNo?: string }>("setOrderStatus", { orderId: targetOrderId, status: "billed", allocations });
+        const billed = await api<{ billNo?: string }>("setOrderStatus", {
+          orderId: targetOrderId,
+          status: "billed",
+          allocations,
+          ...(billDateMs > 0 ? { billDate: billDateMs } : {}),
+        });
         finalBillNo = billed.billNo || `#${r.orderNo}`;
       }
       if (!initial) deleteOrderDraft(draftIdRef.current, partyId);
@@ -1687,7 +1720,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
       </div>
 
       {/* Slim Party Strip (replaces 3-card block) */}
-      {(party || blocked) && (
+      {(party || hardBlocked || partyPendingApproval) && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-line bg-slate-50/80 px-3 py-1.5 text-xs">
           {party && (
             <>
@@ -1709,7 +1742,25 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
               )}
             </>
           )}
-          {blocked && <span className="font-semibold text-amber-800">{blocked}</span>}
+          {hardBlocked && <span className="font-semibold text-rose-700">{hardBlocked}</span>}
+        </div>
+      )}
+      {party && partyPendingApproval && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs">
+          <div className="min-w-0 flex-1 text-amber-950">
+            <div className="font-extrabold">New Party Awaiting Admin Approval — verify details before billing</div>
+            <div className="mt-0.5 text-[11px] text-amber-900">
+              {[party.partyType || "Medical", partyTaxCategoryLabel(party.taxCategory, party.gstNo), party.areaName, party.mobile && `Ph ${party.mobile}`, party.gstNo && `GST ${party.gstNo}`, `Rate ${RATE_LABEL[party.rateType ?? "net"] ?? "Net"}`, party.mrName && `Added by ${party.mrName}`].filter(Boolean).join(" · ")}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={approvingParty}
+            onClick={approveCurrentParty}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
+          >
+            <Check className="size-3.5" /> {approvingParty ? "Approving…" : "Approve Party"}
+          </button>
         </div>
       )}
 

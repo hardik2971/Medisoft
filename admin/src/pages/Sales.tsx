@@ -216,8 +216,22 @@ export function Invoices() {
 
   const cols: Column<Doc>[] = [
     { key: "billNo", label: "Bill / Order", value: (o) => o.billNo || `#${o.orderNo}`, render: (o) => <span className="font-bold text-brand-700">{o.billNo || `#${o.orderNo}`}</span> },
-    { key: "createdAt", label: "Date", value: (o) => toDate(o.createdAt)?.getTime() ?? 0, render: (o) => fmtDate(o.createdAt) },
-    { key: "partyName", label: "Party", render: (o) => <span><span className="font-semibold">{o.partyName}</span>{o.areaName ? <span className="ml-1 text-xs text-muted">({o.areaName})</span> : null}</span> },
+    { key: "createdAt", label: "Date", value: (o) => toDate(o.billedAt ?? o.createdAt)?.getTime() ?? 0, render: (o) => fmtDate(o.billedAt ?? o.createdAt) },
+    {
+      key: "partyName",
+      label: "Party",
+      render: (o) => (
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <span>
+            <span className="font-semibold">{o.partyName}</span>
+            {o.areaName ? <span className="ml-1 text-xs text-muted">({o.areaName})</span> : null}
+          </span>
+          {o.status === "pending" && pMap.get(o.partyId)?.approval === "pending" && (
+            <Badge color="amber">New party</Badge>
+          )}
+        </span>
+      ),
+    },
     { key: "mrName", label: "Salesman", value: (o) => String(pMap.get(o.partyId)?.mrName || o.mrName || "") },
     { key: "subTotal", label: "Without GST", align: "right", value: (o) => Math.round(taxableOf(o)), render: (o) => <span className="tabular-nums">{inrShort(Math.round(taxableOf(o)))}</span> },
     { key: "total", label: "With GST", align: "right", value: (o) => Math.round(Number(o.total) || 0), render: (o) => <span className="font-bold tabular-nums">{inrShort(Math.round(Number(o.total) || 0))}</span> },
@@ -1655,6 +1669,7 @@ export function Outstanding() {
   const [mr, setMr] = useState<string | null>(null);
   const [selectedParty, setSelectedParty] = useState<Doc | null>(null);
   const [partyBills, setPartyBills] = useState<Doc[] | null>(null);
+  const [partyCns, setPartyCns] = useState<Doc[]>([]);
   const [payOpen, setPayOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -1690,7 +1705,7 @@ export function Outstanding() {
   }, [isClosedView, yeBalancesQ.data, selectedFy.code, data]);
 
   useEffect(() => {
-    if (!selectedParty) { setPartyBills(null); return; }
+    if (!selectedParty) { setPartyBills(null); setPartyCns([]); return; }
     if (isClosedView) {
       const snapBills = ((selectedParty.openBills ?? []) as Array<Record<string, unknown>>).map((b) => ({
         id: String(b.billId || b.billNo),
@@ -1703,13 +1718,22 @@ export function Outstanding() {
         mrName: selectedParty.mrName,
       })) as Doc[];
       setPartyBills(snapBills);
+      setPartyCns([]);
       return;
     }
     let alive = true;
     setPartyBills(null);
-    fetchAccountBills("party", selectedParty.id, String(selectedParty.name ?? ""), String(selectedParty.areaName ?? ""))
-      .then((rows) => { if (alive) setPartyBills(rows); })
-      .catch(() => alive && setPartyBills([]));
+    setPartyCns([]);
+    Promise.all([
+      fetchAccountBills("party", selectedParty.id, String(selectedParty.name ?? ""), String(selectedParty.areaName ?? "")),
+      fetchAvailableCNs("party", selectedParty.id, String(selectedParty.name ?? ""), String(selectedParty.areaName ?? "")).catch(() => [] as Doc[]),
+    ])
+      .then(([rows, cnRows]) => {
+        if (!alive) return;
+        setPartyBills(rows);
+        setPartyCns(cnRows.filter((c) => cnAvailOf(c).avail > 0.01));
+      })
+      .catch(() => { if (alive) { setPartyBills([]); setPartyCns([]); } });
     return () => { alive = false; };
   }, [selectedParty, isClosedView]);
 
@@ -1847,6 +1871,18 @@ export function Outstanding() {
                 </button>
               </div>
             </div>
+            {partyCns.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-2 text-xs text-violet-950">
+                <div>
+                  <span className="font-extrabold">Open Credit Notes ({partyCns.length}): </span>
+                  {partyCns.map((c) => `${c.billNo || `#${c.orderNo}`} (${inr(cnAvailOf(c).avail)})`).join(" · ")}
+                  <span className="ml-1 text-violet-700">— Select manually inside Receive payment (not auto-deducted)</span>
+                </div>
+                <button type="button" onClick={() => setPayOpen(true)} className="rounded-lg bg-violet-600 px-2.5 py-1 font-bold text-white hover:bg-violet-700">
+                  Adjust CN
+                </button>
+              </div>
+            )}
             {partyBills === null ? (
               <div className="shimmer h-32 rounded-xl" />
             ) : pendingBillRows.length === 0 ? (

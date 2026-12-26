@@ -209,7 +209,6 @@ export const placeOrder = onCall(async (req) => {
     const partySnap = await tx.get(partyRef);
     if (!partySnap.exists) throw new HttpsError("not-found", "Party not found.");
     const party = partySnap.data()!;
-    if (party.approval === "pending") throw new HttpsError("failed-precondition", "This party is awaiting admin approval.");
     if (party.approval === "rejected") throw new HttpsError("failed-precondition", "This party was rejected by admin.");
     // Party scheme, e.g. "10+1" → 1 free for every 10 ordered.
     const sm = /^\s*(\d+)\s*\+\s*(\d+)\s*$/.exec(str(party.scheme));
@@ -227,6 +226,9 @@ export const placeOrder = onCall(async (req) => {
       existing = os.data();
       if (!me.isAdmin && existing!.status !== "pending") throw new HttpsError("failed-precondition", existing!.status === "cancelled" ? "This order is cancelled and can no longer be edited." : `Bill ${existing!.billNo || ""} is already generated — the order can no longer be edited.`.replace("Bill  is", "The bill is"));
       if (!me.isAdmin && existing!.mrId !== me.uid && str(existing!.bookedById) !== me.uid) throw new HttpsError("permission-denied", "You can only update your own orders.");
+    }
+    if (party.approval === "pending" && (directBill || (!!existing && SOLD.has(str(existing.status))))) {
+      throw new HttpsError("failed-precondition", "This party is awaiting admin approval — approve the party first before generating a bill.");
     }
 
     const oldPartyId = str(existing?.partyId);
@@ -510,6 +512,7 @@ export const placeOrder = onCall(async (req) => {
       remarks: str(d.remarks).slice(0, 500),
       dateKey: billDateMs > 0 ? istDayKey(created) : (str(existing?.dateKey) || istDayKey(created)),
       monthKey: billDateMs > 0 ? istMonthKey(created) : (str(existing?.monthKey) || istMonthKey(created)),
+      orderedAt: existing?.orderedAt ?? existing?.createdAt ?? createdAt,
       createdAt,
       updatedAt: FieldValue.serverTimestamp(),
       ...(orderId ? { updatedBy: me.name } : {}),
@@ -664,7 +667,9 @@ export const setOrderStatus = onCall(async (req) => {
     ? (delMrSnap?.exists ? str(delMrSnap.data()!.name) : str(req.data?.deliveryMrName))
     : "";
 
-  const fyInvCfg = await getFyInvoiceConfig(new Date());
+  const reqBillDateMs = me.isAdmin ? num(req.data?.billDate) : 0;
+  const billEffectiveDate = reqBillDateMs > 0 ? new Date(reqBillDateMs) : new Date();
+  const fyInvCfg = await getFyInvoiceConfig(billEffectiveDate);
   const preStatusSnap = await db.doc(`orders/${orderId}`).get();
   if (!preStatusSnap.exists) throw new HttpsError("not-found", "Order not found.");
   const preStatusData = preStatusSnap.data()!;
@@ -672,7 +677,7 @@ export const setOrderStatus = onCall(async (req) => {
   if (SOLD.has(str(preStatusData.status))) {
     await assertDateWritable(preDate, { stockMutation: !SOLD.has(status) });
   } else if (SOLD.has(status)) {
-    await assertDateWritable(new Date(), { stockMutation: true });
+    await assertDateWritable(billEffectiveDate, { stockMutation: true });
   }
 
   let resultBillNo = "";
@@ -748,8 +753,17 @@ export const setOrderStatus = onCall(async (req) => {
     const prodSnaps = allocate ? await tx.getAll(...pids.map((id) => db.doc(`products/${id}`))) : [];
     const batchSnaps = allocate ? await Promise.all(pids.map((id) => tx.get(db.collection("batches").where("productId", "==", id)))) : [];
     const needNewBillNo = willSold && !o.billNo;
-    const partySnapForBill = needNewBillNo && o.partyId ? await tx.get(db.doc(`parties/${o.partyId}`)) : null;
-    const billSeries = needNewBillNo ? invoiceSeriesForParty(partySnapForBill?.data(), fyInvCfg) : null;
+    const partySnap = willSold && o.partyId ? await tx.get(db.doc(`parties/${o.partyId}`)) : null;
+    if (willSold && partySnap?.exists) {
+      const partyData = partySnap.data()!;
+      if (partyData.approval === "pending") {
+        throw new HttpsError("failed-precondition", "This party is awaiting admin approval — check & approve the party before generating a bill.");
+      }
+      if (partyData.approval === "rejected") {
+        throw new HttpsError("failed-precondition", "This party was rejected by admin.");
+      }
+    }
+    const billSeries = needNewBillNo ? invoiceSeriesForParty(partySnap?.data(), fyInvCfg) : null;
     const counterSnap = billSeries ? await tx.get(db.doc(billSeries.counterDoc)) : null;
 
     // ---------- stock
@@ -845,20 +859,30 @@ export const setOrderStatus = onCall(async (req) => {
       update.items = items.map((it) => ({ ...it, alloc: [], shortQty: 0 }));
     }
 
-    // ---------- money
-    const orderTotal = update.total != null ? num(update.total) : num(o.total);
-    let delta = 0;
-    if (!wasSold && willSold) delta = orderTotal;
-    if (wasSold && !willSold) delta = -orderTotal;
-    if (delta !== 0) tx.update(db.doc(`parties/${o.partyId}`), { outstanding: FieldValue.increment(delta) });
-
     if (counterSnap && billSeries) {
       const n = num(counterSnap.data()?.next, 1);
       tx.set(counterSnap.ref, { next: n + 1 }, { merge: true });
       update.billNo = formatBillNo(billSeries.prefix, n, fyInvCfg);
       resultBillNo = update.billNo as string;
-      update.billedAt = Timestamp.now();
-      update.fyCode = fyCodeForDate(new Date());
+      const billTs = reqBillDateMs > 0 ? Timestamp.fromMillis(reqBillDateMs) : Timestamp.now();
+      const billDt = billTs.toDate();
+      update.billedAt = billTs;
+      update.createdAt = billTs;
+      update.dateKey = istDayKey(billDt);
+      update.monthKey = istMonthKey(billDt);
+      update.fyCode = fyCodeForDate(billDt);
+      if (!o.orderedAt && o.createdAt) update.orderedAt = o.createdAt;
+    }
+
+    const orderTotal = update.total != null ? num(update.total) : num(o.total);
+    let delta = 0;
+    if (!wasSold && willSold) delta = orderTotal;
+    if (wasSold && !willSold) delta = -orderTotal;
+    if (delta !== 0 || (counterSnap && billSeries)) {
+      tx.update(db.doc(`parties/${o.partyId}`), {
+        ...(delta !== 0 ? { outstanding: FieldValue.increment(delta) } : {}),
+        ...(counterSnap && billSeries ? { lastOrderAt: update.billedAt } : {}),
+      });
     }
     if (hasDeliveryMr && nextDeliveryMrId !== str(o.deliveryMrId)) {
       update.deliveryMrId = nextDeliveryMrId;

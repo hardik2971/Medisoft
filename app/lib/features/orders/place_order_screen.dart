@@ -368,55 +368,47 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
     if (_rate != activeRateType) _rate = activeRateType;
 
     Future<void> openProductPicker() async {
-      final saleProds = products.where((p) => saleControls?.isProductAllowed(p, isAdmin ? null : me?.id) ?? (p.active && !p.saleBlocked)).toList();
-      final pick = await showPickerSheet<Product>(
-        context,
-        title: 'Add product',
-        autofocus: true,
-        items: saleProds,
-        label: (p) => p.name,
-        subtitle: (p) {
-          final st = stockByProd[p.id] ?? p.stock;
-          final refBatch = batchesByProd[p.id]?.firstOrNull;
-          final last = _partyHistory[p.id]?.firstOrNull;
-          final rateNow = _sanitizeRate(_rate, isAdmin);
-          final allowPrev = rateNow != RateType.retail && rateNow != RateType.pts;
-          final rateVal = _ptrToNet && _party != null
-              ? _ptrAdjustedNet(p, _party!, batch: refBatch)
-              : (refBatch != null ? refBatch.rateFor(rateNow, p) : p.rateFor(rateNow));
-          final mrpVal = (refBatch?.mrp ?? 0) > 0 ? refBatch!.mrp : p.mrp;
-          final ratePart = allowPrev && last != null && last.rate > 0
-              ? 'Prev ${inr(last.rate)}'
-              : '${_ptrToNet ? 'Net (sch.)' : rateNow.short} ${inr(rateVal)}';
-          return '${p.packing} · $ratePart · MRP ${inr(mrpVal)} · Stock $st';
-        },
+      final pick = await showModalBottomSheet<Product>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => _LiveOrderProductSheet(
+          party: _party,
+          rateType: _sanitizeRate(_rate, isAdmin),
+          ptrToNet: _ptrToNet,
+          partyHistory: _partyHistory,
+        ),
       );
       if (pick != null && mounted) {
+        final curParties = ref.read(partiesProvider).valueOrNull ?? parties;
+        final curBatches = ref.read(stockBatchesProvider).valueOrNull ?? batches;
+        final curStockByProd = <String, int>{};
+        final curBatchesByProd = <String, List<Batch>>{};
+        for (final b in curBatches) {
+          if (b.expiryLevel == 2) continue;
+          (curBatchesByProd[b.productId] ??= []).add(b);
+          if (b.stock > 0) curStockByProd[b.productId] = (curStockByProd[b.productId] ?? 0) + b.stock;
+        }
+        for (final list in curBatchesByProd.values) {
+          list.sort((a, b) => (b.stock > 0 ? 1 : 0).compareTo(a.stock > 0 ? 1 : 0) != 0 ? (b.stock > 0 ? 1 : 0).compareTo(a.stock > 0 ? 1 : 0) : compareExpiry(a, b));
+        }
         _addProduct(
           pick,
-          totalStock: stockByProd[pick.id] ?? pick.stock,
-          batches: batchesByProd[pick.id] ?? const [],
-          siblingPartyIds: _party != null ? _siblingPartyIds(_party!, parties) : const [],
+          totalStock: curStockByProd[pick.id] ?? pick.stock,
+          batches: curBatchesByProd[pick.id] ?? const [],
+          siblingPartyIds: _party != null ? _siblingPartyIds(_party!, curParties) : const [],
         );
       }
     }
 
     Future<void> openPartyPicker() async {
-      final allowedParties = parties.where((p) => saleControls?.isPartyAllowed(p, me, forOrder: true) ?? true).toList();
-      final p = await showPickerSheet<Party>(
-        context,
-        title: 'Select party',
-        autofocus: true,
-        items: allowedParties,
-        label: (p) => p.name,
-        subtitle: (p) {
-          final canOs = saleControls?.canSeePartyOutstanding(p, me) ?? true;
-          final osPart = canOs ? ' · O/S ${inrCompact(p.outstanding)}' : '';
-          return '${p.areaName}$osPart${p.isPending ? ' · awaiting approval' : (p.isRejected ? ' · rejected' : '')}';
-        },
+      final p = await showModalBottomSheet<Party>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => const _LiveOrderPartySheet(),
       );
       if (p != null && mounted) {
-        setState(() => _selectParty(p, parties, isAdmin));
+        final curParties = ref.read(partiesProvider).valueOrNull ?? parties;
+        setState(() => _selectParty(p, curParties, isAdmin));
         if (p.canOrder) await openProductPicker();
       }
     }
@@ -518,15 +510,27 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                     Expanded(child: Text('Scheme ${_party!.scheme} applies — free qty is added automatically', style: const TextStyle(color: AppColors.violet, fontWeight: FontWeight.w600))),
                   ]).animate().fadeIn().slideX(begin: 0.05),
                 ],
-                if (_party != null && !_party!.canOrder) ...[
+                if (_party != null && _party!.isPending) ...[
+                  const SizedBox(height: 12),
+                  Row(children: [
+                    const Icon(Icons.hourglass_top_rounded, size: 16, color: AppColors.warning),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text(
+                        'New party awaiting admin approval — order will be saved as pending until Admin approves the party.',
+                        style: TextStyle(color: AppColors.warning, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ]).animate().fadeIn().slideX(begin: 0.05),
+                ] else if (_party != null && _party!.isRejected) ...[
                   const SizedBox(height: 12),
                   Row(children: [
                     const Icon(Icons.lock_outline_rounded, size: 16, color: AppColors.danger),
                     const SizedBox(width: 6),
-                    Expanded(
+                    const Expanded(
                       child: Text(
-                        _party!.isPending ? 'This party is awaiting admin approval — orders are blocked.' : 'This party was rejected by admin — orders are blocked.',
-                        style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w600),
+                        'This party was rejected by admin — orders are blocked.',
+                        style: TextStyle(color: AppColors.danger, fontWeight: FontWeight.w600),
                       ),
                     ),
                   ]).animate().fadeIn().shake(hz: 3, offset: const Offset(2, 0)),
@@ -1227,4 +1231,169 @@ class _SuccessDialog extends StatelessWidget {
           ]),
         ),
       );
+}
+
+class _LiveOrderProductSheet extends ConsumerStatefulWidget {
+  const _LiveOrderProductSheet({
+    required this.party,
+    required this.rateType,
+    required this.ptrToNet,
+    required this.partyHistory,
+  });
+  final Party? party;
+  final RateType rateType;
+  final bool ptrToNet;
+  final Map<String, List<ProductHistoryEntry>> partyHistory;
+
+  @override
+  ConsumerState<_LiveOrderProductSheet> createState() => _LiveOrderProductSheetState();
+}
+
+class _LiveOrderProductSheetState extends ConsumerState<_LiveOrderProductSheet> {
+  String _q = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final me = ref.watch(currentUserProvider).valueOrNull;
+    final isAdmin = me?.isAdmin == true;
+    final productsAsync = ref.watch(productsProvider);
+    final saleControls = ref.watch(saleControlsProvider).valueOrNull;
+    final batches = ref.watch(stockBatchesProvider).valueOrNull ?? const <Batch>[];
+
+    final products = productsAsync.valueOrNull ?? const <Product>[];
+    final stockByProd = <String, int>{};
+    final batchesByProd = <String, List<Batch>>{};
+    for (final b in batches) {
+      if (b.expiryLevel == 2) continue;
+      (batchesByProd[b.productId] ??= []).add(b);
+      if (b.stock > 0) stockByProd[b.productId] = (stockByProd[b.productId] ?? 0) + b.stock;
+    }
+    for (final list in batchesByProd.values) {
+      list.sort((a, b) => (b.stock > 0 ? 1 : 0).compareTo(a.stock > 0 ? 1 : 0) != 0 ? (b.stock > 0 ? 1 : 0).compareTo(a.stock > 0 ? 1 : 0) : compareExpiry(a, b));
+    }
+
+    final saleProds = products
+        .where((p) => saleControls?.isProductAllowed(p, isAdmin ? null : me?.id) ?? (p.active && !p.saleBlocked))
+        .where((p) => _q.trim().isEmpty || p.name.toLowerCase().contains(_q.trim().toLowerCase()))
+        .toList();
+
+    final viewH = MediaQuery.sizeOf(context).height;
+    final kbH = MediaQuery.viewInsetsOf(context).bottom;
+    final sheetH = (viewH - kbH - 48).clamp(220.0, viewH * 0.78);
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: kbH),
+      child: SizedBox(
+        height: sheetH,
+        child: Column(
+          children: [
+            Text('Add product', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 8),
+            SearchBox(autofocus: true, onChanged: (v) => setState(() => _q = v)),
+            Expanded(
+              child: (productsAsync.isLoading && products.isEmpty)
+                  ? const Center(child: CircularProgressIndicator())
+                  : saleProds.isEmpty
+                      ? const EmptyState(icon: Icons.search_off_rounded, title: 'Nothing found')
+                      : ListView.separated(
+                          itemCount: saleProds.length,
+                          separatorBuilder: (_, _) => const Divider(height: 1),
+                          itemBuilder: (_, i) {
+                            final p = saleProds[i];
+                            final st = stockByProd[p.id] ?? p.stock;
+                            final refBatch = batchesByProd[p.id]?.firstOrNull;
+                            final last = widget.partyHistory[p.id]?.firstOrNull;
+                            final allowPrev = widget.rateType != RateType.retail && widget.rateType != RateType.pts;
+                            final sch = widget.party != null ? parseScheme(widget.party!.scheme) : null;
+                            final rateVal = widget.ptrToNet && widget.party != null
+                                ? (() {
+                                    final bPtr = refBatch != null ? refBatch.effectivePtr(p) : p.ptr;
+                                    if (sch != null && bPtr > 0) {
+                                      return double.parse(((bPtr * sch.buy) / (sch.buy + sch.free)).toStringAsFixed(2));
+                                    }
+                                    return (refBatch?.netRate ?? 0) > 0 ? refBatch!.netRate : p.netRate;
+                                  })()
+                                : (refBatch != null ? refBatch.rateFor(widget.rateType, p) : p.rateFor(widget.rateType));
+                            final mrpVal = (refBatch?.mrp ?? 0) > 0 ? refBatch!.mrp : p.mrp;
+                            final ratePart = allowPrev && last != null && last.rate > 0
+                                ? 'Prev ${inr(last.rate)}'
+                                : '${widget.ptrToNet ? 'Net (sch.)' : widget.rateType.short} ${inr(rateVal)}';
+                            final sub = '${p.packing} · $ratePart · MRP ${inr(mrpVal)} · Stock $st';
+                            return ListTile(
+                              leading: Avatar(name: p.name, size: 36, gradient: AppColors.primaryGradient),
+                              title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                              subtitle: Text(sub, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                              onTap: () => Navigator.pop(context, p),
+                            );
+                          },
+                        ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LiveOrderPartySheet extends ConsumerStatefulWidget {
+  const _LiveOrderPartySheet();
+
+  @override
+  ConsumerState<_LiveOrderPartySheet> createState() => _LiveOrderPartySheetState();
+}
+
+class _LiveOrderPartySheetState extends ConsumerState<_LiveOrderPartySheet> {
+  String _q = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final me = ref.watch(currentUserProvider).valueOrNull;
+    final partiesAsync = ref.watch(partiesProvider);
+    final saleControls = ref.watch(saleControlsProvider).valueOrNull;
+    final parties = partiesAsync.valueOrNull ?? const <Party>[];
+    final allowed = parties
+        .where((p) => saleControls?.isPartyAllowed(p, me, forOrder: true) ?? true)
+        .where((p) => _q.trim().isEmpty || p.name.toLowerCase().contains(_q.trim().toLowerCase()) || p.areaName.toLowerCase().contains(_q.trim().toLowerCase()))
+        .toList();
+
+    final viewH = MediaQuery.sizeOf(context).height;
+    final kbH = MediaQuery.viewInsetsOf(context).bottom;
+    final sheetH = (viewH - kbH - 48).clamp(220.0, viewH * 0.78);
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: kbH),
+      child: SizedBox(
+        height: sheetH,
+        child: Column(
+          children: [
+            Text('Select party', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 8),
+            SearchBox(autofocus: true, onChanged: (v) => setState(() => _q = v)),
+            Expanded(
+              child: (partiesAsync.isLoading && parties.isEmpty)
+                  ? const Center(child: CircularProgressIndicator())
+                  : allowed.isEmpty
+                      ? const EmptyState(icon: Icons.search_off_rounded, title: 'Nothing found')
+                      : ListView.separated(
+                          itemCount: allowed.length,
+                          separatorBuilder: (_, _) => const Divider(height: 1),
+                          itemBuilder: (_, i) {
+                            final p = allowed[i];
+                            final canOs = saleControls?.canSeePartyOutstanding(p, me) ?? true;
+                            final osPart = canOs ? ' · O/S ${inrCompact(p.outstanding)}' : '';
+                            final sub = '${p.areaName}$osPart${p.isPending ? ' · awaiting approval' : (p.isRejected ? ' · rejected' : '')}';
+                            return ListTile(
+                              leading: Avatar(name: p.name, size: 36, gradient: AppColors.primaryGradient),
+                              title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                              subtitle: Text(sub, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                              onTap: () => Navigator.pop(context, p),
+                            );
+                          },
+                        ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

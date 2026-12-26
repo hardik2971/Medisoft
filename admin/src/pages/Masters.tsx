@@ -28,6 +28,10 @@ export function Parties() {
   const [type, setType] = useState("all");
   const [taxCat, setTaxCat] = useState("all");
   const [appr, setAppr] = useState(params.get("approval") ?? "all");
+  useEffect(() => {
+    const qAppr = params.get("approval");
+    if (qAppr) setAppr(qAppr);
+  }, [params]);
   const drByParty = useMemo(() => {
     const m = new Map<string, string>();
     (doctors.data ?? []).forEach((d) => {

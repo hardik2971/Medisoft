@@ -1684,6 +1684,7 @@ function SupplierModal({ open, supplier, onClose, onSaved }: { open: boolean; su
 export function Suppliers() {
   const { data, error, refresh } = useCollection("suppliers");
   const supPaymentsQ = useCollection("supplierPayments");
+  const purchasesQ = useCollection("purchases");
   const [edit, setEdit] = useState<Doc | null | undefined>(undefined);
   const [paySupId, setPaySupId] = useState<string | null | undefined>(undefined);
   const [adjSup, setAdjSup] = useState<Doc | null>(null);
@@ -1719,6 +1720,20 @@ export function Suppliers() {
     }
     return m;
   }, [advListBySup]);
+
+  const openCnBySup = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const b of purchasesQ.data ?? []) {
+      if (!b.isReturn || b.cnMode !== "manual" || !b.supplierId) continue;
+      const tot = Number(b.cnAmount) || Math.abs(Number(b.total) || 0);
+      const rem = Math.max(0, Math.round((tot - (Number(b.cnUsedAmount) || 0)) * 100) / 100);
+      if (rem > 0.01) {
+        const key = String(b.supplierId);
+        m.set(key, Math.round(((m.get(key) ?? 0) + rem) * 100) / 100);
+      }
+    }
+    return m;
+  }, [purchasesQ.data]);
 
   const openAdjustModal = async (s: Doc) => {
     setAdjSup(s);
@@ -1772,12 +1787,14 @@ export function Suppliers() {
       value: (s) => Number(s.outstanding) || 0,
       render: (s) => {
         const adv = advBySup.get(s.id) ?? 0;
+        const openCn = openCnBySup.get(s.id) ?? 0;
         return (
           <div className="text-right">
             <b className={s.outstanding > 0 ? "text-rose-600" : "text-emerald-600"}>
               {s.outstanding < 0 ? `Adv ${inr(Math.abs(Number(s.outstanding)))}` : inr(s.outstanding)}
             </b>
             {adv > 0 && <div className="text-[11px] font-bold text-emerald-700">Unallocated Adv: {inr(adv)}</div>}
+            {openCn > 0 && <div className="text-[11px] font-bold text-violet-700">Open CN / DN: {inr(openCn)}</div>}
           </div>
         );
       },
@@ -1787,12 +1804,13 @@ export function Suppliers() {
       label: "",
       render: (s) => {
         const adv = advBySup.get(s.id) ?? 0;
+        const openCn = openCnBySup.get(s.id) ?? 0;
         return (
           <div className="flex items-center justify-end gap-1">
             {adv > 0 && (
               <button type="button" className="rounded-lg bg-emerald-50 px-2 py-1 text-xs font-bold text-emerald-700 hover:bg-emerald-100" onClick={(e) => { e.stopPropagation(); openAdjustModal(s); }}>Adjust adv.</button>
             )}
-            <button type="button" className="rounded-lg px-2 py-1 text-xs font-bold text-brand-700 hover:bg-brand-50" onClick={(e) => { e.stopPropagation(); setPaySupId(s.id); }}>Pay</button>
+            <button type="button" className="rounded-lg px-2 py-1 text-xs font-bold text-brand-700 hover:bg-brand-50" onClick={(e) => { e.stopPropagation(); setPaySupId(s.id); }}>{openCn > 0 ? "Pay / CN" : "Pay"}</button>
             <button type="button" className="rounded-lg p-1.5 text-muted hover:bg-brand-50" onClick={(e) => { e.stopPropagation(); setEdit(s); }}><Pencil className="size-4" /></button>
           </div>
         );

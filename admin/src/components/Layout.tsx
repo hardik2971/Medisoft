@@ -1,17 +1,18 @@
 import clsx from "clsx";
-import { collection, getDocs } from "firebase/firestore";
+import { collection, doc, getDocs, onSnapshot, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
 import { AnimatePresence, motion } from "framer-motion";
-import { CalendarClock, ChevronsLeft, CornerDownLeft, Lock, LogOut, Menu, Search, Table2 } from "lucide-react";
+import { Bell, CalendarClock, Check, ChevronsLeft, CornerDownLeft, Lock, LogOut, Menu, Search, Table2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../auth";
 import { db } from "../firebase";
+import { notifyChanged, type Doc } from "../lib/data";
 import { useFy } from "../lib/fy";
 import { ALL_NAV, NAV } from "../nav";
 import { FloatingCalculators } from "./FloatingCalculators";
 import { QuickCreate } from "./Forms";
-import { Avatar } from "./ui";
+import { Avatar, Toast } from "./ui";
 
 /** Mediport icon mark rendered from /mediport-icon-192.png. */
 export function Logo({ className }: { className?: string }) {
@@ -161,6 +162,134 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
   );
 }
 
+function PendingPartyBell({ onToast }: { onToast: (msg: string) => void }) {
+  const { profile, user } = useAuth();
+  const navigate = useNavigate();
+  const [pending, setPending] = useState<Doc[]>([]);
+  const [open, setOpen] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const seenIdsRef = useRef<Set<string> | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const h = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", h);
+    return () => document.removeEventListener("mousedown", h);
+  }, []);
+
+  useEffect(() => {
+    const q = query(collection(db, "parties"), where("approval", "==", "pending"));
+    return onSnapshot(q, (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as Doc)
+        .filter((p) => p.active !== false);
+      const nextIds = new Set(list.map((p) => p.id));
+      if (seenIdsRef.current !== null) {
+        const newlyAdded = list.filter((p) => !seenIdsRef.current!.has(p.id));
+        if (newlyAdded.length > 0) {
+          onToast(`New party pending approval: ${newlyAdded[0].name}`);
+          notifyChanged("parties");
+        }
+      }
+      seenIdsRef.current = nextIds;
+      setPending(list);
+    });
+  }, [onToast]);
+
+  const approveOne = async (p: Doc) => {
+    setBusyId(p.id);
+    try {
+      await updateDoc(doc(db, "parties", p.id), {
+        approval: "approved",
+        approvedBy: profile?.uid ?? user?.uid ?? "",
+        approvedAt: serverTimestamp(),
+      });
+      notifyChanged("parties");
+      onToast(`${p.name} approved ✓`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className={clsx(
+          "relative rounded-lg border p-1.5 transition",
+          pending.length > 0
+            ? "border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100"
+            : "border-line bg-white text-muted hover:bg-slate-50",
+        )}
+        title={pending.length > 0 ? `${pending.length} new party approval(s) pending` : "Notifications"}
+        aria-label="Party approval notifications"
+      >
+        <Bell className="size-4" />
+        {pending.length > 0 && (
+          <span className="absolute -top-1.5 -right-1.5 grid min-w-4 place-items-center rounded-full bg-rose-600 px-1 text-[10px] leading-4 font-extrabold text-white shadow">
+            {pending.length}
+          </span>
+        )}
+      </button>
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ opacity: 0, y: 6, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 4, scale: 0.97 }}
+            className="absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-2xl border border-line bg-white shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b border-line bg-amber-50/70 px-3.5 py-2.5">
+              <div className="text-xs font-extrabold text-amber-950">New Party Approvals ({pending.length})</div>
+              <button
+                type="button"
+                onClick={() => { setOpen(false); navigate("/parties?approval=pending"); }}
+                className="text-[11px] font-bold text-brand-700 hover:underline"
+              >
+                Open Parties →
+              </button>
+            </div>
+            <div className="max-h-80 divide-y divide-slate-100 overflow-y-auto">
+              {pending.length === 0 ? (
+                <div className="p-4 text-center text-xs text-muted">No pending new party approvals.</div>
+              ) : (
+                pending.map((p) => (
+                  <div key={p.id} className="flex items-start justify-between gap-2 p-3 hover:bg-slate-50">
+                    <button
+                      type="button"
+                      onClick={() => { setOpen(false); navigate("/parties?approval=pending"); }}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="truncate text-xs font-bold text-ink">{p.name}</div>
+                      <div className="mt-0.5 text-[11px] text-muted">
+                        {[p.partyType || "Medical", p.areaName, p.mrName ? `by ${p.mrName}` : ""].filter(Boolean).join(" · ")}
+                      </div>
+                      <div className="mt-0.5 text-[10.5px] font-semibold text-amber-800">
+                        Rate: {String(p.rateType || "net").toUpperCase()}{p.scheme ? ` · ${p.scheme}` : ""}{p.gstNo ? ` · GST ${p.gstNo}` : ""}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === p.id}
+                      onClick={() => approveOne(p)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      <Check className="size-3" /> Approve
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
 export default function Layout() {
   const { profile, logout } = useAuth();
   const { fys, selectedFy, activeFy, setSelectedFyCode, isClosedView } = useFy();
@@ -168,6 +297,7 @@ export default function Layout() {
   const [collapsed, setCollapsed] = useState(false);
   const [mobile, setMobile] = useState(false);
   const [palette, setPalette] = useState(false);
+  const [bellToast, setBellToast] = useState<string | null>(null);
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -232,6 +362,7 @@ export default function Layout() {
               ))}
             </select>
           </div>
+          {!isClosedView && <PendingPartyBell onToast={setBellToast} />}
           {!isClosedView && <QuickCreate />}
           <div className="flex items-center gap-2 pl-1">
             <Avatar name={profile?.name ?? "A"} size={30} />
@@ -268,6 +399,7 @@ export default function Layout() {
       </div>
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
       <FloatingCalculators />
+      <Toast message={bellToast} onDone={() => setBellToast(null)} />
     </div>
   );
 }
