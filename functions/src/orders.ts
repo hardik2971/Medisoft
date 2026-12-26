@@ -2,7 +2,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
 import { caller, db, HttpsError, istDayKey, istMonthKey, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
-import { billBelongsToAccount, bookAccount, entryBase } from "./books";
+import { billBelongsToAccount, bookAccount, entryBase, resolveCnAllocs } from "./books";
 import { assertDateWritable, fyCodeForDate, getFyInvoiceConfig } from "./yearEnd";
 
 interface InItem { productId: string; batchId?: string; qty: number; free: number; discPct: number; gstPct?: number; rate?: number; customRate?: boolean; ptrToNet?: boolean; alloc?: Array<{ batchId: string; qty: number }> }
@@ -935,12 +935,19 @@ export const recordPayment = onCall(async (req) => {
   const me = await caller(req);
   const partyId = str(req.data?.partyId);
   const amount = round2(num(req.data?.amount));
-  if (amount <= 0) throw new HttpsError("invalid-argument", "Amount must be positive.");
+  const rawCnAllocs = Array.isArray(req.data?.cnAllocations)
+    ? (req.data.cnAllocations as Array<Record<string, unknown>>)
+        .map((r) => ({ id: str(r?.id ?? r?.cnId), amount: round2(num(r?.amount)) }))
+        .filter((a) => a.id && a.amount > 0)
+    : [];
+  if (amount <= 0 && rawCnAllocs.length === 0) {
+    throw new HttpsError("invalid-argument", "Amount must be positive (or select a CN to adjust).");
+  }
   const payNow = new Date();
   const payFyCode = await assertDateWritable(payNow);
   const partyRef = db.doc(`parties/${partyId}`);
   const payRef = db.collection("payments").doc();
-  const mode = str(req.data?.mode) || "Cash";
+  const mode = amount <= 0 && rawCnAllocs.length > 0 ? "CN Adjustment" : (str(req.data?.mode) || "Cash");
   const reference = str(req.data?.reference).slice(0, 100);
   const requireApproval = req.data?.requireApproval === true || !me.isAdmin;
   const rawAllocs = Array.isArray(req.data?.billAllocations)
@@ -957,6 +964,8 @@ export const recordPayment = onCall(async (req) => {
     const p = await tx.get(partyRef);
     if (!p.exists) throw new HttpsError("not-found", "Party not found.");
     const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`orders/${a.id}`))) : [];
+    const cnSnaps = rawCnAllocs.length ? await tx.getAll(...rawCnAllocs.map((a) => db.doc(`orders/${a.id}`))) : [];
+    const { cnAllocations, cnTotal } = resolveCnAllocs(rawCnAllocs, cnSnaps, "party", partyId, p.data(), new Map());
     const billAllocations: Array<{ billId: string; billNo: string; amount: number }> = [];
     rawAllocs.forEach((a, i) => {
       const bs = billSnaps[i];
@@ -966,7 +975,14 @@ export const recordPayment = onCall(async (req) => {
       billAllocations.push({ billId: a.id, billNo: str(b.billNo) || `#${num(b.orderNo)}`, amount: a.amount });
       if (!requireApproval) tx.update(bs.ref, { paidAmount: FieldValue.increment(a.amount) });
     });
+    if (!requireApproval) {
+      for (const ca of cnAllocations) {
+        tx.update(db.doc(`orders/${ca.cnId}`), { cnUsedAmount: FieldValue.increment(ca.amount) });
+      }
+    }
     savedAllocs = billAllocations;
+    const settledTot = round2(amount + cnTotal);
+    const pureCnOnly = amount <= 0 && cnTotal > 0;
     tx.set(payRef, {
       partyId, partyName: p.data()!.name, amount,
       mode, reference,
@@ -974,17 +990,21 @@ export const recordPayment = onCall(async (req) => {
       fyCode: payFyCode,
       approval: requireApproval ? "pending" : "approved",
       ...(billAllocations.length ? { billAllocations } : {}),
+      ...(cnAllocations.length ? { cnAllocations, cnTotal } : {}),
       date: FieldValue.serverTimestamp(), mrId: me.uid, mrName: me.name,
-      ...(requireApproval ? {} : { bookEntryId: entryRef.id }),
+      ...(requireApproval || pureCnOnly ? {} : { bookEntryId: entryRef.id }),
     });
     if (!requireApproval) {
-      tx.set(entryRef, {
-        ...entryBase(book, acc.id, "receipt", amount, new Date()), accountKind: "party", accountId: partyId, accountName: str(p.data()!.name),
-        accountGroup: "Sundry Debtors", narration: `Received by ${me.name}`, chequeNo: reference, mode, voucherNo: "", source: "Party receipt",
-        ...(billAllocations.length ? { billAllocations } : {}),
-        paymentId: payRef.id, createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp(),
-      });
-      tx.update(partyRef, { outstanding: FieldValue.increment(-amount), lastPaymentAt: FieldValue.serverTimestamp() });
+      if (!pureCnOnly) {
+        tx.set(entryRef, {
+          ...entryBase(book, acc.id, "receipt", amount, new Date()), accountKind: "party", accountId: partyId, accountName: str(p.data()!.name),
+          accountGroup: "Sundry Debtors", narration: `Received by ${me.name}`, chequeNo: reference, mode, voucherNo: "", source: "Party receipt",
+          ...(billAllocations.length ? { billAllocations } : {}),
+          ...(cnAllocations.length ? { cnAllocations, cnTotal } : {}),
+          paymentId: payRef.id, createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp(),
+        });
+      }
+      tx.update(partyRef, { outstanding: FieldValue.increment(-settledTot), lastPaymentAt: FieldValue.serverTimestamp() });
     }
     tx.set(db.doc(`priceAlerts/pay_${payRef.id}`), {
       type: "payment_collection",

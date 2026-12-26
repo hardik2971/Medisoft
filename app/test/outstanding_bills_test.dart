@@ -7,6 +7,7 @@ import 'package:neosoft_mr/core/utils/formatters.dart';
 import 'package:neosoft_mr/data/models/models.dart';
 import 'package:neosoft_mr/data/providers.dart';
 import 'package:neosoft_mr/features/outstanding/outstanding_screen.dart';
+import 'package:neosoft_mr/features/outstanding/settle_outstanding_screen.dart';
 import 'package:neosoft_mr/features/parties/party_detail_screen.dart';
 
 void main() {
@@ -185,5 +186,128 @@ void main() {
     expect(msg, contains('Invoice No : SLR026\nDate : 22-12-2026\nDue Amount : 500.0'));
     expect(msg, contains('Total pending Amount: ₹1,500.00 rs.'));
     expect(msg, endsWith('Regards,\nMediport Pharma Pvt Ltd'));
+  });
+
+  testWidgets('SettleOutstandingScreen supports month toggles, Total Adjust FIFO, and CN Setup', (tester) async {
+    const manish = AppUser(
+      id: 'mr-manish',
+      name: 'Manish',
+      username: 'manish',
+      email: 'm@test.com',
+      mobile: '',
+      role: UserRole.mr,
+      areaIds: [],
+      companyList: [],
+      active: true,
+    );
+    const party = Party(
+      id: 'p-1',
+      name: 'VINAYAK MEDICAL & GEN STORE',
+      areaName: 'Parvat Patiya',
+      mrId: 'mr-manish',
+      mrName: 'Manish',
+      outstanding: 1500,
+    );
+    final orders = [
+      SalesOrder(
+        id: 'o-oct',
+        orderNo: 4147,
+        billNo: '4147',
+        partyId: 'p-1',
+        partyName: 'VINAYAK MEDICAL & GEN STORE',
+        areaName: 'Parvat Patiya',
+        mrId: 'mr-manish',
+        mrName: 'Manish',
+        rateType: RateType.net,
+        items: const [],
+        subTotal: 1000,
+        discount: 0,
+        gst: 0,
+        total: 1000,
+        status: OrderStatus.billed,
+        remarks: 'ONLY BILL 21ST MA BANNAVYU',
+        billedAt: DateTime(2026, 10, 21),
+        createdAt: DateTime(2026, 10, 21),
+      ),
+      SalesOrder(
+        id: 'o-nov',
+        orderNo: 4431,
+        billNo: '4431',
+        partyId: 'p-1',
+        partyName: 'VINAYAK MEDICAL & GEN STORE',
+        areaName: 'Parvat Patiya',
+        mrId: 'mr-manish',
+        mrName: 'Manish',
+        rateType: RateType.net,
+        items: const [],
+        subTotal: 500,
+        discount: 0,
+        gst: 0,
+        total: 500,
+        status: OrderStatus.delivered,
+        remarks: '',
+        billedAt: DateTime(2026, 11, 2),
+        createdAt: DateTime(2026, 11, 2),
+      ),
+      SalesOrder(
+        id: 'cn-1',
+        orderNo: 901,
+        billNo: 'SR-901',
+        partyId: 'p-1',
+        partyName: 'VINAYAK MEDICAL & GEN STORE',
+        areaName: 'Parvat Patiya',
+        mrId: 'mr-manish',
+        mrName: 'Manish',
+        rateType: RateType.net,
+        items: const [],
+        subTotal: -200,
+        discount: 0,
+        gst: 0,
+        total: -200,
+        status: OrderStatus.billed,
+        remarks: '',
+        isReturn: true,
+        cnMode: 'manual',
+        cnAmount: 200,
+        cnUsedAmount: 0,
+        createdAt: DateTime(2026, 11, 5),
+      ),
+    ];
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          currentUserProvider.overrideWith((ref) => Stream.value(manish)),
+          partiesProvider.overrideWith((ref) => Stream.value([party])),
+          saleControlsProvider.overrideWith((ref) => Stream.value(const SaleControls())),
+          partyOrdersProvider('p-1').overrideWith((ref) => Stream.value(orders)),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const SettleOutstandingScreen(initialPartyId: 'p-1'),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('VINAYAK MEDICAL & GEN STORE'), findsOneWidget);
+    expect(find.text('Oct 2026'), findsOneWidget);
+    expect(find.text('Nov 2026'), findsOneWidget);
+    expect(find.text('CN Setup (1)'), findsOneWidget);
+    expect(find.text('Bills (2)'), findsOneWidget);
+    expect(find.text('0 selected'), findsOneWidget);
+
+    // Tap Oct 2026 month pill -> selects Oct bill automatically
+    await tester.tap(find.text('Oct 2026'));
+    await tester.pump();
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(find.text('Selected'), findsOneWidget);
+
+    // Typing Total Adjust 1200 allocates FIFO across Oct (1000) + Nov (200)
+    await tester.enterText(find.widgetWithText(TextField, 'Total Adjust'), '1200');
+    await tester.pump();
+    expect(find.text('2 selected'), findsOneWidget);
+    expect(find.text('₹1,200.00'), findsAtLeastNWidgets(1));
   });
 }

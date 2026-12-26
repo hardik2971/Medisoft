@@ -1185,6 +1185,9 @@ class SalesOrder {
   final String scheme;
   final String source;
   final bool isReturn;
+  final String cnMode;
+  final double cnAmount;
+  final double cnUsedAmount;
   final List<OrderEvent> timeline;
   final String transport;
   final String lrNo;
@@ -1219,6 +1222,9 @@ class SalesOrder {
     this.scheme = '',
     this.source = '',
     this.isReturn = false,
+    this.cnMode = '',
+    this.cnAmount = 0,
+    this.cnUsedAmount = 0,
     this.timeline = const [],
     this.transport = '',
     this.lrNo = '',
@@ -1243,6 +1249,14 @@ class SalesOrder {
   }
 
   String get invoiceNo => billNo.isNotEmpty ? billNo : '#$orderNo';
+
+  /// Unadjusted Credit Note balance available when [isReturn] and [cnMode] == 'manual'.
+  double get cnAvailable {
+    if (!isReturn || cnMode != 'manual') return 0;
+    final tot = cnAmount > 0 ? cnAmount : total.abs();
+    final rem = ((tot - cnUsedAmount) * 100).round() / 100;
+    return rem > 0 ? rem : 0;
+  }
 
   /// True when [user] is only assigned as delivery salesman for another salesman's party/order.
   bool isDeliveryOnlyFor(AppUser? user) => user != null && !user.canSeeAll && deliveryMrId == user.id && mrId != user.id && bookedById != user.id;
@@ -1287,6 +1301,9 @@ class SalesOrder {
       scheme: _s(m['scheme']),
       source: _s(m['source']),
       isReturn: m['isReturn'] == true || _s(m['billNo']).startsWith('SR-'),
+      cnMode: _s(m['cnMode']),
+      cnAmount: _d(m['cnAmount']),
+      cnUsedAmount: _d(m['cnUsedAmount']),
       timeline: ((m['timeline'] as List?) ?? const []).whereType<Map>().map((e) => OrderEvent.fromMap(Map<String, dynamic>.from(e))).toList(),
       transport: _s(m['transport']),
       lrNo: _s(m['lrNo']),

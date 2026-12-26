@@ -41,9 +41,9 @@ const parseBillAllocs = (raw: unknown): { id: string; amount: number }[] => {
   return [...merged.entries()].map(([id, amount]) => ({ id, amount }));
 };
 
-interface CnAllocItem { cnId: string; billNo: string; amount: number }
+export interface CnAllocItem { cnId: string; billNo: string; amount: number }
 
-function resolveCnAllocs(
+export function resolveCnAllocs(
   cnIn: Array<{ id: string; amount: number }>,
   cnSnaps: FirebaseFirestore.DocumentSnapshot[],
   kind: "party" | "supplier",

@@ -36,6 +36,22 @@ class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
       title: 'Outstanding',
       subtitle: seeAllOs ? 'All parties balances (salesman-wise)' : 'My party balances',
       showBack: widget.showBack,
+      actions: [
+        Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.primaryDeep,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              minimumSize: const Size(0, 34),
+            ),
+            onPressed: () => context.push('/outstanding/settle'),
+            icon: const Icon(Icons.payments_rounded, size: 16),
+            label: const Text('Settle', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+          ),
+        ),
+      ],
       slivers: [
         AsyncSliver(
           value: parties,
@@ -311,6 +327,23 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                   style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted),
                 ),
                 const Spacer(),
+                InkWell(
+                  onTap: () => context.push('/outstanding/settle?partyId=${party.id}'),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryDeep,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Row(children: [
+                      Icon(Icons.payments_rounded, size: 12, color: Colors.white),
+                      SizedBox(width: 4),
+                      Text('Settle', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white)),
+                    ]),
+                  ),
+                ),
+                const SizedBox(width: 8),
                 InkWell(
                   onTap: () => context.push('/party/${party.id}'),
                   borderRadius: BorderRadius.circular(8),

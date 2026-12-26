@@ -20,6 +20,7 @@ import '../../features/orders/order_detail_screen.dart';
 import '../../features/orders/orders_screen.dart';
 import '../../features/orders/place_order_screen.dart';
 import '../../features/outstanding/outstanding_screen.dart';
+import '../../features/outstanding/settle_outstanding_screen.dart';
 import '../../features/parties/parties_screen.dart';
 import '../../features/parties/party_detail_screen.dart';
 import '../../features/parties/party_form_screen.dart';
@@ -112,6 +113,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           ),
           GoRoute(parentNavigatorKey: _shellKey, path: '/order/:id', pageBuilder: (c, s) => zoomPage(s, OrderDetailScreen(id: s.pathParameters['id']!))),
           GoRoute(parentNavigatorKey: _shellKey, path: '/outstanding', pageBuilder: (c, s) => sharedAxisPage(s, const OutstandingScreen())),
+          GoRoute(parentNavigatorKey: _shellKey, path: '/outstanding/settle', pageBuilder: (c, s) => slideUpPage(s, SettleOutstandingScreen(initialPartyId: s.uri.queryParameters['partyId']))),
 
           // ---------------- Products, reports, masters
           GoRoute(parentNavigatorKey: _shellKey, path: '/products', pageBuilder: (c, s) => sharedAxisPage(s, const ProductsScreen())),

@@ -465,6 +465,7 @@ class Repo {
     required String mode,
     String reference = '',
     List<Map<String, dynamic>>? billAllocations,
+    List<Map<String, dynamic>>? cnAllocations,
     bool? requireApproval,
   }) =>
       call('recordPayment', {
@@ -473,6 +474,7 @@ class Repo {
         'mode': mode,
         'reference': reference,
         if (billAllocations != null && billAllocations.isNotEmpty) 'billAllocations': billAllocations,
+        if (cnAllocations != null && cnAllocations.isNotEmpty) 'cnAllocations': cnAllocations,
         if (requireApproval != null) 'requireApproval': requireApproval,
       });
 
