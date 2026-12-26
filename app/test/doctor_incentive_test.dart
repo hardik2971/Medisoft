@@ -31,6 +31,9 @@ class _FakeIncentiveRepo implements Repo {
       };
 
   @override
+  Future<List<DoctorSettlement>> doctorSettlementsInRange(DateTime from, DateTime to) async => const [];
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -53,6 +56,9 @@ void main() {
         overrides: [
           repoProvider.overrideWithValue(_FakeIncentiveRepo()),
           currentUserProvider.overrideWith((ref) => Stream.value(mr)),
+          doctorsProvider.overrideWith((ref) => Stream.value(const [])),
+          partiesProvider.overrideWith((ref) => Stream.value(const [])),
+          activeFyProvider.overrideWithValue(FinancialYear.forDate(DateTime.now())),
         ],
         child: MaterialApp(
           theme: AppTheme.light,
@@ -67,7 +73,8 @@ void main() {
     expect(find.text('Dr. Amit Chauhan'), findsOneWidget);
     expect(find.text('PANTAPORT-DSR'), findsOneWidget);
     expect(find.text('AZIPORT-250'), findsOneWidget);
-    expect(find.text('30+6'), findsOneWidget);
+    expect(find.text('30'), findsOneWidget);
+    expect(find.textContaining('Settle ₹300'), findsOneWidget);
     expect(find.textContaining('₹200'), findsAtLeastNWidgets(1));
     expect(find.textContaining('₹100'), findsAtLeastNWidgets(1));
     expect(find.textContaining('₹300'), findsAtLeastNWidgets(1));

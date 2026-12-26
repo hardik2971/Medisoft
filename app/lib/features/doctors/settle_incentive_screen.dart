@@ -17,13 +17,14 @@ typedef MonthRewardSummary = ({
   double pending,
 });
 
-/// Doctor-level Reward Settlement screen (completely separate from sales bills).
+/// Doctor-level Reward Settlement screen (matching Admin Dr Reward Settlement options; separate from sales bills).
 class SettleIncentiveScreen extends ConsumerStatefulWidget {
   const SettleIncentiveScreen({
     super.key,
     required this.doctor,
     this.pendingBills = const [],
     this.netPayable,
+    this.periodReward,
     this.totalEarned = 0,
     this.totalAdvanceCut = 0,
     this.remainingAdvance = 0,
@@ -35,6 +36,7 @@ class SettleIncentiveScreen extends ConsumerStatefulWidget {
   final Doctor doctor;
   final List<DoctorBillIncentive> pendingBills;
   final double? netPayable;
+  final double? periodReward;
   final double totalEarned;
   final double totalAdvanceCut;
   final double remainingAdvance;
@@ -51,8 +53,19 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
   final _refCtrl = TextEditingController();
   final _noteCtrl = TextEditingController();
   String? _selectedMonth;
+  DateTime _date = DateTime.now();
   String _mode = 'Cash';
+  String? _accountBookId;
   bool _busy = false;
+
+  static const _modes = [
+    ('Cash', 'Cash'),
+    ('UPI', 'UPI'),
+    ('NEFT', 'NEFT / RTGS'),
+    ('Cheque', 'Cheque'),
+  ];
+
+  static const _monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   double _r2(double v) => (v * 100).roundToDouble() / 100;
 
@@ -63,6 +76,15 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
   String get _drTitle {
     final n = widget.doctor.name.trim();
     return RegExp(r'^dr\.?\s', caseSensitive: false).hasMatch(n) ? n : 'Dr. $n';
+  }
+
+  String _fmtMonthLabel(String mk) {
+    final m = RegExp(r'^(\d{4})-(\d{2})$').firstMatch(mk);
+    if (m == null) return mk;
+    final y = int.tryParse(m.group(1)!) ?? 2026;
+    final mo = int.tryParse(m.group(2)!) ?? 1;
+    if (mo < 1 || mo > 12) return mk;
+    return '${_monthNames[mo - 1]}-${(y % 100).toString().padLeft(2, '0')}';
   }
 
   @override
@@ -85,10 +107,12 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
     super.dispose();
   }
 
-  void _pickMonth(String? mk) {
+  void _pickMonth(String? mk, {double? exactAmt}) {
     setState(() {
       _selectedMonth = mk;
-      if (mk == null) {
+      if (exactAmt != null && exactAmt > 0.01) {
+        _amtCtrl.text = exactAmt.toStringAsFixed(2);
+      } else if (mk == null) {
         if (_totalDue > 0.01) _amtCtrl.text = _totalDue.toStringAsFixed(2);
       } else {
         final hit = widget.monthRows.where((m) => m.monthKey == mk).firstOrNull;
@@ -99,7 +123,33 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
     });
   }
 
-  Future<void> _submit() async {
+  List<CashBankAccount> _accountsForMode(List<CashBankAccount> all, String mode) {
+    final targetBook = mode == 'Cash' ? 'cash' : 'bank';
+    return all.where((a) => a.book == targetBook).toList();
+  }
+
+  String? _resolvedBookId(List<CashBankAccount> all) {
+    final matching = _accountsForMode(all, _mode);
+    if (matching.isEmpty) return null;
+    if (_accountBookId != null && matching.any((a) => a.id == _accountBookId)) {
+      return _accountBookId;
+    }
+    return (matching.where((a) => a.isDefault).firstOrNull ?? matching.first).id;
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _date,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+    );
+    if (picked != null && mounted) {
+      setState(() => _date = DateTime(picked.year, picked.month, picked.day, 12));
+    }
+  }
+
+  Future<void> _submit(String? bookAccId) async {
     final v = _r2(double.tryParse(_amtCtrl.text.trim()) ?? 0);
     if (v <= 0) {
       toast(context, 'Enter a valid settlement amount', error: true);
@@ -113,6 +163,8 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
             type: 'settlement',
             amount: v,
             mode: _mode,
+            accountBookId: bookAccId,
+            date: _date,
             settledMonth: _selectedMonth,
             reference: _refCtrl.text.trim(),
             note: _noteCtrl.text.trim(),
@@ -127,11 +179,53 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
     }
   }
 
+  Future<void> _deleteEntry(DoctorSettlement s) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete ${s.isAdvance ? 'advance' : 'payment'}?'),
+        content: Text('Remove ${inr(s.amount)} recorded on ${fmtDate(s.date)}? This also updates the Cash/Bank Book.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(repoProvider).deleteDoctorSettlement(s.id);
+      if (mounted) toast(context, 'Settlement entry deleted');
+    } catch (e) {
+      if (mounted) toast(context, friendlyError(e), error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final me = ref.watch(currentUserProvider).valueOrNull;
+    final activeFy = ref.watch(activeFyProvider);
+    final allAccounts = ref.watch(cashBankAccountsProvider).valueOrNull ?? const <CashBankAccount>[];
+    final settlementsAsync = ref.watch(doctorSettlementsProvider(widget.doctor.id));
+    final allSettlements = settlementsAsync.valueOrNull ?? const <DoctorSettlement>[];
+    final fySettlements = allSettlements
+        .where((s) => (s.fyCode.isEmpty ? fyCodeForDate(s.date) : s.fyCode) == activeFy.code)
+        .toList();
+
+    final matchingBooks = _accountsForMode(allAccounts, _mode);
+    final effectiveBookId = _resolvedBookId(allAccounts);
+
     final entered = _r2((double.tryParse(_amtCtrl.text.trim()) ?? 0).clamp(0, double.infinity));
     final totalDue = _totalDue;
+    final periodReward = widget.periodReward;
     final remainingDue = _r2(totalDue - entered);
+    final fyPaidDisplay = widget.totalSettled + widget.totalAdvanceCut;
 
     return Scaffold(
       backgroundColor: AppColors.bg,
@@ -143,10 +237,12 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Settle Reward · $_drTitle', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-            const Text(
-              'Doctor reward ledger · Separate from sales bills',
-              style: TextStyle(fontSize: 11.5, color: AppColors.textMuted, fontWeight: FontWeight.w500),
+            Text('Dr Reward Settlement · $_drTitle', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+            Text(
+              '${activeFy.label} · Separate from sales bills · Synced with Cash/Bank Book',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted, fontWeight: FontWeight.w500),
             ),
           ],
         ),
@@ -160,19 +256,17 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Doctor Reward Summary', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: AppColors.text)),
-                const SizedBox(height: 10),
                 Row(
                   children: [
-                    _kpi('Total Earned', inr(widget.totalEarned), AppColors.primaryDeep),
-                    _kpi('Adv Cut', inr(widget.totalAdvanceCut), AppColors.violet),
-                    _kpi('Settled', inr(widget.totalSettled), AppColors.primaryDeep),
+                    if (periodReward != null) _kpi('Period Reward', inr(periodReward), AppColors.text),
+                    _kpi('FY Earned', inr(widget.totalEarned), AppColors.primaryDeep),
+                    _kpi('FY Paid', inr(fyPaidDisplay), AppColors.primaryDeep),
                     _kpi('Net Pending', inr(totalDue), totalDue > 0.01 ? AppColors.danger : (totalDue < -0.01 ? AppColors.violet : AppColors.primaryDeep)),
                   ],
                 ),
                 if (totalDue < -0.01) ...[
                   const SizedBox(height: 10),
-                  Pill('Credit ${inr(totalDue.abs())} (${inr(totalDue)}) · Auto-settles on future bills', color: AppColors.violet, icon: Icons.auto_fix_high_rounded),
+                  Pill('Overpaid / Credit ${inr(totalDue.abs())} (${inr(totalDue)}) · Auto-settles on future bills', color: AppColors.violet, icon: Icons.auto_fix_high_rounded),
                 ] else if (widget.remainingAdvance > 0.01) ...[
                   const SizedBox(height: 10),
                   Pill('Active Advance Balance: ${inr(widget.remainingAdvance)}', color: AppColors.violet, icon: Icons.auto_fix_high_rounded),
@@ -180,36 +274,54 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
               ],
             ),
           ),
-          if (widget.monthRows.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  ChoiceChip(
-                    label: const Text('Auto FIFO (All)'),
-                    selected: _selectedMonth == null,
-                    onSelected: (_) => _pickMonth(null),
-                  ),
-                  const SizedBox(width: 6),
-                  ...widget.monthRows.expand((m) => [
-                        ChoiceChip(
-                          label: Text(m.pending > 0.01 ? '${m.label} (${inr(m.pending)})' : '${m.label} (Settled)'),
-                          selected: _selectedMonth == m.monthKey,
-                          onSelected: (_) => _pickMonth(m.monthKey),
-                        ),
-                        const SizedBox(width: 6),
-                      ]),
-                ],
-              ),
-            ),
-          ],
           const SizedBox(height: 12),
           GlassCard(
             padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (totalDue > 0.01 || (periodReward != null && periodReward > 0.01 && (periodReward - totalDue).abs() > 0.01)) ...[
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      const Text('ADD PAYMENT', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.textMuted, letterSpacing: 0.6)),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          if (totalDue > 0.01)
+                            OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                foregroundColor: AppColors.primaryDeep,
+                                side: BorderSide(color: AppColors.primary.withValues(alpha: 0.45)),
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                              ),
+                              onPressed: () => setState(() => _amtCtrl.text = totalDue.toStringAsFixed(2)),
+                              child: Text('Fill Pending ${inr(totalDue)}', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                            ),
+                          if (periodReward != null && periodReward > 0.01 && (periodReward - totalDue).abs() > 0.01)
+                            OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                foregroundColor: AppColors.accent,
+                                side: BorderSide(color: AppColors.accent.withValues(alpha: 0.45)),
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                              ),
+                              onPressed: () => setState(() => _amtCtrl.text = periodReward.toStringAsFixed(2)),
+                              child: Text('Fill Period ${inr(periodReward)}', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
@@ -220,7 +332,7 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
                         decoration: const InputDecoration(
-                          labelText: 'Settlement amount',
+                          labelText: 'Amount (₹)',
                           hintText: '0.00',
                           prefixIcon: Icon(Icons.currency_rupee_rounded, size: 18),
                           isDense: true,
@@ -253,7 +365,7 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              remainingDue < -0.01 ? 'Net Pending' : 'Remaining',
+                              remainingDue < -0.01 ? 'Credit C/F' : 'Remaining',
                               style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: remainingDue < -0.01 ? AppColors.violet : AppColors.textMuted),
                             ),
                             FittedBox(
@@ -279,21 +391,109 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'Cash', label: Text('Cash')),
-                    ButtonSegment(value: 'UPI', label: Text('UPI')),
-                    ButtonSegment(value: 'Bank', label: Text('Bank')),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String?>(
+                        initialValue: widget.monthRows.any((m) => m.monthKey == _selectedMonth) ? _selectedMonth : null,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'For Month',
+                          isDense: true,
+                        ),
+                        items: [
+                          const DropdownMenuItem<String?>(value: null, child: Text('Auto FIFO (All)', overflow: TextOverflow.ellipsis)),
+                          ...widget.monthRows.map(
+                            (m) => DropdownMenuItem<String?>(
+                              value: m.monthKey,
+                              child: Text(
+                                m.pending > 0.01 ? '${m.label} (${inr(m.pending)})' : '${m.label} (Settled)',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                        ],
+                        onChanged: (v) => _pickMonth(v),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: InkWell(
+                        onTap: _pickDate,
+                        borderRadius: BorderRadius.circular(12),
+                        child: InputDecorator(
+                          decoration: const InputDecoration(
+                            labelText: 'Date',
+                            isDense: true,
+                            suffixIcon: Icon(Icons.calendar_today_rounded, size: 16),
+                          ),
+                          child: Text(
+                            fmtDate(_date),
+                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                          ),
+                        ),
+                      ),
+                    ),
                   ],
-                  selected: {_mode},
-                  onSelectionChanged: (s) => setState(() => _mode = s.first),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        initialValue: _mode,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Mode',
+                          isDense: true,
+                        ),
+                        items: [
+                          for (final m in _modes) DropdownMenuItem<String>(value: m.$1, child: Text(m.$2)),
+                        ],
+                        onChanged: (v) {
+                          if (v == null) return;
+                          setState(() {
+                            _mode = v;
+                            _accountBookId = null;
+                          });
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: DropdownButtonFormField<String?>(
+                        initialValue: effectiveBookId,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Cash / Bank Account',
+                          isDense: true,
+                        ),
+                        items: matchingBooks.isEmpty
+                            ? [
+                                DropdownMenuItem<String?>(
+                                  value: null,
+                                  child: Text('Default ${_mode == 'Cash' ? 'Cash' : 'Bank'} Book', overflow: TextOverflow.ellipsis),
+                                ),
+                              ]
+                            : [
+                                for (final a in matchingBooks)
+                                  DropdownMenuItem<String?>(
+                                    value: a.id,
+                                    child: Text(a.name, overflow: TextOverflow.ellipsis),
+                                  ),
+                              ],
+                        onChanged: matchingBooks.isEmpty ? null : (v) => setState(() => _accountBookId = v),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 10),
                 TextFormField(
                   controller: _refCtrl,
                   decoration: const InputDecoration(
                     labelText: 'Reference / UTR (optional)',
+                    hintText: 'UTR / Cheque / Receipt ref',
                     prefixIcon: Icon(Icons.tag_rounded, size: 17),
                     isDense: true,
                   ),
@@ -303,20 +503,196 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
                   controller: _noteCtrl,
                   decoration: const InputDecoration(
                     labelText: 'Note (optional)',
+                    hintText: 'e.g. Dec month reward settled',
                     prefixIcon: Icon(Icons.notes_rounded, size: 17),
                     isDense: true,
                   ),
                 ),
                 const SizedBox(height: 14),
                 GradientButton(
-                  label: 'Record Settlement',
+                  label: 'Record Payment',
                   icon: Icons.check_rounded,
                   loading: _busy,
-                  onPressed: _submit,
+                  onPressed: () => _submit(effectiveBookId),
                 ),
               ],
             ),
           ),
+          if (widget.monthRows.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            GlassCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('MONTH-WISE REWARD (${widget.monthRows.length})', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted, letterSpacing: 0.6)),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(color: AppColors.surfaceHigh, borderRadius: BorderRadius.circular(8)),
+                    child: const Row(
+                      children: [
+                        Expanded(flex: 3, child: Text('Month', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
+                        Expanded(flex: 3, child: Text('Earned', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
+                        Expanded(flex: 2, child: Text('Paid', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
+                        Expanded(flex: 4, child: Text('Balance', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
+                      ],
+                    ),
+                  ),
+                  for (final m in widget.monthRows)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: _selectedMonth == m.monthKey ? AppColors.primarySoft.withValues(alpha: 0.55) : null,
+                        border: const Border(bottom: BorderSide(color: AppColors.line, width: 0.6)),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            flex: 3,
+                            child: Text(
+                              '${m.label} (${m.bills})',
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Expanded(
+                            flex: 3,
+                            child: Text(
+                              inr(m.earned),
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.primaryDeep, fontFeatures: [FontFeature.tabularFigures()]),
+                            ),
+                          ),
+                          Expanded(
+                            flex: 2,
+                            child: Text(
+                              m.paid > 0.01 ? inr(m.paid) : '—',
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(fontSize: 12, color: AppColors.textMuted, fontFeatures: [FontFeature.tabularFigures()]),
+                            ),
+                          ),
+                          Expanded(
+                            flex: 4,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    m.pending > 0.01 ? inr(m.pending) : 'Settled',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: m.pending > 0.01 ? AppColors.danger : AppColors.primaryDeep,
+                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                    ),
+                                  ),
+                                ),
+                                if (m.pending > 0.01) ...[
+                                  const SizedBox(width: 6),
+                                  InkWell(
+                                    onTap: () => _pickMonth(m.monthKey, exactAmt: m.pending),
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: _selectedMonth == m.monthKey ? AppColors.primaryDeep : AppColors.primarySoft,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        'Settle',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                          color: _selectedMonth == m.monthKey ? Colors.white : AppColors.primaryDeep,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          GlassCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'SETTLEMENT & ADVANCE HISTORY (${fySettlements.length})',
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted, letterSpacing: 0.6),
+                ),
+                const SizedBox(height: 8),
+                if (fySettlements.isEmpty)
+                  Text(
+                    'No settlements recorded in ${activeFy.label} yet.',
+                    style: const TextStyle(fontSize: 12.5, color: AppColors.textMuted),
+                  )
+                else
+                  for (final s in fySettlements)
+                    Container(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line, width: 0.6))),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Pill(s.isAdvance ? 'Advance' : 'Settled', color: s.isAdvance ? AppColors.violet : AppColors.primaryDeep),
+                                    if (s.settledMonth.isNotEmpty) Pill(_fmtMonthLabel(s.settledMonth), color: AppColors.accent),
+                                    Text('${fmtDate(s.date)} · ${s.mode}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                                  ],
+                                ),
+                                if (s.accountBookName.isNotEmpty || s.note.isNotEmpty || s.reference.isNotEmpty) ...[
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    [s.accountBookName, s.reference.isNotEmpty ? 'Ref ${s.reference}' : '', s.note].where((x) => x.isNotEmpty).join(' · '),
+                                    style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            inr(s.amount),
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                              color: s.isAdvance ? AppColors.violet : AppColors.primaryDeep,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                          if (me?.isAdmin == true) ...[
+                            const SizedBox(width: 4),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'Delete entry',
+                              icon: const Icon(Icons.delete_outline_rounded, size: 18, color: AppColors.danger),
+                              onPressed: _busy ? null : () => _deleteEntry(s),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
         ],
       ),
     );

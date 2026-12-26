@@ -7,6 +7,7 @@ import '../../core/utils/formatters.dart';
 import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
+import '../doctors/settle_incentive_screen.dart';
 
 enum _IncentiveFilter { advance, cash, pending }
 
@@ -170,12 +171,64 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
     SharePlus.instance.share(ShareParams(text: b.toString(), subject: '${d['drName']} Incentive'));
   }
 
+  static const _monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  Future<void> _openSettle(Map<String, dynamic> d, List<Doctor> allDoctorsMeta) async {
+    final drId = '${d['drId'] ?? ''}';
+    if (drId.isEmpty) return;
+    final drName = '${d['drName'] ?? 'Doctor'}';
+    final drArea = '${d['drArea'] ?? ''}';
+    final doctor = allDoctorsMeta.where((x) => x.id == drId).firstOrNull ?? Doctor(id: drId, name: drName, areaId: '', areaName: drArea);
+    final earned = (d['incentive'] as num?)?.toDouble() ?? 0;
+    final adv = (d['advancePaid'] as num?)?.toDouble() ?? 0;
+    final cash = (d['cashPaid'] as num?)?.toDouble() ?? 0;
+    final pending = (d['pendingCash'] as num?)?.toDouble() ?? 0;
+    final bills = (d['billCount'] as num?)?.toInt() ?? 0;
+
+    final sameMonth = _from.year == _to.year && _from.month == _to.month;
+    final mk = '${_from.year}-${_from.month.toString().padLeft(2, '0')}';
+    final mkLabel = '${_monthNames[_from.month - 1]}-${(_from.year % 100).toString().padLeft(2, '0')}';
+    final monthRows = sameMonth
+        ? <MonthRewardSummary>[
+            (
+              monthKey: mk,
+              label: mkLabel,
+              bills: bills,
+              earned: earned,
+              paid: _r2(cash + adv),
+              pending: pending,
+            ),
+          ]
+        : const <MonthRewardSummary>[];
+
+    final settledAmt = await Navigator.of(context).push<double>(
+      MaterialPageRoute<double>(
+        builder: (_) => SettleIncentiveScreen(
+          doctor: doctor,
+          netPayable: pending,
+          periodReward: pending > 0.01 ? pending : earned,
+          totalEarned: earned,
+          totalAdvanceCut: adv,
+          remainingAdvance: 0,
+          totalSettled: cash,
+          monthRows: monthRows,
+          initialMonth: sameMonth ? mk : null,
+        ),
+      ),
+    );
+    if (settledAmt != null && mounted) {
+      toast(context, 'Settled ${inr(settledAmt)}');
+      _load();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final me = ref.watch(currentUserProvider).valueOrNull;
     final users = me?.canSeeAll == true ? (ref.watch(usersProvider).valueOrNull ?? const <AppUser>[]) : const <AppUser>[];
     final allDoctorsMeta = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
     final allParties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
+    final isClosedFyView = ref.watch(activeFyProvider).isClosed;
 
     return PremiumPage(
       title: 'Dr. Incentive',
@@ -404,6 +457,7 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
                     }
                   }),
                   onShare: () => _shareOne(d),
+                  onSettle: isClosedFyView || '${d['drId'] ?? ''}'.isEmpty ? null : () => _openSettle(d, allDoctorsMeta),
                 ).stagger(i),
               const SizedBox(height: 24),
             ]);
@@ -421,6 +475,7 @@ class _DoctorIncentiveCard extends StatelessWidget {
     required this.expanded,
     required this.onToggle,
     required this.onShare,
+    this.onSettle,
   });
 
   final Map<String, dynamic> doctor;
@@ -428,6 +483,7 @@ class _DoctorIncentiveCard extends StatelessWidget {
   final bool expanded;
   final VoidCallback onToggle;
   final VoidCallback onShare;
+  final VoidCallback? onSettle;
 
   @override
   Widget build(BuildContext context) {
@@ -494,16 +550,41 @@ class _DoctorIncentiveCard extends StatelessWidget {
               Icon(expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, color: AppColors.textMuted),
             ]),
           ),
-          if (adv > 0.01 || cash > 0.01 || pending.abs() > 0.01) ...[
+          if (adv > 0.01 || cash > 0.01 || pending.abs() > 0.01 || onSettle != null) ...[
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                if (adv > 0.01) Pill('Adv ${inr(adv)}', color: AppColors.violet, icon: Icons.payments_outlined),
-                if (cash > 0.01) Pill('Paid ${inr(cash)}', color: AppColors.primaryDeep, icon: Icons.check_circle_outline_rounded),
-                if (pending > 0.01) Pill('Pending ${inr(pending)}', color: AppColors.danger, icon: Icons.schedule_rounded),
-                if (pending < -0.01) Pill('Pending ${inr(pending)}', color: AppColors.violet, icon: Icons.auto_fix_high_rounded),
+                Expanded(
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      if (adv > 0.01) Pill('Adv ${inr(adv)}', color: AppColors.violet, icon: Icons.payments_outlined),
+                      if (cash > 0.01) Pill('Paid ${inr(cash)}', color: AppColors.primaryDeep, icon: Icons.check_circle_outline_rounded),
+                      if (pending > 0.01) Pill('Pending ${inr(pending)}', color: AppColors.danger, icon: Icons.schedule_rounded),
+                      if (pending < -0.01) Pill('Pending ${inr(pending)}', color: AppColors.violet, icon: Icons.auto_fix_high_rounded),
+                    ],
+                  ),
+                ),
+                if (onSettle != null) ...[
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 32),
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                      backgroundColor: AppColors.primaryDeep,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onPressed: onSettle,
+                    icon: const Icon(Icons.check_circle_outline_rounded, size: 14),
+                    label: Text(
+                      pending > 0.01 ? 'Settle ${inr(pending)}' : 'Settle',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ],
               ],
             ),
           ],

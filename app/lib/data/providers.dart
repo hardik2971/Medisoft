@@ -177,6 +177,16 @@ final doctorSettlementsProvider = StreamProvider.autoDispose.family<List<DoctorS
   ),
 );
 
+final cashBankAccountsProvider = StreamProvider.autoDispose<List<CashBankAccount>>((ref) {
+  final isAdmin = ref.watch(currentUserProvider).valueOrNull?.isAdmin == true;
+  if (!isAdmin) return Stream.value(const []);
+  return guardedAuthStream(
+    ref,
+    () => ref.watch(repoProvider).cashBankAccounts(),
+    whenSignedOut: const [],
+  );
+});
+
 final doctorCommissionRulesProvider = FutureProvider.autoDispose.family<Map<String, double>, String>(
   (ref, doctorId) => ref.watch(repoProvider).doctorCommissionRules(doctorId),
 );

@@ -1635,6 +1635,9 @@ class DoctorSettlement {
   final String note;
   final DateTime date;
   final String settledMonth;
+  final String accountBookId;
+  final String accountBookName;
+  final String fyCode;
   final List<DoctorBillAllocation> billAllocations;
   final String createdBy;
   final String createdByName;
@@ -1650,6 +1653,9 @@ class DoctorSettlement {
     this.note = '',
     required this.date,
     this.settledMonth = '',
+    this.accountBookId = '',
+    this.accountBookName = '',
+    this.fyCode = '',
     this.billAllocations = const [],
     this.createdBy = '',
     this.createdByName = '',
@@ -1670,9 +1676,39 @@ class DoctorSettlement {
       note: _s(m['note']),
       date: _ts(m['date']) ?? _ts(m['createdAt']) ?? DateTime.now(),
       settledMonth: _s(m['settledMonth']),
+      accountBookId: _s(m['accountBookId']),
+      accountBookName: _s(m['accountBookName']),
+      fyCode: _s(m['fyCode']),
       billAllocations: ((m['billAllocations'] as List?) ?? const []).whereType<Map>().map((e) => DoctorBillAllocation.fromMap(Map<String, dynamic>.from(e))).toList(),
       createdBy: _s(m['createdBy']),
       createdByName: _s(m['createdByName']),
+    );
+  }
+}
+
+class CashBankAccount {
+  final String id;
+  final String name;
+  final String book; // 'cash' | 'bank'
+  final bool isDefault;
+  final bool active;
+
+  const CashBankAccount({
+    required this.id,
+    required this.name,
+    this.book = 'cash',
+    this.isDefault = false,
+    this.active = true,
+  });
+
+  factory CashBankAccount.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return CashBankAccount(
+      id: d.id,
+      name: _s(m['name']),
+      book: _s(m['book']) == 'bank' ? 'bank' : 'cash',
+      isDefault: m['isDefault'] == true,
+      active: m['active'] != false,
     );
   }
 }

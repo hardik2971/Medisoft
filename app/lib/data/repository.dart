@@ -608,11 +608,20 @@ class Repo {
     return rules;
   }
 
+  Stream<List<CashBankAccount>> cashBankAccounts() => db.collection('cashBankAccounts').snapshots().transform(
+        StreamTransformer<QuerySnapshot<Map<String, dynamic>>, List<CashBankAccount>>.fromHandlers(
+          handleData: (s, sink) =>
+              sink.add(s.docs.map(CashBankAccount.fromDoc).where((a) => a.active).toList()),
+          handleError: (_, _, sink) => sink.add(const <CashBankAccount>[]),
+        ),
+      );
+
   Future<Map<String, dynamic>> recordDoctorSettlement({
     required String doctorId,
     required String type,
     required double amount,
     required String mode,
+    String? accountBookId,
     String reference = '',
     String note = '',
     String? settledMonth,
@@ -624,6 +633,7 @@ class Repo {
         'type': type,
         'amount': amount,
         'mode': mode,
+        if (accountBookId != null && accountBookId.isNotEmpty) 'accountBookId': accountBookId,
         'reference': reference,
         'note': note,
         if (settledMonth != null && settledMonth.isNotEmpty) 'settledMonth': settledMonth,
