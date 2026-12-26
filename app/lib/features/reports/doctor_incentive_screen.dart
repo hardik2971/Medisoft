@@ -228,6 +228,7 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
     final users = me?.canSeeAll == true ? (ref.watch(usersProvider).valueOrNull ?? const <AppUser>[]) : const <AppUser>[];
     final allDoctorsMeta = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
     final allParties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
+    final sc = ref.watch(saleControlsProvider).valueOrNull ?? const SaleControls();
     final isClosedFyView = ref.watch(activeFyProvider).isClosed;
 
     return PremiumPage(
@@ -444,21 +445,26 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
                   child: EmptyState(icon: Icons.volunteer_activism_outlined, title: 'No doctor data matches this filter'),
                 ),
               for (final (i, d) in doctors.indexed)
-                _DoctorIncentiveCard(
-                  doctor: d,
-                  filter: _filter,
-                  expanded: !_collapsed.contains('${d['drId']}'),
-                  onToggle: () => setState(() {
-                    final id = '${d['drId']}';
-                    if (_collapsed.contains(id)) {
-                      _collapsed.remove(id);
-                    } else {
-                      _collapsed.add(id);
-                    }
-                  }),
-                  onShare: () => _shareOne(d),
-                  onSettle: isClosedFyView || '${d['drId'] ?? ''}'.isEmpty ? null : () => _openSettle(d, allDoctorsMeta),
-                ).stagger(i),
+                () {
+                  final drId = '${d['drId'] ?? ''}';
+                  final drMeta = allDoctorsMeta.where((x) => x.id == drId).firstOrNull ??
+                      Doctor(id: drId, name: '${d['drName'] ?? 'Doctor'}', areaId: '', areaName: '${d['drArea'] ?? ''}');
+                  final canSettle = !isClosedFyView && drId.isNotEmpty && sc.isDoctorAssigned(drMeta, me, allParties);
+                  return _DoctorIncentiveCard(
+                    doctor: d,
+                    filter: _filter,
+                    expanded: !_collapsed.contains(drId),
+                    onToggle: () => setState(() {
+                      if (_collapsed.contains(drId)) {
+                        _collapsed.remove(drId);
+                      } else {
+                        _collapsed.add(drId);
+                      }
+                    }),
+                    onShare: () => _shareOne(d),
+                    onSettle: canSettle ? () => _openSettle(d, allDoctorsMeta) : null,
+                  ).stagger(i);
+                }(),
               const SizedBox(height: 24),
             ]);
           },

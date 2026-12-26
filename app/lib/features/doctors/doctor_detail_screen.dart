@@ -149,6 +149,9 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     final d = doc.valueOrNull;
     final allParties =
         ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
+    final canManageDoctor =
+        d != null &&
+        (sc ?? const SaleControls()).isDoctorAssigned(d, me, allParties);
     final linkedIds = <String>{
       if (d != null) ...d.relatedPartyIds,
       if (d != null && d.relatedPartyId.isNotEmpty) d.relatedPartyId,
@@ -207,7 +210,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
           ? null
           : [d.degree, d.speciality].where((e) => e.isNotEmpty).join(' · '),
       actions: [
-        if (d != null)
+        if (d != null && canManageDoctor)
           IconButton(
             icon: const Icon(Icons.edit_rounded),
             onPressed: () => context.push('/doctor/${widget.id}/edit'),
@@ -556,6 +559,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
               context,
               d,
               me,
+              canManageDoctor,
               biz,
               rulesAsync.valueOrNull ?? const {},
               settlementsAsync.valueOrNull ?? const [],
@@ -1747,6 +1751,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     BuildContext context,
     Doctor d,
     AppUser? me,
+    bool canManageDoctor,
     _DocBizData biz,
     Map<String, double> rules,
     List<DoctorSettlement> settlements,
@@ -1882,7 +1887,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                  onPressed: isClosedFyView
+                  onPressed: (isClosedFyView || !canManageDoctor)
                       ? null
                       : () => _openAdvanceSheet(context, d),
                   icon: const Icon(Icons.payments_outlined, size: 15),
@@ -1904,7 +1909,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                  onPressed: isClosedFyView
+                  onPressed: (isClosedFyView || !canManageDoctor)
                       ? null
                       : () => _openSettleSheet(
                           context,
@@ -2245,7 +2250,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                                             ],
                                           ),
                                         ),
-                                        if (!isClosedFyView)
+                                        if (!isClosedFyView && canManageDoctor)
                                           InkWell(
                                             onTap: () => _openSettleSheet(
                                               context,
@@ -2880,6 +2885,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
               final isAdv = s.isAdvance;
               final canDelete =
                   !isClosedFyView &&
+                  canManageDoctor &&
                   (me?.isAdmin == true || (me != null && s.createdBy == me.id));
               return Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),

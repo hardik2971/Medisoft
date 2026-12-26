@@ -207,6 +207,7 @@ class Doctor {
   final List<CallScheduleRule> callSchedule;
   final String callNote;
   final double commissionPct;
+  final String mrId;
   final String createdBy;
   final bool active;
   final DateTime? lastVisitAt;
@@ -235,6 +236,7 @@ class Doctor {
     this.callSchedule = const [],
     this.callNote = '',
     this.commissionPct = 0,
+    this.mrId = '',
     this.createdBy = '',
     this.active = true,
     this.lastVisitAt,
@@ -275,6 +277,7 @@ class Doctor {
       callSchedule: rawSchedule,
       callNote: _s(m['callNote']),
       commissionPct: _d(m['commissionPct']),
+      mrId: _s(m['mrId']),
       createdBy: _s(m['createdBy']),
       active: m['active'] != false,
       lastVisitAt: _ts(m['lastVisitAt']),
@@ -752,12 +755,16 @@ class SaleControls {
   final String mode; // 'all' | 'onlySelected'
   final List<String> allowedProductIds;
   final List<String> blockedCompanies;
+  final bool blockBelowMargin;
+  final double minMarginPct;
   final Map<String, MrSaleRule> mrRules;
 
   const SaleControls({
     this.mode = 'all',
     this.allowedProductIds = const [],
     this.blockedCompanies = const [],
+    this.blockBelowMargin = true,
+    this.minMarginPct = 0,
     this.mrRules = const {},
   });
 
@@ -771,8 +778,36 @@ class SaleControls {
       mode: _s(m['mode']) == 'onlySelected' ? 'onlySelected' : 'all',
       allowedProductIds: List<String>.from(m['allowedProductIds'] ?? const []),
       blockedCompanies: List<String>.from(m['blockedCompanies'] ?? const []),
+      blockBelowMargin: m['blockBelowMargin'] != false,
+      minMarginPct: _d(m['minMarginPct']) < 0 ? 0.0 : _d(m['minMarginPct']),
       mrRules: parsedMr,
     );
+  }
+
+  /// Minimum allowed effective rate per unit over landing/purchase cost (or null if margin guard disabled/no cost).
+  double? minAllowedRateFor(Product p, {Batch? batch}) {
+    if (!blockBelowMargin) return null;
+    final batchLanding = batch?.landingCost ?? 0;
+    final batchPur = batch?.purchaseRate ?? 0;
+    final cost = batchLanding > 0
+        ? batchLanding
+        : (p.landingCost > 0 ? p.landingCost : (batchPur > 0 ? batchPur : p.purchaseRate));
+    if (cost <= 0) return null;
+    return (cost * (1 + minMarginPct / 100) * 100).roundToDouble() / 100;
+  }
+
+  /// Whether [user] (admin or MR assigned to [d] via linked parties / mrId) may manage settlements/edits for [d].
+  bool isDoctorAssigned(Doctor d, AppUser? user, List<Party> parties) {
+    if (user == null) return false;
+    if (user.isAdmin) return true;
+    if (d.mrId == user.id) return true;
+    final linkedIds = <String>{
+      if (d.relatedPartyId.isNotEmpty) d.relatedPartyId,
+      ...d.relatedPartyIds,
+    };
+    final linked = parties.where((p) => p.active && (linkedIds.contains(p.id) || p.relatedDoctorId == d.id)).toList();
+    if (linked.any((p) => p.mrId == user.id)) return true;
+    return linked.isEmpty && d.createdBy == user.id;
   }
 
   bool isProductAllowed(Product p, String? mrId) {
@@ -879,6 +914,7 @@ class Batch {
   final double pts;
   final double netRate;
   final double purchaseRate;
+  final double landingCost;
   final int stock;
   final String supplierName;
   final String archivedInFy;
@@ -895,6 +931,7 @@ class Batch {
     this.pts = 0,
     this.netRate = 0,
     this.purchaseRate = 0,
+    this.landingCost = 0,
     this.stock = 0,
     this.supplierName = '',
     this.archivedInFy = '',
@@ -965,6 +1002,7 @@ class Batch {
       pts: _d(m['pts']),
       netRate: _d(m['netRate']),
       purchaseRate: _d(m['purchaseRate']),
+      landingCost: _d(m['landingCost']),
       stock: _i(m['stock']),
       supplierName: _s(m['supplierName']),
       archivedInFy: _s(m['archivedInFy']),

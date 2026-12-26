@@ -367,6 +367,21 @@ export const placeOrder = onCall(async (req) => {
       if (useCustom && baseStandardRate > 0 && Math.abs(rate - baseStandardRate) > 0.01) {
         salePriceChanges.push({ productId: pid, productName: str(p.name), oldRate: baseStandardRate, newRate: rate });
       }
+      const blockBelowMargin = sc.blockBelowMargin !== false;
+      const minMarginPct = Math.max(0, num(sc.minMarginPct, 0));
+      const baseCost = num(validBatch?.landingCost) || num(p.landingCost) || num(validBatch?.purchaseRate) || num(p.purchaseRate);
+      if (!me.isAdmin && blockBelowMargin && baseCost > 0) {
+        const stdFree = schemeBuy > 0 && !isPtrToNet && !underSchemeMin && !useCustom ? Math.floor(qty / schemeBuy) * schemeFree : 0;
+        const extraFree = Math.max(0, free - stdFree);
+        const effectiveUnitRate = round2((qty * rate * (1 - discPct / 100)) / (qty + extraFree));
+        const minAllowedRate = round2(baseCost * (1 + minMarginPct / 100));
+        if ((useCustom || discPct > 0 || extraFree > 0 || minMarginPct > 0) && effectiveUnitRate < minAllowedRate - 0.01) {
+          throw new HttpsError(
+            "failed-precondition",
+            `${str(p.name)}: Effective rate Rs.${effectiveUnitRate} is below the minimum ${minMarginPct}% margin rate (Rs.${minAllowedRate}).`,
+          );
+        }
+      }
       const defaultProdGst = p.gstPct != null ? num(p.gstPct) : 5;
       const gstPct = me.isAdmin && it.gstPct != null ? Math.max(0, Math.min(28, num(it.gstPct))) : defaultProdGst;
       const gross = qty * rate;
@@ -1099,6 +1114,9 @@ export const saveSaleReturn = onCall(async (req) => {
     const partySnap = await tx.get(partyRef);
     if (!partySnap.exists) throw new HttpsError("not-found", "Party not found.");
     const party = partySnap.data()!;
+    if (!me.isAdmin && str(party.mrId) !== me.uid) {
+      throw new HttpsError("permission-denied", "Only admin or the assigned MR for this party can record a sale return.");
+    }
 
     const pids = [...new Set(rawItems.map((i) => str(i.productId)).filter(Boolean))];
     const bids = [...new Set(rawItems.map((i) => str(i.batchId)).filter(Boolean))];

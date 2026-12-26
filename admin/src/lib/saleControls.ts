@@ -19,6 +19,8 @@ export interface SaleControlsConfig {
   mode?: "all" | "onlySelected";
   allowedProductIds?: string[];
   blockedCompanies?: string[];
+  blockBelowMargin?: boolean;
+  minMarginPct?: number;
   mrRules?: Record<string, MrSaleRule>;
 }
 

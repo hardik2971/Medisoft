@@ -13,6 +13,12 @@ service cloud.firestore {
     function canSeeAll() { return active() && role() in ['admin', 'superadmin', 'manager']; }
     function changes() { return request.resource.data.diff(resource.data).affectedKeys(); }
     function nonEmpty(f) { return f is string && f.size() > 0 && f.size() <= 200; }
+    function isAssignedDoctor(d) {
+      return d.createdBy == request.auth.uid
+        || d.mrId == request.auth.uid
+        || (d.relatedPartyId is string && d.relatedPartyId != ''
+            && get(/databases/$(database)/documents/parties/$(d.relatedPartyId)).data.mrId == request.auth.uid);
+    }
 
     // ---------- Masters imported from the NeoSoft Excel
     match /companies/{id}         { allow read: if active(); allow write: if isAdmin(); }
@@ -37,11 +43,17 @@ service cloud.firestore {
                    && request.resource.data.ptr is number && request.resource.data.netRate is number;
     }
 
-    // ---------- Doctors: any active user may add/edit (MR field work), only admin hard-deletes.
+    // ---------- Doctors: any active user may create; assigned MR or admin may edit (visit count stamps open for field visits); only admin deletes.
     match /doctors/{id} {
       allow read: if active();
       allow create: if active() && nonEmpty(request.resource.data.name) && request.resource.data.createdBy == request.auth.uid;
-      allow update: if active() && nonEmpty(request.resource.data.name);
+      allow update: if active() && (
+        isAdmin()
+        || changes().hasOnly(['lastVisitAt', 'visitCount'])
+        || (nonEmpty(request.resource.data.name)
+            && !changes().hasAny(['createdBy', 'createdAt'])
+            && isAssignedDoctor(resource.data))
+      );
       allow delete: if isAdmin();
     }
 

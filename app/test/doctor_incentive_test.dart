@@ -56,8 +56,9 @@ void main() {
         overrides: [
           repoProvider.overrideWithValue(_FakeIncentiveRepo()),
           currentUserProvider.overrideWith((ref) => Stream.value(mr)),
-          doctorsProvider.overrideWith((ref) => Stream.value(const [])),
+          doctorsProvider.overrideWith((ref) => Stream.value(const [Doctor(id: 'dr-1', name: 'Dr. Amit Chauhan', areaId: 'a-1', areaName: 'Variyav', mrId: 'mr-1')])),
           partiesProvider.overrideWith((ref) => Stream.value(const [])),
+          saleControlsProvider.overrideWith((ref) => Stream.value(const SaleControls())),
           activeFyProvider.overrideWithValue(FinancialYear.forDate(DateTime.now())),
         ],
         child: MaterialApp(

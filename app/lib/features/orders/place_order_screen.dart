@@ -323,6 +323,35 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
 
   Future<void> _submit(List<OrderItem> priced) async {
     if (_party == null || priced.isEmpty) return;
+    final me = ref.read(currentUserProvider).valueOrNull;
+    final isAdmin = me?.isAdmin == true;
+    if (!isAdmin) {
+      final sc = ref.read(saleControlsProvider).valueOrNull ?? const SaleControls();
+      if (sc.blockBelowMargin) {
+        final products = ref.read(productsProvider).valueOrNull ?? const <Product>[];
+        final prodById = {for (final p in products) p.id: p};
+        final batches = ref.read(stockBatchesProvider).valueOrNull ?? const <Batch>[];
+        final batchById = {for (final b in batches) b.id: b};
+        for (final it in priced) {
+          final p = prodById[it.productId];
+          if (p == null) continue;
+          final b = it.batchId.isNotEmpty ? batchById[it.batchId] : null;
+          final minRate = sc.minAllowedRateFor(p, batch: b);
+          if (minRate == null) continue;
+          final stdFree = (!it.ptrToNet && !it.customRate) ? schemeFreeFor(_party!.scheme, it.qty) : 0;
+          final extraFree = math.max(0, it.free - stdFree);
+          final effectiveRate = ((it.qty * it.rate * (1 - it.discPct / 100)) / (it.qty + extraFree) * 100).roundToDouble() / 100;
+          if ((it.customRate || it.discPct > 0 || extraFree > 0 || sc.minMarginPct > 0) && effectiveRate < minRate - 0.01) {
+            toast(
+              context,
+              '${p.name}: Rate ${inr(effectiveRate)} is below min ${sc.minMarginPct.toStringAsFixed(0)}% margin (${inr(minRate)})',
+              error: true,
+            );
+            return;
+          }
+        }
+      }
+    }
     setState(() => _busy = true);
     try {
       final payload = _rate == RateType.custom ? priced.map((e) => e.copyWith(customRate: true)).toList() : priced;
@@ -659,6 +688,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                       rateType: activeRateType,
                       ptrToNet: _ptrToNet,
                       isAdmin: isAdmin,
+                      saleControls: saleControls,
                       isSelected: _focusedProdId == it.productId,
                       focusSeq: _focusedProdId == it.productId ? _focusSeq : 0,
                       batches: itemBatches,
@@ -761,6 +791,7 @@ class _OrderLineCard extends ConsumerStatefulWidget {
     required this.rateType,
     required this.ptrToNet,
     required this.isAdmin,
+    this.saleControls,
     required this.isSelected,
     required this.focusSeq,
     required this.batches,
@@ -780,6 +811,7 @@ class _OrderLineCard extends ConsumerStatefulWidget {
   final RateType rateType;
   final bool ptrToNet;
   final bool isAdmin;
+  final SaleControls? saleControls;
   final bool isSelected;
   final int focusSeq;
   final List<Batch> batches;
@@ -1153,6 +1185,23 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
                   ),
               ],
             ),
+            if (!widget.isAdmin && p != null) ...[
+              () {
+                final sc = widget.saleControls ?? const SaleControls();
+                final minRate = sc.minAllowedRateFor(p, batch: selectedBatch);
+                if (minRate == null) return const SizedBox.shrink();
+                final stdFree = (!it.ptrToNet && !it.customRate && widget.party != null) ? schemeFreeFor(widget.party!.scheme, it.qty) : 0;
+                final extraFree = math.max(0, it.free - stdFree);
+                final effectiveRate = ((it.qty * it.rate * (1 - it.discPct / 100)) / (it.qty + extraFree) * 100).roundToDouble() / 100;
+                if ((it.customRate || it.discPct > 0 || extraFree > 0 || sc.minMarginPct > 0) && effectiveRate < minRate - 0.01) {
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Pill('Below min margin (min ${inr(minRate)})', color: AppColors.danger, icon: Icons.block_rounded),
+                  );
+                }
+                return const SizedBox.shrink();
+              }(),
+            ],
           ],
         ),
       ),

@@ -427,6 +427,8 @@ function SaleControlsModal({ open, products, companies, salesmen, initial, onClo
   const [mode, setMode] = useState<"all" | "onlySelected">("all");
   const [allowedProductIds, setAllowedProductIds] = useState<string[]>([]);
   const [blockedCompanies, setBlockedCompanies] = useState<string[]>([]);
+  const [blockBelowMargin, setBlockBelowMargin] = useState<boolean>(true);
+  const [minMarginPct, setMinMarginPct] = useState<string>("0");
   const [mrRules, setMrRules] = useState<Record<string, MrSaleRule>>({});
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
@@ -436,6 +438,8 @@ function SaleControlsModal({ open, products, companies, salesmen, initial, onClo
     setMode(initial.mode === "onlySelected" ? "onlySelected" : "all");
     setAllowedProductIds(Array.isArray(initial.allowedProductIds) ? initial.allowedProductIds.map(String) : []);
     setBlockedCompanies(Array.isArray(initial.blockedCompanies) ? initial.blockedCompanies.map(String) : []);
+    setBlockBelowMargin(initial.blockBelowMargin !== false);
+    setMinMarginPct(String(initial.minMarginPct ?? 0));
     setMrRules(initial.mrRules ?? {});
     if (!mrId && salesmen.length) setMrId(salesmen[0].id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -458,6 +462,8 @@ function SaleControlsModal({ open, products, companies, salesmen, initial, onClo
         mode,
         allowedProductIds,
         blockedCompanies,
+        blockBelowMargin,
+        minMarginPct: Math.max(0, Number(minMarginPct) || 0),
         mrRules,
         updatedAt: serverTimestamp(),
       }, { merge: true });
@@ -520,6 +526,32 @@ function SaleControlsModal({ open, products, companies, salesmen, initial, onClo
                 </div>
               </div>
             )}
+            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-extrabold text-amber-950 uppercase">Minimum Margin Guard (MR Orders)</div>
+                  <div className="text-[11px] text-amber-800">Block non-admin orders whose effective rate falls below Landing Cost + Min Margin %</div>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-amber-950">
+                  <input type="checkbox" checked={blockBelowMargin} onChange={(e) => setBlockBelowMargin(e.target.checked)} className="size-4 accent-amber-600" />
+                  Enabled
+                </label>
+              </div>
+              {blockBelowMargin && (
+                <label className="flex items-center gap-3 text-xs">
+                  <span className="font-semibold text-amber-900">Min margin % over Landing Cost</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={0}
+                    max={500}
+                    value={minMarginPct}
+                    onChange={(e) => setMinMarginPct(e.target.value)}
+                    className="input w-28 bg-white py-1 text-right font-bold tabular-nums"
+                  />
+                </label>
+              )}
+            </div>
           </div>
         ) : (
           <div className="space-y-4">

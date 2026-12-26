@@ -2,7 +2,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
 import { bookAccount, entryBase } from "./books";
-import { caller, db, HttpsError, istDayKey, num, round2, str, Timestamp, writeAuditLog } from "./common";
+import { caller, db, HttpsError, isDoctorAssignedToMr, istDayKey, num, round2, str, Timestamp, writeAuditLog } from "./common";
 import { assertDateWritable, fyCodeForDate } from "./yearEnd";
 
 interface BillAllocIn {
@@ -85,6 +85,12 @@ export const recordDoctorSettlement = onCall(async (req) => {
     const drSnap = await tx.get(drRef);
     if (!drSnap.exists) throw new HttpsError("not-found", "Doctor not found.");
     const dr = drSnap.data()!;
+    if (!c.isAdmin) {
+      const assigned = await isDoctorAssignedToMr(tx, doctorId, dr, c.uid);
+      if (!assigned) {
+        throw new HttpsError("permission-denied", "Only admin or the assigned MR for this doctor can record settlements.");
+      }
+    }
     const drName = str(dr.name) || doctorId;
     const bookRef = bookAcc ? db.collection("bookEntries").doc() : null;
 
@@ -164,8 +170,16 @@ export const deleteDoctorSettlement = onCall(async (req) => {
     const snap = await tx.get(ref);
     if (!snap.exists) throw new HttpsError("not-found", "Settlement entry not found.");
     const row = snap.data()!;
-    if (!c.isAdmin && str(row.createdBy) !== c.uid) {
-      throw new HttpsError("permission-denied", "Only admin or the user who recorded this entry can delete it.");
+    if (!c.isAdmin) {
+      if (str(row.createdBy) !== c.uid) {
+        throw new HttpsError("permission-denied", "Only admin or the assigned MR who recorded this entry can delete it.");
+      }
+      const docId = str(row.doctorId);
+      const drSnap = docId ? await tx.get(db.doc(`doctors/${docId}`)) : null;
+      const assigned = drSnap?.exists ? await isDoctorAssignedToMr(tx, docId, drSnap.data()!, c.uid) : false;
+      if (!assigned) {
+        throw new HttpsError("permission-denied", "Only admin or the assigned MR for this doctor can delete settlements.");
+      }
     }
     const bookEntryId = str(row.bookEntryId);
     if (bookEntryId) {

@@ -100,4 +100,34 @@ export function writeAuditLog(tx: Transaction, entry: AuditLogInput) {
   });
 }
 
+/**
+ * Returns true if the doctor is assigned to `mrUid` — either directly via `mrId`, via any linked
+ * party (`relatedPartyId`, `relatedPartyIds`, or `parties.relatedDoctorId == doctorId`), or (when
+ * no party is linked yet) created by `mrUid`.
+ */
+export async function isDoctorAssignedToMr(
+  tx: Transaction,
+  doctorId: string,
+  drData: Record<string, unknown>,
+  mrUid: string,
+): Promise<boolean> {
+  if (!mrUid) return false;
+  if (str(drData.mrId) === mrUid) return true;
+  const linkedIds = new Set<string>();
+  const primaryPid = str(drData.relatedPartyId);
+  if (primaryPid) linkedIds.add(primaryPid);
+  if (Array.isArray(drData.relatedPartyIds)) {
+    for (const pid of drData.relatedPartyIds) {
+      const s = str(pid);
+      if (s) linkedIds.add(s);
+    }
+  }
+  const byDoctorSnap = await tx.get(db.collection("parties").where("relatedDoctorId", "==", doctorId));
+  const missingIds = [...linkedIds].filter((pid) => !byDoctorSnap.docs.some((d) => d.id === pid));
+  const extraSnaps = missingIds.length ? await tx.getAll(...missingIds.map((id) => db.doc(`parties/${id}`))) : [];
+  const linkedParties = [...byDoctorSnap.docs, ...extraSnaps].filter((s) => s.exists && s.data()?.active !== false);
+  if (linkedParties.some((s) => str(s.data()?.mrId) === mrUid)) return true;
+  return linkedParties.length === 0 && str(drData.createdBy) === mrUid;
+}
+
 export { HttpsError, Timestamp };
