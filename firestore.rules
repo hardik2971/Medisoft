@@ -93,6 +93,10 @@ service cloud.firestore {
       allow read: if canSeeAll() || (active() && (resource.data.mrId == request.auth.uid || resource.data.deliveryMrId == request.auth.uid || resource.data.bookedById == request.auth.uid));
       allow write: if false;
     }
+    match /sampleIssues/{id} {
+      allow read: if canSeeAll() || (active() && resource.data.mrId == request.auth.uid);
+      allow write: if false;
+    }
     match /notifications/{id} {
       allow read: if canSeeAll() || (active() && resource.data.userId == request.auth.uid);
       allow update: if active() && resource.data.userId == request.auth.uid && changes().hasOnly(['read', 'readAt']);

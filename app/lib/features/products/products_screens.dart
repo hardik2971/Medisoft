@@ -28,7 +28,6 @@ class _ProductsScreenState extends ConsumerState<ProductsScreen> {
     return PremiumPage(
       title: 'Products',
       subtitle: 'Rates update live from master',
-      actions: [IconButton(tooltip: 'Near expiry', icon: const Icon(Icons.event_busy_rounded), onPressed: () => context.push('/near-expiry'))],
       fab: isAdmin ? FloatingActionButton.extended(onPressed: () => context.push('/product/edit'), icon: const Icon(Icons.add_rounded), label: const Text('Product')) : null,
       slivers: [
         SliverToBoxAdapter(child: SearchBox(hint: 'Search product or company', onChanged: (v) => setState(() => _q = v.toLowerCase()))),

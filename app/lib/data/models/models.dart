@@ -609,6 +609,7 @@ class Product {
   final String company;
   final String packing;
   final String hsn;
+  final String drugName;
   final double mrp;
   final double ptr; // price to retailer
   final double pts; // price to stockist
@@ -634,6 +635,7 @@ class Product {
     this.company = '',
     this.packing = '',
     this.hsn = '',
+    this.drugName = '',
     this.mrp = 0,
     this.ptr = 0,
     this.pts = 0,
@@ -664,6 +666,9 @@ class Product {
       company: _s(m['company']),
       packing: _s(m['packing']),
       hsn: _s(m['hsn']),
+      drugName: _s(m['drugName']).isNotEmpty
+          ? _s(m['drugName'])
+          : (_s(m['composition']).isNotEmpty ? _s(m['composition']) : _s(m['contents'])),
       mrp: _d(m['mrp']),
       ptr: _d(m['ptr']),
       pts: _d(m['pts']),
@@ -691,6 +696,7 @@ class Product {
         'category': category,
         'company': company,
         'packing': packing,
+        'drugName': drugName,
         'mrp': mrp,
         'ptr': ptr,
         'pts': pts,
@@ -1647,13 +1653,18 @@ class AppNotification {
   final String type;
   final String orderId;
   final String billNo;
+  final String partyId;
   final String partyName;
   final String areaName;
   final double total;
   final String title;
   final String message;
   final bool read;
+  final bool resolved;
   final DateTime createdAt;
+
+  bool get isPaymentReminder => type == 'payment_reminder';
+  bool get isActive => isPaymentReminder ? !resolved : !read;
 
   const AppNotification({
     required this.id,
@@ -1661,12 +1672,14 @@ class AppNotification {
     this.type = 'delivery_assigned',
     this.orderId = '',
     this.billNo = '',
+    this.partyId = '',
     this.partyName = '',
     this.areaName = '',
     this.total = 0,
     this.title = '',
     this.message = '',
     this.read = false,
+    this.resolved = false,
     required this.createdAt,
   });
 
@@ -1678,12 +1691,14 @@ class AppNotification {
       type: _s(m['type']),
       orderId: _s(m['orderId']),
       billNo: _s(m['billNo']),
+      partyId: _s(m['partyId']),
       partyName: _s(m['partyName']),
       areaName: _s(m['areaName']),
-      total: _d(m['total']),
+      total: _d(m['total']) > 0 ? _d(m['total']) : _d(m['amount']),
       title: _s(m['title']),
       message: _s(m['message']),
       read: m['read'] == true,
+      resolved: m['resolved'] == true,
       createdAt: _ts(m['createdAt']) ?? DateTime.now(),
     );
   }
@@ -1901,6 +1916,103 @@ class YearEndDoctorBalance {
       totalAdvanceCut: _d(m['totalAdvanceCut']),
       closingPayable: _d(m['closingPayable']),
       closingAdvanceBalance: _d(m['closingAdvanceBalance']),
+    );
+  }
+}
+
+class SampleItem {
+  final String productId;
+  final String productName;
+  final String packing;
+  final String company;
+  final int qty;
+  final String batchId;
+  final String batchNo;
+  final String expiry;
+  final double purchaseRate;
+  final double purchaseValue;
+
+  const SampleItem({
+    required this.productId,
+    required this.productName,
+    this.packing = '',
+    this.company = '',
+    required this.qty,
+    this.batchId = '',
+    this.batchNo = '',
+    this.expiry = '',
+    this.purchaseRate = 0,
+    this.purchaseValue = 0,
+  });
+
+  factory SampleItem.fromMap(Map<String, dynamic> m) => SampleItem(
+        productId: _s(m['productId']),
+        productName: _s(m['productName']),
+        packing: _s(m['packing']),
+        company: _s(m['company']),
+        qty: _i(m['qty']),
+        batchId: _s(m['batchId']),
+        batchNo: _s(m['batchNo']),
+        expiry: _s(m['expiry']),
+        purchaseRate: _d(m['purchaseRate']),
+        purchaseValue: _d(m['purchaseValue']),
+      );
+}
+
+class SampleIssue {
+  final String id;
+  final int sampleNo;
+  final String voucherNo;
+  final String mrId;
+  final String mrName;
+  final String doctorId;
+  final String doctorName;
+  final String note;
+  final DateTime date;
+  final String dateKey;
+  final String monthKey;
+  final int totalQty;
+  final double totalPurchaseValue;
+  final List<SampleItem> items;
+
+  const SampleIssue({
+    required this.id,
+    this.sampleNo = 0,
+    this.voucherNo = '',
+    required this.mrId,
+    required this.mrName,
+    this.doctorId = '',
+    this.doctorName = '',
+    this.note = '',
+    required this.date,
+    this.dateKey = '',
+    this.monthKey = '',
+    this.totalQty = 0,
+    this.totalPurchaseValue = 0,
+    this.items = const [],
+  });
+
+  factory SampleIssue.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    final dt = _ts(m['date']) ?? _ts(m['createdAt']) ?? DateTime.now();
+    final dk = _s(m['dateKey']);
+    final mk = _s(m['monthKey']).isNotEmpty ? _s(m['monthKey']) : (dk.length >= 7 ? dk.substring(0, 7) : '');
+    final rawItems = (m['items'] as List?) ?? const [];
+    return SampleIssue(
+      id: d.id,
+      sampleNo: _i(m['sampleNo']),
+      voucherNo: _s(m['voucherNo']),
+      mrId: _s(m['mrId']),
+      mrName: _s(m['mrName']),
+      doctorId: _s(m['doctorId']),
+      doctorName: _s(m['doctorName']),
+      note: _s(m['note']),
+      date: dt,
+      dateKey: dk,
+      monthKey: mk,
+      totalQty: _i(m['totalQty']),
+      totalPurchaseValue: _d(m['totalPurchaseValue']),
+      items: [for (final it in rawItems) if (it is Map) SampleItem.fromMap(Map<String, dynamic>.from(it))],
     );
   }
 }

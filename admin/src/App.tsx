@@ -20,6 +20,7 @@ const Invoices = lazy(() => Sales.then((m) => ({ default: m.Invoices })));
 const DeliveryReport = lazy(() => import("./pages/DeliveryReport").then((m) => ({ default: m.DeliveryReport })));
 const SaleReturns = lazy(() => Sales.then((m) => ({ default: m.SaleReturns })));
 const Receipts = lazy(() => Sales.then((m) => ({ default: m.Receipts })));
+const Samples = lazy(() => import("./pages/Samples").then((m) => ({ default: m.Samples })));
 const Outstanding = lazy(() => Sales.then((m) => ({ default: m.Outstanding })));
 const Parties = lazy(() => Masters.then((m) => ({ default: m.Parties })));
 const Products = lazy(() => Masters.then((m) => ({ default: m.Products })));
@@ -77,6 +78,7 @@ export default function App() {
             <Route path="invoices" element={page(<Invoices />)} />
             <Route path="delivery-report" element={page(<DeliveryReport />)} />
             <Route path="sale-returns" element={page(<SaleReturns />)} />
+            <Route path="samples" element={page(<Samples />)} />
             <Route path="receipts" element={page(<Receipts />)} />
             <Route path="outstanding" element={page(<Outstanding />)} />
             <Route path="reports" element={page(<Reports />)} />

@@ -52,31 +52,19 @@ class HomeShell extends StatelessWidget {
       'Outstanding',
       '/dues',
     ),
-    (Icons.grid_view_outlined, Icons.grid_view_rounded, 'More', '/more'),
   ];
 
   int _selectedIndex() {
     final loc = matchedLocation;
     if (loc.startsWith('/doctor') ||
         loc.startsWith('/visit') ||
-        loc.startsWith('/tour-plan'))
+        loc.startsWith('/tour-plan') ||
+        loc.startsWith('/dr-incentive'))
       return 1;
     if (loc.startsWith('/order')) return 2;
     if (loc.startsWith('/delivery')) return 3;
     if (loc.startsWith('/part')) return 4;
     if (loc.startsWith('/dues') || loc.startsWith('/outstanding')) return 5;
-    if (loc.startsWith('/more') ||
-        loc.startsWith('/dr-incentive') ||
-        loc.startsWith('/product') ||
-        loc.startsWith('/report') ||
-        loc.startsWith('/area') ||
-        loc.startsWith('/user') ||
-        loc.startsWith('/compan') ||
-        loc.startsWith('/near-expiry') ||
-        loc.startsWith('/target') ||
-        loc.startsWith('/expense')) {
-      return 6;
-    }
     return 0;
   }
 

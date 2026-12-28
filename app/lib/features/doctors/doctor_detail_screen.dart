@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -376,6 +377,40 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                           ),
                         ],
                       ],
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 36),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          foregroundColor: const Color(0xFF15803D),
+                          side: const BorderSide(color: Color(0xFF86EFAC)),
+                          backgroundColor: const Color(0xFFECFDF5),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        onPressed: () => _openProductReminderSheet(
+                          context,
+                          d,
+                          biz,
+                          me?.name ?? '',
+                        ),
+                        icon: const Icon(Icons.chat_rounded, size: 15),
+                        label: const Text(
+                          'WhatsApp Product Reminder',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -3288,4 +3323,616 @@ class VisitTimelineTile extends StatelessWidget {
       ],
     ),
   );
+}
+
+class DoctorReminderProduct {
+  final Product product;
+  final int billCount;
+  final int totalQty;
+  final DateTime? lastPrescribedAt;
+
+  const DoctorReminderProduct({
+    required this.product,
+    this.billCount = 0,
+    this.totalQty = 0,
+    this.lastPrescribedAt,
+  });
+
+  bool get isPrescribed => billCount > 0;
+}
+
+List<DoctorReminderProduct> buildDoctorReminderItems(
+  List<Product> products,
+  List<SalesOrder> orders,
+) {
+  final statsById = <String, ({int count, int qty, DateTime? last})>{};
+  final statsByName = <String, ({int count, int qty, DateTime? last})>{};
+
+  for (final o in orders) {
+    if (o.status == OrderStatus.cancelled || o.isReturn) continue;
+    final dt = o.billedAt ?? o.createdAt;
+    final seenInOrder = <String>{};
+    for (final it in o.items) {
+      final keyId = it.productId.trim();
+      final keyName = it.productName.trim().toLowerCase();
+      final qty = it.qty + it.free;
+      if (keyId.isNotEmpty) {
+        final firstInOrder = seenInOrder.add('id:$keyId');
+        final prev = statsById[keyId];
+        statsById[keyId] = (
+          count: (prev?.count ?? 0) + (firstInOrder ? 1 : 0),
+          qty: (prev?.qty ?? 0) + qty,
+          last: prev?.last == null || dt.isAfter(prev!.last!) ? dt : prev.last,
+        );
+      }
+      if (keyName.isNotEmpty) {
+        final firstInOrder = seenInOrder.add('nm:$keyName');
+        final prev = statsByName[keyName];
+        statsByName[keyName] = (
+          count: (prev?.count ?? 0) + (firstInOrder ? 1 : 0),
+          qty: (prev?.qty ?? 0) + qty,
+          last: prev?.last == null || dt.isAfter(prev!.last!) ? dt : prev.last,
+        );
+      }
+    }
+  }
+
+  final prescribed = <DoctorReminderProduct>[];
+  final others = <DoctorReminderProduct>[];
+
+  for (final p in products) {
+    final stat =
+        statsById[p.id] ?? statsByName[p.name.trim().toLowerCase()];
+    if (!p.active && stat == null) continue;
+    final entry = DoctorReminderProduct(
+      product: p,
+      billCount: stat?.count ?? 0,
+      totalQty: stat?.qty ?? 0,
+      lastPrescribedAt: stat?.last,
+    );
+    if (entry.isPrescribed) {
+      prescribed.add(entry);
+    } else {
+      others.add(entry);
+    }
+  }
+
+  prescribed.sort((a, b) {
+    final byBills = b.billCount.compareTo(a.billCount);
+    if (byBills != 0) return byBills;
+    final at = a.lastPrescribedAt;
+    final bt = b.lastPrescribedAt;
+    if (at != null && bt != null) {
+      final byDate = bt.compareTo(at);
+      if (byDate != 0) return byDate;
+    }
+    return a.product.name.toLowerCase().compareTo(b.product.name.toLowerCase());
+  });
+  others.sort(
+    (a, b) =>
+        a.product.name.toLowerCase().compareTo(b.product.name.toLowerCase()),
+  );
+
+  return [...prescribed, ...others];
+}
+
+String buildDoctorProductWhatsAppMessage({
+  required Doctor doctor,
+  required List<DoctorReminderProduct> selected,
+  String mrName = '',
+  String note = '',
+}) {
+  final docLabel = doctor.name.toLowerCase().startsWith('dr')
+      ? doctor.name
+      : 'Dr. ${doctor.name}';
+  final buf = StringBuffer()
+    ..writeln('Namaste $docLabel,')
+    ..writeln()
+    ..writeln(
+      'Product reminder${mrName.trim().isNotEmpty ? ' from ${mrName.trim()}' : ''}:',
+    );
+  if (note.trim().isNotEmpty) {
+    buf
+      ..writeln(note.trim())
+      ..writeln();
+  } else {
+    buf.writeln();
+  }
+
+  final prescribed = selected.where((e) => e.isPrescribed).toList();
+  final other = selected.where((e) => !e.isPrescribed).toList();
+  var idx = 1;
+
+  void writeGroup(String title, List<DoctorReminderProduct> items) {
+    if (items.isEmpty) return;
+    buf.writeln('*$title*');
+    for (final e in items) {
+      final p = e.product;
+      final pack = p.packing.trim().isNotEmpty ? ' (${p.packing.trim()})' : '';
+      buf.writeln('${idx++}. *${p.name}*$pack');
+      if (p.drugName.trim().isNotEmpty) {
+        buf.writeln('   Contents: ${p.drugName.trim()}');
+      } else if (p.company.trim().isNotEmpty) {
+        buf.writeln('   Company: ${p.company.trim()}');
+      }
+    }
+    buf.writeln();
+  }
+
+  writeGroup('Prescribed Products', prescribed);
+  writeGroup(
+    prescribed.isNotEmpty ? 'Other Available Products' : 'Selected Products',
+    other,
+  );
+
+  buf.write('Please share your requirement or order. Thank you!');
+  return buf.toString().trim();
+}
+
+void _openProductReminderSheet(
+  BuildContext context,
+  Doctor doctor,
+  _DocBizData biz,
+  String mrName,
+) {
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    builder: (_) => _DoctorProductReminderSheet(
+      doctor: doctor,
+      orders: biz.orders,
+      mrName: mrName,
+    ),
+  );
+}
+
+class _DoctorProductReminderSheet extends ConsumerStatefulWidget {
+  const _DoctorProductReminderSheet({
+    required this.doctor,
+    required this.orders,
+    required this.mrName,
+  });
+
+  final Doctor doctor;
+  final List<SalesOrder> orders;
+  final String mrName;
+
+  @override
+  ConsumerState<_DoctorProductReminderSheet> createState() =>
+      _DoctorProductReminderSheetState();
+}
+
+class _DoctorProductReminderSheetState
+    extends ConsumerState<_DoctorProductReminderSheet> {
+  final _searchCtrl = TextEditingController();
+  final _noteCtrl = TextEditingController();
+  final Set<String> _selectedIds = {};
+  bool _initialized = false;
+  bool _showPreview = false;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _noteCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final productsAsync = ref.watch(productsProvider);
+    final products = productsAsync.valueOrNull ?? const <Product>[];
+    final allItems = buildDoctorReminderItems(products, widget.orders);
+
+    if (!_initialized && allItems.isNotEmpty) {
+      _initialized = true;
+      for (final item in allItems) {
+        if (item.isPrescribed) _selectedIds.add(item.product.id);
+      }
+    }
+
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? allItems
+        : allItems.where((e) {
+            final p = e.product;
+            return p.name.toLowerCase().contains(q) ||
+                p.drugName.toLowerCase().contains(q) ||
+                p.company.toLowerCase().contains(q) ||
+                p.packing.toLowerCase().contains(q);
+          }).toList();
+
+    final prescribedList = filtered.where((e) => e.isPrescribed).toList();
+    final otherList = filtered.where((e) => !e.isPrescribed).toList();
+    final prescribedCount = allItems.where((e) => e.isPrescribed).length;
+    final selectedItems =
+        allItems.where((e) => _selectedIds.contains(e.product.id)).toList();
+
+    final msg = selectedItems.isEmpty
+        ? ''
+        : buildDoctorProductWhatsAppMessage(
+            doctor: widget.doctor,
+            selected: selectedItems,
+            mrName: widget.mrName,
+            note: _noteCtrl.text,
+          );
+
+    return Container(
+      height: MediaQuery.sizeOf(context).height * 0.9,
+      decoration: const BoxDecoration(
+        color: AppColors.bg,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      child: Column(
+        children: [
+          const SizedBox(height: 10),
+          Container(
+            width: 40,
+            height: 4,
+            decoration: BoxDecoration(
+              color: Colors.grey.shade300,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 12, 6),
+            child: Row(
+              children: [
+                const IconBubble(
+                  icon: Icons.chat_rounded,
+                  gradient: AppColors.primaryGradient,
+                  size: 36,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'WhatsApp Product Reminder · ${widget.doctor.name}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                        ),
+                      ),
+                      Text(
+                        prescribedCount > 0
+                            ? '$prescribedCount prescribed first · ${allItems.length} total products'
+                            : '${allItems.length} active products with contents',
+                        style: const TextStyle(
+                          color: AppColors.textMuted,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: TextField(
+              controller: _searchCtrl,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: 'Search product name, contents / salt, company…',
+                prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                suffixIcon: _searchCtrl.text.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.clear_rounded, size: 18),
+                        onPressed: () {
+                          _searchCtrl.clear();
+                          setState(() {});
+                        },
+                      ),
+                isDense: true,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  if (prescribedCount > 0) ...[
+                    ActionChip(
+                      label: Text('Prescribed ($prescribedCount)'),
+                      avatar: const Icon(
+                        Icons.verified_rounded,
+                        size: 16,
+                        color: Color(0xFF15803D),
+                      ),
+                      onPressed: () => setState(() {
+                        _selectedIds
+                          ..clear()
+                          ..addAll(
+                            allItems
+                                .where((e) => e.isPrescribed)
+                                .map((e) => e.product.id),
+                          );
+                      }),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  ActionChip(
+                    label: Text(
+                      q.isEmpty ? 'Select all (${allItems.length})' : 'Select shown (${filtered.length})',
+                    ),
+                    onPressed: () => setState(() {
+                      for (final e in filtered) {
+                        _selectedIds.add(e.product.id);
+                      }
+                    }),
+                  ),
+                  const SizedBox(width: 6),
+                  ActionChip(
+                    label: const Text('Clear'),
+                    onPressed: () => setState(() => _selectedIds.clear()),
+                  ),
+                  if (selectedItems.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    FilterChip(
+                      label: const Text('Preview msg'),
+                      selected: _showPreview,
+                      onSelected: (v) => setState(() => _showPreview = v),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (_showPreview && msg.isNotEmpty)
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+              padding: const EdgeInsets.all(10),
+              constraints: const BoxConstraints(maxHeight: 150),
+              decoration: BoxDecoration(
+                color: const Color(0xFFECFDF5),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF86EFAC)),
+              ),
+              child: SingleChildScrollView(
+                child: Text(
+                  msg,
+                  style: const TextStyle(fontSize: 11.5, height: 1.35),
+                ),
+              ),
+            ),
+          Expanded(
+            child: productsAsync.isLoading && allItems.isEmpty
+                ? const Center(child: CircularProgressIndicator())
+                : filtered.isEmpty
+                    ? const EmptyState(
+                        icon: Icons.medication_outlined,
+                        title: 'No matching products',
+                      )
+                    : ListView(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                        children: [
+                          if (prescribedList.isNotEmpty) ...[
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 6),
+                              child: Text(
+                                'ALREADY PRESCRIBED (${prescribedList.length})',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.7,
+                                  color: Color(0xFF15803D),
+                                ),
+                              ),
+                            ),
+                            for (final item in prescribedList)
+                              _buildProductTile(item),
+                          ],
+                          if (otherList.isNotEmpty) ...[
+                            Padding(
+                              padding: const EdgeInsets.only(top: 10, bottom: 6),
+                              child: Text(
+                                'OTHER PRODUCTS (${otherList.length})',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.7,
+                                  color: AppColors.textMuted,
+                                ),
+                              ),
+                            ),
+                            for (final item in otherList)
+                              _buildProductTile(item),
+                          ],
+                        ],
+                      ),
+          ),
+          Container(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              border: Border(top: BorderSide(color: Colors.grey.shade200)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: _noteCtrl,
+                  onChanged: (_) {
+                    if (_showPreview) setState(() {});
+                  },
+                  decoration: const InputDecoration(
+                    hintText: 'Optional note for doctor…',
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    if (msg.isNotEmpty)
+                      IconButton(
+                        tooltip: 'Copy message',
+                        onPressed: () async {
+                          await Clipboard.setData(ClipboardData(text: msg));
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Reminder copied')),
+                          );
+                        },
+                        icon: const Icon(Icons.copy_rounded, size: 20),
+                      ),
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF16A34A),
+                          minimumSize: const Size(0, 44),
+                        ),
+                        onPressed: selectedItems.isEmpty
+                            ? null
+                            : () async {
+                                final uri = whatsappUri(
+                                  msg,
+                                  mobile: widget.doctor.mobile,
+                                );
+                                await launchUrl(
+                                  uri,
+                                  mode: LaunchMode.externalApplication,
+                                );
+                              },
+                        icon: const Icon(Icons.chat_rounded, size: 18),
+                        label: Text(
+                          selectedItems.isEmpty
+                              ? 'Select products to send'
+                              : 'Send on WhatsApp (${selectedItems.length})',
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProductTile(DoctorReminderProduct item) {
+    final p = item.product;
+    final checked = _selectedIds.contains(p.id);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: GlassCard(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        borderColor: checked
+            ? const Color(0xFF16A34A).withValues(alpha: 0.55)
+            : (item.isPrescribed
+                ? AppColors.primary.withValues(alpha: 0.25)
+                : null),
+        onTap: () => setState(() {
+          if (checked) {
+            _selectedIds.remove(p.id);
+          } else {
+            _selectedIds.add(p.id);
+          }
+        }),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Checkbox(
+              value: checked,
+              visualDensity: VisualDensity.compact,
+              activeColor: const Color(0xFF16A34A),
+              onChanged: (v) => setState(() {
+                if (v == true) {
+                  _selectedIds.add(p.id);
+                } else {
+                  _selectedIds.remove(p.id);
+                }
+              }),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          p.name,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
+                      if (item.isPrescribed)
+                        Pill(
+                          'Prescribed · ${item.billCount}b',
+                          color: const Color(0xFF15803D),
+                        ),
+                    ],
+                  ),
+                  if (p.drugName.trim().isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        'Contents: ${p.drugName.trim()}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.primaryDeep,
+                        ),
+                      ),
+                    )
+                  else
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        [
+                          if (p.packing.isNotEmpty) p.packing,
+                          if (p.company.isNotEmpty) p.company,
+                          if (p.category.isNotEmpty) p.category,
+                        ].join(' · '),
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.textMuted,
+                        ),
+                      ),
+                    ),
+                  if (p.drugName.trim().isNotEmpty &&
+                      (p.packing.isNotEmpty || p.company.isNotEmpty))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        [
+                          if (p.packing.isNotEmpty) p.packing,
+                          if (p.company.isNotEmpty) p.company,
+                        ].join(' · '),
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: AppColors.textMuted,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

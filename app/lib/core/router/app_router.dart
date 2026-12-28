@@ -13,9 +13,7 @@ import '../../features/doctors/doctor_detail_screen.dart';
 import '../../features/doctors/doctor_form_screen.dart';
 import '../../features/doctors/doctors_screen.dart';
 import '../../features/expenses/expenses_screen.dart';
-import '../../features/inventory/near_expiry_screen.dart';
 import '../../features/masters/masters_screens.dart';
-import '../../features/more/more_screen.dart';
 import '../../features/orders/order_detail_screen.dart';
 import '../../features/orders/orders_screen.dart';
 import '../../features/orders/place_order_screen.dart';
@@ -27,6 +25,7 @@ import '../../features/parties/party_form_screen.dart';
 import '../../features/products/products_screens.dart';
 import '../../features/reports/doctor_incentive_screen.dart';
 import '../../features/reports/reports_screens.dart';
+import '../../features/samples/samples_screen.dart';
 import '../../features/shell/home_shell.dart';
 import '../../features/targets/targets_screen.dart';
 import '../../features/tour_plan/tour_plan_screen.dart';
@@ -81,8 +80,7 @@ final routerProvider = Provider<GoRouter>((ref) {
               StatefulShellBranch(routes: [GoRoute(path: '/orders', pageBuilder: (c, s) => fadeThroughPage(s, const OrdersScreen(mode: OrdersViewMode.orders)))]),
               StatefulShellBranch(routes: [GoRoute(path: '/delivery', pageBuilder: (c, s) => fadeThroughPage(s, const OrdersScreen(mode: OrdersViewMode.delivery)))]),
               StatefulShellBranch(routes: [GoRoute(path: '/parties', pageBuilder: (c, s) => fadeThroughPage(s, const PartiesScreen()))]),
-              StatefulShellBranch(routes: [GoRoute(path: '/dues', pageBuilder: (c, s) => fadeThroughPage(s, const OutstandingScreen(showBack: false)))]),
-              StatefulShellBranch(routes: [GoRoute(path: '/more', pageBuilder: (c, s) => fadeThroughPage(s, const MoreScreen()))]),
+              StatefulShellBranch(routes: [GoRoute(path: '/dues', pageBuilder: (c, s) => fadeThroughPage(s, const SettleOutstandingScreen(showBack: false)))]),
             ],
           ),
 
@@ -112,7 +110,8 @@ final routerProvider = Provider<GoRouter>((ref) {
             ),
           ),
           GoRoute(parentNavigatorKey: _shellKey, path: '/order/:id', pageBuilder: (c, s) => zoomPage(s, OrderDetailScreen(id: s.pathParameters['id']!))),
-          GoRoute(parentNavigatorKey: _shellKey, path: '/outstanding', pageBuilder: (c, s) => sharedAxisPage(s, const OutstandingScreen())),
+          GoRoute(parentNavigatorKey: _shellKey, path: '/outstanding', pageBuilder: (c, s) => sharedAxisPage(s, SettleOutstandingScreen(initialPartyId: s.uri.queryParameters['partyId']))),
+          GoRoute(parentNavigatorKey: _shellKey, path: '/outstanding/list', pageBuilder: (c, s) => sharedAxisPage(s, const OutstandingScreen())),
           GoRoute(parentNavigatorKey: _shellKey, path: '/outstanding/settle', pageBuilder: (c, s) => slideUpPage(s, SettleOutstandingScreen(initialPartyId: s.uri.queryParameters['partyId']))),
 
           // ---------------- Products, reports, masters
@@ -120,11 +119,10 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(parentNavigatorKey: _shellKey, path: '/product/edit', pageBuilder: (c, s) => slideUpPage(s, ProductFormScreen(product: s.extra as Product?))),
           GoRoute(parentNavigatorKey: _shellKey, path: '/reports', pageBuilder: (c, s) => sharedAxisPage(s, const ReportsHubScreen())),
           GoRoute(parentNavigatorKey: _shellKey, path: '/reports/:type', pageBuilder: (c, s) => zoomPage(s, ReportViewScreen(type: s.pathParameters['type']!))),
+          GoRoute(parentNavigatorKey: _shellKey, path: '/samples', pageBuilder: (c, s) => sharedAxisPage(s, const SamplesScreen())),
           GoRoute(parentNavigatorKey: _shellKey, path: '/dr-incentive', pageBuilder: (c, s) => sharedAxisPage(s, const DoctorIncentiveScreen())),
           GoRoute(parentNavigatorKey: _shellKey, path: '/areas', pageBuilder: (c, s) => sharedAxisPage(s, const AreasScreen())),
           GoRoute(parentNavigatorKey: _shellKey, path: '/users', pageBuilder: (c, s) => sharedAxisPage(s, const UsersScreen())),
-          GoRoute(parentNavigatorKey: _shellKey, path: '/companies', pageBuilder: (c, s) => sharedAxisPage(s, const CompaniesScreen())),
-          GoRoute(parentNavigatorKey: _shellKey, path: '/near-expiry', pageBuilder: (c, s) => sharedAxisPage(s, const NearExpiryScreen())),
 
           // ---------------- Targets & office expense
           GoRoute(parentNavigatorKey: _shellKey, path: '/targets', pageBuilder: (c, s) => sharedAxisPage(s, const TargetsScreen())),

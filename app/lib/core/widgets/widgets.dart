@@ -411,48 +411,56 @@ class AnimatedCounter extends StatelessWidget {
 }
 
 class StatTile extends StatelessWidget {
-  const StatTile({super.key, required this.label, required this.value, required this.icon, this.gradient = AppColors.primaryGradient, this.currency = false, this.onTap});
+  const StatTile({
+    super.key,
+    required this.label,
+    required this.value,
+    this.icon,
+    this.gradient = AppColors.primaryGradient,
+    this.currency = false,
+    this.accentColor,
+    this.onTap,
+  });
   final String label;
   final num value;
-  final IconData icon;
+  final IconData? icon;
   final Gradient gradient;
   final bool currency;
+  final Color? accentColor;
   final VoidCallback? onTap;
   @override
-  Widget build(BuildContext context) => GlassCard(
-        padding: const EdgeInsets.all(12),
-        onTap: onTap,
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 4),
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: AnimatedCounter(
-                      value: value,
-                      currency: currency,
-                      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.4, color: AppColors.text),
-                    ),
-                  ),
-                ],
+  Widget build(BuildContext context) {
+    final valColor = accentColor ?? AppColors.text;
+    return GlassCard(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      onTap: onTap,
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: AppColors.textSecondary, fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+          ),
+          const SizedBox(width: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 110),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: AnimatedCounter(
+                value: value,
+                currency: currency,
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900, letterSpacing: -0.3, color: valColor),
               ),
             ),
-            const SizedBox(width: 8),
-            IconBubble(icon: icon, gradient: gradient, size: 36),
-          ],
-        ),
-      );
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 // ============================================================ Inputs

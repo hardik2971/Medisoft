@@ -493,6 +493,7 @@ export default function Reports() {
                 <option value="CB">CB (Cash Book)</option>
                 <option value="BK">BK (Bank Book)</option>
                 <option value="RCP">RCP (Receipt)</option>
+                <option value="SM">SM (Sample)</option>
               </select>
             </label>
           )}

@@ -40,7 +40,7 @@ function formatBillNo(
  * automatically applies to every new order regardless of what the app had cached.
  * Also maintains `partyProductHistory/{partyId_productId}` (last 5 purchases) for "last history".
  */
-const batchExpiryMs = (b: Record<string, any>): number => {
+export const batchExpiryMs = (b: Record<string, any>): number => {
   const lbl = str(b.expiryLabel);
   const mt = /^(\d{1,2})\s*[/-]\s*(\d{2,4})$/.exec(lbl);
   if (mt) {
@@ -55,7 +55,7 @@ const batchExpiryMs = (b: Record<string, any>): number => {
  * Allocate ordered qty across non-expired batches. Allows going negative on out-of-stock
  * batches when explicitly picked or when no positive-stock batch covers the full qty.
  */
-function allocateLineBatches(params: {
+export function allocateLineBatches(params: {
   pid: string;
   productName: string;
   need: number;
@@ -994,6 +994,9 @@ export const recordPayment = onCall(async (req) => {
     if (!p.exists) throw new HttpsError("not-found", "Party not found.");
     const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`orders/${a.id}`))) : [];
     const cnSnaps = rawCnAllocs.length ? await tx.getAll(...rawCnAllocs.map((a) => db.doc(`orders/${a.id}`))) : [];
+    const remSnap = !requireApproval
+      ? await tx.get(db.collection("notifications").where("partyId", "==", partyId).where("type", "==", "payment_reminder").where("resolved", "==", false))
+      : null;
     const { cnAllocations, cnTotal } = resolveCnAllocs(rawCnAllocs, cnSnaps, "party", partyId, p.data(), new Map());
     const billAllocations: Array<{ billId: string; billNo: string; amount: number }> = [];
     rawAllocs.forEach((a, i) => {
@@ -1008,6 +1011,9 @@ export const recordPayment = onCall(async (req) => {
       for (const ca of cnAllocations) {
         tx.update(db.doc(`orders/${ca.cnId}`), { cnUsedAmount: FieldValue.increment(ca.amount) });
       }
+      remSnap?.docs.forEach((nDoc) => {
+        tx.update(nDoc.ref, { resolved: true, read: true, resolvedAt: FieldValue.serverTimestamp(), resolvedBy: me.name, resolvedPaymentId: payRef.id });
+      });
     }
     savedAllocs = billAllocations;
     const settledTot = round2(amount + cnTotal);

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
@@ -11,8 +12,9 @@ import '../../data/providers.dart';
 import '../parties/party_detail_screen.dart' show sharePaymentReceipt;
 
 class SettleOutstandingScreen extends ConsumerStatefulWidget {
-  const SettleOutstandingScreen({super.key, this.initialPartyId});
+  const SettleOutstandingScreen({super.key, this.initialPartyId, this.showBack = true});
   final String? initialPartyId;
+  final bool showBack;
 
   @override
   ConsumerState<SettleOutstandingScreen> createState() => _SettleOutstandingScreenState();
@@ -527,7 +529,16 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
           ],
         ),
       );
-      if (mounted) Navigator.pop(context, true);
+      if (mounted) {
+        if (widget.showBack && Navigator.of(context).canPop()) {
+          Navigator.pop(context, true);
+        } else {
+          setState(() {
+            _party = null;
+            _resetAllocations();
+          });
+        }
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _busy = false);
@@ -586,6 +597,7 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
     return Scaffold(
       backgroundColor: AppColors.bg,
       appBar: AppBar(
+        automaticallyImplyLeading: widget.showBack,
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
@@ -600,6 +612,11 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
                 _resetAllocations();
               }),
             ),
+          IconButton(
+            tooltip: 'Show salesman-wise outstanding',
+            icon: const Icon(Icons.format_list_bulleted_rounded),
+            onPressed: () => GoRouter.of(context).push('/outstanding/list'),
+          ),
         ],
         bottom: const PreferredSize(preferredSize: Size.fromHeight(1), child: Divider(height: 1, color: AppColors.line)),
       ),
@@ -718,8 +735,12 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
           : ListView(
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
               children: [
-                // Selected Party Header Card
+                // Selected Party Header Card (tap to change party)
                 GlassCard(
+                  onTap: () => setState(() {
+                    _party = null;
+                    _resetAllocations();
+                  }),
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   child: Row(
                     children: [
@@ -744,6 +765,7 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
                           ],
                         ),
                       ),
+                      const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: AppColors.textMuted),
                     ],
                   ),
                 ),

@@ -21,6 +21,7 @@ class MoreScreen extends ConsumerWidget {
           (Icons.calendar_month_rounded, 'Tour plan', '/tour-plan', AppColors.goldGradient),
           (Icons.history_rounded, 'Visit history', '/visits', AppColors.violetGradient),
           (Icons.account_balance_wallet_rounded, 'Outstanding', '/outstanding', AppColors.roseGradient),
+          (Icons.format_list_bulleted_rounded, 'Show Outstanding', '/outstanding/list', AppColors.primaryGradient),
         ]
       ),
       (
@@ -36,10 +37,8 @@ class MoreScreen extends ConsumerWidget {
         'Masters',
         [
           (Icons.medication_rounded, 'Products', '/products', AppColors.violetGradient),
-          (Icons.event_busy_rounded, 'Near Expiry', '/near-expiry', AppColors.roseGradient),
           (Icons.map_rounded, 'Areas', '/areas', AppColors.goldGradient),
           if (u?.isAdmin == true) (Icons.manage_accounts_rounded, 'Users', '/users', AppColors.primaryGradient),
-          (Icons.business_rounded, 'Companies', '/companies', AppColors.roseGradient),
         ]
       ),
     ];

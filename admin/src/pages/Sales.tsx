@@ -1,7 +1,7 @@
 import clsx from "clsx";
-import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
+import { addDoc, collection, doc, getDoc, getDocs, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
 import { motion } from "framer-motion";
-import { CheckCircle2, ChevronDown, ChevronRight, Eye, FileText, HandCoins, MessageCircle, Pencil, Plus, Printer, Receipt, ReceiptText, RotateCcw, ShoppingCart, Trash2, Truck, Wallet, X, XCircle } from "lucide-react";
+import { BellRing, CheckCircle2, ChevronDown, ChevronRight, Eye, FileText, HandCoins, MessageCircle, Pencil, Plus, Printer, Receipt, ReceiptText, RotateCcw, ShoppingCart, Trash2, Truck, Wallet, X, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { BillPaymentModal, cnAvailOf, computeEffectiveBillDues, fetchAccountBills, fetchAvailableCNs, PendingPaymentApprovals } from "./Accounts";
@@ -1758,12 +1758,112 @@ export function Outstanding() {
   const { selectedFy, isClosedView } = useFy();
   const { data, error, refresh } = useCollection("parties");
   const yeBalancesQ = useCollection("yearEndBalances");
+  const notificationsQ = useCollection("notifications");
+  const usersQ = useCollection("users");
   const [mr, setMr] = useState<string | null>(null);
   const [selectedParty, setSelectedParty] = useState<Doc | null>(null);
   const [partyBills, setPartyBills] = useState<Doc[] | null>(null);
   const [partyCns, setPartyCns] = useState<Doc[]>([]);
   const [payOpen, setPayOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [remParty, setRemParty] = useState<Doc | null>(null);
+  const [remMrId, setRemMrId] = useState("");
+  const [remAmount, setRemAmount] = useState("");
+  const [remNote, setRemNote] = useState("");
+  const [remBusy, setRemBusy] = useState(false);
+
+  const mrUsers = useMemo(
+    () => (usersQ.data ?? []).filter((u) => u.active !== false).sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? ""))),
+    [usersQ.data],
+  );
+
+  const activeRemByParty = useMemo(() => {
+    const m = new Map<string, Doc[]>();
+    for (const n of notificationsQ.data ?? []) {
+      if (n.type !== "payment_reminder" || n.resolved === true || !n.partyId) continue;
+      const pid = String(n.partyId);
+      const list = m.get(pid) ?? [];
+      list.push(n);
+      m.set(pid, list);
+    }
+    return m;
+  }, [notificationsQ.data]);
+
+  const openRemindModal = (p: Doc) => {
+    const matched =
+      mrUsers.find((u) => u.id === p.mrId) ??
+      mrUsers.find((u) => String(u.name ?? "").trim().toLowerCase() === String(p.mrName ?? "").trim().toLowerCase()) ??
+      mrUsers[0];
+    setRemParty(p);
+    setRemMrId(String(p.mrId || matched?.id || ""));
+    setRemAmount(String(Math.round((Number(p.outstanding) || 0) * 100) / 100));
+    setRemNote("");
+  };
+
+  const sendMrReminder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!remParty || !remMrId) return;
+    const mrUser = mrUsers.find((u) => u.id === remMrId);
+    const mrName = String(mrUser?.name || remParty.mrName || "MR");
+    const amt = Math.max(0, Number(remAmount) || 0);
+    setRemBusy(true);
+    try {
+      const existing = activeRemByParty.get(remParty.id) ?? [];
+      if (existing.length > 0) {
+        await Promise.all(
+          existing.map((n) =>
+            updateDoc(doc(db, "notifications", n.id), {
+              resolved: true,
+              read: true,
+              resolvedAt: serverTimestamp(),
+              resolvedBy: "Replaced by new reminder",
+            }),
+          ),
+        );
+      }
+      const baseMsg = `Collect payment of ${inr(amt)} from ${String(remParty.name ?? "")}${remParty.areaName ? ` (${remParty.areaName})` : ""}. Active until payment approved.`;
+      await addDoc(collection(db, "notifications"), {
+        userId: remMrId,
+        userName: mrName,
+        type: "payment_reminder",
+        partyId: remParty.id,
+        partyName: String(remParty.name ?? ""),
+        areaName: String(remParty.areaName ?? ""),
+        total: amt,
+        amount: amt,
+        title: `Collect payment · ${String(remParty.name ?? "")}`,
+        message: remNote.trim() ? `${remNote.trim()} · ${baseMsg}` : baseMsg,
+        read: false,
+        resolved: false,
+        createdAt: serverTimestamp(),
+        createdBy: "Admin",
+      });
+      setRemParty(null);
+      setToast(`Payment reminder sent to ${mrName}`);
+      notificationsQ.refresh();
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRemBusy(false);
+    }
+  };
+
+  const clearPartyReminders = async (partyId: string) => {
+    const existing = activeRemByParty.get(partyId) ?? [];
+    if (!existing.length) return;
+    await Promise.all(
+      existing.map((n) =>
+        updateDoc(doc(db, "notifications", n.id), {
+          resolved: true,
+          read: true,
+          resolvedAt: serverTimestamp(),
+          resolvedBy: "Admin cleared",
+        }),
+      ),
+    );
+    setToast("Payment reminder cleared");
+    notificationsQ.refresh();
+  };
 
   const prevBalByParty = useMemo(() => {
     const code = selectedFy.prevFyCode;
@@ -1905,12 +2005,33 @@ export function Outstanding() {
       },
     },
     { key: "outstanding", label: isClosedView ? "Closing Due (31/03)" : "Outstanding", align: "right", value: (p) => Number(p.outstanding), render: (p) => <b className="text-rose-600">{inr(p.outstanding)}</b> },
-    { key: "actions", label: "", align: "right", render: (p) => (
-      <button type="button" title="Share payment reminder on WhatsApp" className="rounded-lg border border-emerald-200 p-1.5 text-emerald-700 hover:bg-emerald-50"
-        onClick={(e) => { e.stopPropagation(); sharePartyReminder(p); }}>
-        <MessageCircle className="size-3.5" />
-      </button>
-    ) },
+    { key: "actions", label: "", align: "right", render: (p) => {
+      const activeRems = activeRemByParty.get(p.id) ?? [];
+      return (
+        <div className="flex items-center justify-end gap-1.5">
+          {!isClosedView && (
+            <button
+              type="button"
+              title={activeRems.length ? `Reminded ${activeRems[0].userName || p.mrName || "MR"} (waiting approval)` : "Send payment reminder notification to MR"}
+              className={clsx(
+                "inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition",
+                activeRems.length
+                  ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                  : "border-violet-200 text-violet-700 hover:bg-violet-50",
+              )}
+              onClick={(e) => { e.stopPropagation(); openRemindModal(p); }}
+            >
+              <BellRing className="size-3.5" />
+              {activeRems.length > 0 && <span>Reminded</span>}
+            </button>
+          )}
+          <button type="button" title="Share payment reminder on WhatsApp" className="rounded-lg border border-emerald-200 p-1.5 text-emerald-700 hover:bg-emerald-50"
+            onClick={(e) => { e.stopPropagation(); sharePartyReminder(p); }}>
+            <MessageCircle className="size-3.5" />
+          </button>
+        </div>
+      );
+    } },
   ];
 
   return (
@@ -1954,15 +2075,32 @@ export function Outstanding() {
                 <div className="text-xs text-muted">Pending bills</div>
                 <div className="text-lg font-extrabold">{partyBills === null ? "…" : pendingBillRows.length}</div>
               </div>
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
+                {!isClosedView && (
+                  <button type="button" className="btn-ghost border border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100" onClick={() => openRemindModal(selectedParty)}>
+                    <BellRing className="size-4" /> Remind MR
+                  </button>
+                )}
                 <button type="button" className="btn-ghost border border-emerald-200 text-emerald-700 hover:bg-emerald-50" onClick={() => sharePartyReminder(selectedParty, pendingBillRows)}>
-                  <MessageCircle className="size-4" /> WhatsApp reminder
+                  <MessageCircle className="size-4" /> WhatsApp
                 </button>
                 <button type="button" className="btn-primary" onClick={() => setPayOpen(true)}>
                   <HandCoins className="size-4" /> Receive payment
                 </button>
               </div>
             </div>
+            {(activeRemByParty.get(selectedParty.id)?.length ?? 0) > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-950">
+                <div>
+                  <span className="font-extrabold">MR Payment Reminder Active: </span>
+                  Sent to <b>{activeRemByParty.get(selectedParty.id)![0].userName || selectedParty.mrName || "MR"}</b>
+                  {" "}({inr(activeRemByParty.get(selectedParty.id)![0].total)}) — stays visible in MR App until payment is approved.
+                </div>
+                <button type="button" onClick={() => clearPartyReminders(selectedParty.id)} className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-bold text-amber-900 hover:bg-amber-100">
+                  Clear reminder
+                </button>
+              </div>
+            )}
             {partyCns.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-2 text-xs text-violet-950">
                 <div>
@@ -2025,8 +2163,45 @@ export function Outstanding() {
         mode="party"
         accountId={selectedParty?.id}
         onClose={() => setPayOpen(false)}
-        onDone={(m) => { setPayOpen(false); setSelectedParty(null); setToast(m); refresh(); }}
+        onDone={(m) => { setPayOpen(false); setSelectedParty(null); setToast(m); refresh(); notificationsQ.refresh(); }}
       />
+      <Modal
+        open={!!remParty}
+        onClose={() => setRemParty(null)}
+        width={480}
+        title={remParty ? `Send Payment Reminder · ${remParty.name}` : "Send Payment Reminder"}
+        subtitle="MR will keep seeing this notification until payment is approved"
+      >
+        {remParty && (
+          <form onSubmit={sendMrReminder} className="space-y-3">
+            <label className="block">
+              <span className="label">Notify MR / Salesman *</span>
+              <select className="input" value={remMrId} onChange={(e) => setRemMrId(e.target.value)} required>
+                <option value="">Select MR…</option>
+                {mrUsers.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} {u.role === "admin" ? "(Admin)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="label">Collection Amount ₹ *</span>
+              <input type="number" step="0.01" min={0} className="input font-bold" value={remAmount} onChange={(e) => setRemAmount(e.target.value)} required />
+            </label>
+            <label className="block">
+              <span className="label">Note for MR (optional)</span>
+              <input className="input" value={remNote} onChange={(e) => setRemNote(e.target.value)} placeholder="e.g. Urgent collection today…" />
+            </label>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button type="button" className="btn-ghost" onClick={() => setRemParty(null)}>Cancel</button>
+              <button type="submit" disabled={remBusy || !remMrId} className="btn-primary">
+                <BellRing className="size-4" /> {remBusy ? "Sending…" : "Send Reminder to MR"}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
   );

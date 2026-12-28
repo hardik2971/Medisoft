@@ -18,6 +18,7 @@ import "./common"; // initialises admin SDK + global options first
 
 export { createUser, resolveLogin, updateUser } from "./users";
 export { deleteOrder, placeOrder, recordPayment, saveSaleReturn, setOrderStatus } from "./orders";
+export { deleteSampleIssue, saveSampleIssue } from "./samples";
 export { getDashboard, getReport } from "./reports";
 export { getAdminDashboard } from "./admin";
 export { decidePriceAlert, deletePurchase, deletePurchaseOrder, saveBatch, savePurchase, savePurchaseOrder, savePurchaseReturn } from "./purchases";

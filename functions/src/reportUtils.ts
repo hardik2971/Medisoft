@@ -157,6 +157,13 @@ export async function loadPurchases(from?: Date, to?: Date): Promise<Row[]> {
   return snapDocs(await q.get());
 }
 
+export async function loadSampleIssues(from?: Date, to?: Date): Promise<Row[]> {
+  let q: FirebaseFirestore.Query = db.collection("sampleIssues");
+  if (from) q = q.where("date", ">=", ts(from));
+  if (to) q = q.where("date", "<=", ts(to));
+  return snapDocs(await q.get());
+}
+
 export async function loadParties(mrId?: string): Promise<Row[]> {
   let q: FirebaseFirestore.Query = db.collection("parties");
   if (mrId) q = q.where("mrId", "==", mrId);

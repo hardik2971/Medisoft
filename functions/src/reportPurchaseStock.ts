@@ -8,6 +8,7 @@ import {
   loadOrdersAll,
   loadProducts,
   loadPurchases,
+  loadSampleIssues,
   loadSuppliers,
   ReportParams,
   ReportResult,
@@ -308,23 +309,25 @@ interface StockMove {
   purchase: number;
   purReturn: number;
   sales: number;
+  samples: number;
   salesRetNormal: number;
   expDmg: number;
   shortage: number;
 }
-const emptyMove = (): StockMove => ({ purchase: 0, purReturn: 0, sales: 0, salesRetNormal: 0, expDmg: 0, shortage: 0 });
-const netSellableDelta = (m: StockMove) => m.purchase - m.purReturn - m.sales + m.salesRetNormal - m.shortage;
+const emptyMove = (): StockMove => ({ purchase: 0, purReturn: 0, sales: 0, samples: 0, salesRetNormal: 0, expDmg: 0, shortage: 0 });
+const netSellableDelta = (m: StockMove) => m.purchase - m.purReturn - m.sales - m.samples + m.salesRetNormal - m.shortage;
 
 export async function reportStockStatement(p: ReportParams, batchwise: boolean): Promise<ReportResult> {
   const fromMs = p.from.getTime();
   const toMs = p.to.getTime();
   const nonMovingCutoffMs = toMs - Math.max(1, num(p.inactiveDays, 90)) * 864e5;
 
-  const [prodList, batchList, purchases, orders] = await Promise.all([
+  const [prodList, batchList, purchases, orders, sampleIssues] = await Promise.all([
     loadProducts(),
     loadBatches(),
     loadPurchases(),
     loadOrdersAll(),
+    loadSampleIssues(),
   ]);
   const prods = byIdMap(prodList);
 
@@ -411,8 +414,30 @@ export async function reportStockStatement(p: ReportParams, batchwise: boolean):
     }
   }
 
+  for (const sm of sampleIssues) {
+    const ms = tsToMs(sm.date ?? sm.createdAt);
+    if (!ms || ms < fromMs) continue;
+    const targetP = ms <= toMs ? inRangeProd : afterToProd;
+    const targetB = ms <= toMs ? inRangeBatch : afterToBatch;
+    for (const it of (sm.items ?? []) as Array<Record<string, unknown>>) {
+      const pid = str(it.productId);
+      const q = Math.max(0, num(it.qty));
+      bump(targetP, pid, "samples", q);
+      const allocs = (it.alloc ?? []) as Array<Record<string, unknown>>;
+      if (allocs.length) {
+        for (const a of allocs) {
+          const bKey = `${pid}__${str(a.batchNo).toUpperCase()}`;
+          bump(targetB, bKey, "samples", num(a.qty));
+        }
+      } else if (it.batchNo) {
+        const bKey = `${pid}__${str(it.batchNo).toUpperCase()}`;
+        bump(targetB, bKey, "samples", q);
+      }
+    }
+  }
+
   const rows: ReportRow[] = [];
-  let gOpen = 0, gPur = 0, gTot = 0, gSale = 0, gRet = 0, gExp = 0, gShort = 0, gClose = 0, gVal = 0;
+  let gOpen = 0, gPur = 0, gTot = 0, gSale = 0, gSamp = 0, gRet = 0, gExp = 0, gShort = 0, gClose = 0, gVal = 0;
   let nonMovingCount = 0;
   const chartMfg = new Map<string, number>();
 
@@ -432,7 +457,7 @@ export async function reportStockStatement(p: ReportParams, batchwise: boolean):
 
     for (const [mfg, list] of [...byMfg.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
       list.sort((a, b) => str(a._prodName).localeCompare(str(b._prodName)) || str(a.batchNo).localeCompare(str(b.batchNo)));
-      let mOpen = 0, mPur = 0, mTot = 0, mSale = 0, mRet = 0, mExp = 0, mShort = 0, mClose = 0, mVal = 0;
+      let mOpen = 0, mPur = 0, mTot = 0, mSale = 0, mSamp = 0, mRet = 0, mExp = 0, mShort = 0, mClose = 0, mVal = 0;
       const groupRows: ReportRow[] = [];
 
       for (const b of list) {
@@ -447,11 +472,11 @@ export async function reportStockStatement(p: ReportParams, batchwise: boolean):
         const closing = curAtTo;
         const isNonMoving = (lastSoldProdMs.get(pid) ?? 0) < nonMovingCutoffMs && closing > 0;
         if (p.nonMovingOnly && !isNonMoving) continue;
-        if (p.hideZeroStock && opening === 0 && inR.purchase === 0 && inR.sales === 0 && closing === 0) continue;
+        if (p.hideZeroStock && opening === 0 && inR.purchase === 0 && inR.sales === 0 && inR.samples === 0 && closing === 0) continue;
 
         const val = round2(Math.max(0, closing) * num(b._rate));
         if (isNonMoving) nonMovingCount++;
-        mOpen += opening; mPur += inR.purchase; mTot += totalAvail; mSale += inR.sales; mRet += inR.salesRetNormal; mExp += inR.expDmg; mShort += inR.purReturn; mClose += closing; mVal += val;
+        mOpen += opening; mPur += inR.purchase; mTot += totalAvail; mSale += inR.sales; mSamp += inR.samples; mRet += inR.salesRetNormal; mExp += inR.expDmg; mShort += inR.purReturn; mClose += closing; mVal += val;
 
         groupRows.push({
           _kind: "row",
@@ -464,6 +489,7 @@ export async function reportStockStatement(p: ReportParams, batchwise: boolean):
           purchase: inR.purchase,
           total: totalAvail,
           sales: inR.sales,
+          samples: inR.samples,
           salesRet: inR.salesRetNormal,
           expDmg: inR.expDmg,
           shortage: inR.purReturn,
@@ -477,9 +503,9 @@ export async function reportStockStatement(p: ReportParams, batchwise: boolean):
         rows.push({
           _kind: "subtotal",
           productName: `${mfg} Total`,
-          opening: mOpen, purchase: mPur, total: mTot, sales: mSale, salesRet: mRet, expDmg: mExp, shortage: mShort, closingStock: mClose, stockValue: round2(mVal),
+          opening: mOpen, purchase: mPur, total: mTot, sales: mSale, samples: mSamp, salesRet: mRet, expDmg: mExp, shortage: mShort, closingStock: mClose, stockValue: round2(mVal),
         });
-        gOpen += mOpen; gPur += mPur; gTot += mTot; gSale += mSale; gRet += mRet; gExp += mExp; gShort += mShort; gClose += mClose; gVal += mVal;
+        gOpen += mOpen; gPur += mPur; gTot += mTot; gSale += mSale; gSamp += mSamp; gRet += mRet; gExp += mExp; gShort += mShort; gClose += mClose; gVal += mVal;
         inc(chartMfg, mfg, mVal);
       }
     }
@@ -496,7 +522,7 @@ export async function reportStockStatement(p: ReportParams, batchwise: boolean):
 
     for (const [mfg, list] of [...byMfg.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
       list.sort((a, b) => str(a.name).localeCompare(str(b.name)));
-      let mOpen = 0, mPur = 0, mTot = 0, mSale = 0, mRet = 0, mExp = 0, mShort = 0, mClose = 0, mVal = 0;
+      let mOpen = 0, mPur = 0, mTot = 0, mSale = 0, mSamp = 0, mRet = 0, mExp = 0, mShort = 0, mClose = 0, mVal = 0;
       const groupRows: ReportRow[] = [];
 
       for (const prod of list) {
@@ -510,12 +536,12 @@ export async function reportStockStatement(p: ReportParams, batchwise: boolean):
         const closing = curAtTo;
         const isNonMoving = (lastSoldProdMs.get(pid) ?? 0) < nonMovingCutoffMs && closing > 0;
         if (p.nonMovingOnly && !isNonMoving) continue;
-        if (p.hideZeroStock && opening === 0 && inR.purchase === 0 && inR.sales === 0 && closing === 0) continue;
+        if (p.hideZeroStock && opening === 0 && inR.purchase === 0 && inR.sales === 0 && inR.samples === 0 && closing === 0) continue;
 
         const rate = num(prod.purchaseRate) || num(prod.pts);
         const val = round2(Math.max(0, closing) * rate);
         if (isNonMoving) nonMovingCount++;
-        mOpen += opening; mPur += inR.purchase; mTot += totalAvail; mSale += inR.sales; mRet += inR.salesRetNormal; mExp += inR.expDmg; mShort += inR.purReturn; mClose += closing; mVal += val;
+        mOpen += opening; mPur += inR.purchase; mTot += totalAvail; mSale += inR.sales; mSamp += inR.samples; mRet += inR.salesRetNormal; mExp += inR.expDmg; mShort += inR.purReturn; mClose += closing; mVal += val;
 
         groupRows.push({
           _kind: "row",
@@ -525,6 +551,7 @@ export async function reportStockStatement(p: ReportParams, batchwise: boolean):
           purchase: inR.purchase,
           total: totalAvail,
           sales: inR.sales,
+          samples: inR.samples,
           salesRet: inR.salesRetNormal,
           expDmg: inR.expDmg,
           shortage: inR.purReturn,
@@ -538,9 +565,9 @@ export async function reportStockStatement(p: ReportParams, batchwise: boolean):
         rows.push({
           _kind: "subtotal",
           productName: `${mfg} Total`,
-          opening: mOpen, purchase: mPur, total: mTot, sales: mSale, salesRet: mRet, expDmg: mExp, shortage: mShort, closingStock: mClose, stockValue: round2(mVal),
+          opening: mOpen, purchase: mPur, total: mTot, sales: mSale, samples: mSamp, salesRet: mRet, expDmg: mExp, shortage: mShort, closingStock: mClose, stockValue: round2(mVal),
         });
-        gOpen += mOpen; gPur += mPur; gTot += mTot; gSale += mSale; gRet += mRet; gExp += mExp; gShort += mShort; gClose += mClose; gVal += mVal;
+        gOpen += mOpen; gPur += mPur; gTot += mTot; gSale += mSale; gSamp += mSamp; gRet += mRet; gExp += mExp; gShort += mShort; gClose += mClose; gVal += mVal;
         inc(chartMfg, mfg, mVal);
       }
     }
@@ -549,7 +576,7 @@ export async function reportStockStatement(p: ReportParams, batchwise: boolean):
   rows.push({
     _kind: "grand",
     productName: "Grand Total",
-    opening: gOpen, purchase: gPur, total: gTot, sales: gSale, salesRet: gRet, expDmg: gExp, shortage: gShort, closingStock: gClose, stockValue: round2(gVal),
+    opening: gOpen, purchase: gPur, total: gTot, sales: gSale, samples: gSamp, salesRet: gRet, expDmg: gExp, shortage: gShort, closingStock: gClose, stockValue: round2(gVal),
   });
 
   return {
@@ -566,6 +593,7 @@ export async function reportStockStatement(p: ReportParams, batchwise: boolean):
       { key: "purchase", label: "Purchase", type: "qty", align: "right" },
       { key: "total", label: "Total", type: "qty", align: "right" },
       { key: "sales", label: "Sales", type: "qty", align: "right" },
+      { key: "samples", label: "Samples", type: "qty", align: "right" },
       { key: "salesRet", label: "SalesRet.", type: "qty", align: "right" },
       { key: "expDmg", label: "Exp/Dmg", type: "qty", align: "right" },
       { key: "shortage", label: "PurRet/Adj", type: "qty", align: "right" },
@@ -586,7 +614,7 @@ export async function reportStockStatement(p: ReportParams, batchwise: boolean):
 
 /** #21 Product Ledger Report (Stock Ledger Report chronological In/Out with running stock). */
 export async function reportProductLedger(p: ReportParams): Promise<ReportResult> {
-  const [prodList, purchases, orders] = await Promise.all([loadProducts(), loadPurchases(), loadOrdersAll()]);
+  const [prodList, purchases, orders, sampleIssues] = await Promise.all([loadProducts(), loadPurchases(), loadOrdersAll(), loadSampleIssues()]);
   const prods = byIdMap(prodList);
   const targetProd = p.productId ? prods.get(p.productId) : prodList[0];
   if (!targetProd) {
@@ -682,6 +710,32 @@ export async function reportProductLedger(p: ReportParams): Promise<ReportResult
           delta,
         });
       }
+    }
+  }
+
+  for (const sm of sampleIssues) {
+    const ms = tsToMs(sm.date ?? sm.createdAt);
+    if (!ms || ms < fromMs) continue;
+    for (const it of (sm.items ?? []) as Array<Record<string, unknown>>) {
+      if (str(it.productId) !== pid) continue;
+      const q = Math.max(0, num(it.qty));
+      if (!q) continue;
+      const delta = -q;
+      if (ms > toMs) {
+        afterToDelta += delta;
+        continue;
+      }
+      events.push({
+        ms,
+        module: "Sample",
+        vouchType: "SM",
+        type: "Sample Issue",
+        partyName: str(sm.mrName) || "MR",
+        batchNo: str(it.batchNo) || "—",
+        invNo: str(sm.voucherNo) || `SMP-${sm.id.slice(-4)}`,
+        invDate: fmtDmy(ms),
+        delta,
+      });
     }
   }
 

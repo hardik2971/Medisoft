@@ -28,7 +28,15 @@ class DashboardScreen extends ConsumerWidget {
     final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
     final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
     final notifications = ref.watch(notificationsProvider).valueOrNull ?? const <AppNotification>[];
-    final unreadNotifs = notifications.where((n) => !n.read).toList();
+    final activeNotifs = notifications.where((n) => n.isActive).toList()
+      ..sort((a, b) {
+        if (a.isPaymentReminder != b.isPaymentReminder) return a.isPaymentReminder ? -1 : 1;
+        return b.createdAt.compareTo(a.createdAt);
+      });
+    final bannerNotifs = [
+      ...activeNotifs.where((n) => n.isPaymentReminder),
+      ...activeNotifs.where((n) => !n.isPaymentReminder).take(3),
+    ];
     final stats = dash.valueOrNull ?? const {};
 
     final width = MediaQuery.sizeOf(context).width;
@@ -82,43 +90,110 @@ class DashboardScreen extends ConsumerWidget {
                       tooltip: 'Notifications',
                       onPressed: () => _showNotificationsSheet(context, ref, notifications),
                       icon: Badge(
-                        isLabelVisible: unreadNotifs.isNotEmpty,
+                        isLabelVisible: activeNotifs.isNotEmpty,
                         backgroundColor: AppColors.danger,
-                        label: Text('${unreadNotifs.length}'),
+                        label: Text('${activeNotifs.length}'),
                         child: const Icon(Icons.notifications_outlined, size: 22),
                       ),
                     ),
                     Pressable(
-                      onTap: () => context.go('/more'),
-                      child: Avatar(name: user?.name ?? '?', size: 36, gradient: AppColors.primaryGradient),
+                      onTap: () => showDialog<void>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: Text(user?.name.isNotEmpty == true ? user!.name : 'Profile'),
+                          content: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (user?.email.isNotEmpty == true)
+                                Text(user!.email, style: const TextStyle(color: AppColors.textMuted, fontSize: 13)),
+                              const SizedBox(height: 6),
+                              if (user != null) Pill(roleLabel(user.role), color: AppColors.primaryDeep),
+                            ],
+                          ),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+                              onPressed: () {
+                                Navigator.pop(ctx);
+                                ref.read(repoProvider).signOut();
+                              },
+                              icon: const Icon(Icons.logout_rounded, size: 16),
+                              label: const Text('Sign out'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      child: Avatar(name: user?.name ?? '?', size: 34, gradient: AppColors.primaryGradient),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'Sign out',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () async {
+                        final ok = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Sign out?'),
+                            content: const Text('Are you sure you want to log out of your account?'),
+                            actions: [
+                              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                              FilledButton(
+                                style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+                                onPressed: () => Navigator.pop(ctx, true),
+                                child: const Text('Sign out'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (ok == true) ref.read(repoProvider).signOut();
+                      },
+                      icon: const Icon(Icons.logout_rounded, size: 20, color: AppColors.danger),
                     ),
                   ],
                 ),
                 actions: [SizedBox(width: 12 + sideInset)],
               ),
 
-              // ---------------- Top delivery assignment notifications
-              if (unreadNotifs.isNotEmpty)
+              // ---------------- Top notifications (payment reminders persist until approved)
+              if (bannerNotifs.isNotEmpty)
                 box(
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                     child: Column(
                       children: [
-                        for (final (ni, n) in unreadNotifs.take(3).indexed)
+                        for (final (ni, n) in bannerNotifs.indexed)
                           Padding(
-                            padding: EdgeInsets.only(bottom: ni == unreadNotifs.take(3).length - 1 ? 0 : 8),
+                            padding: EdgeInsets.only(bottom: ni == bannerNotifs.length - 1 ? 0 : 8),
                             child: GlassCard(
                               padding: const EdgeInsets.all(12),
-                              borderColor: AppColors.primary.withValues(alpha: 0.45),
-                              gradient: const LinearGradient(colors: [AppColors.primarySoft, Color(0xFFF0F9FF)]),
+                              borderColor: n.isPaymentReminder
+                                  ? AppColors.gold.withValues(alpha: 0.65)
+                                  : AppColors.primary.withValues(alpha: 0.45),
+                              gradient: n.isPaymentReminder
+                                  ? const LinearGradient(colors: [Color(0xFFFFFBEB), Color(0xFFFFF1F2)])
+                                  : const LinearGradient(colors: [AppColors.primarySoft, Color(0xFFF0F9FF)]),
                               onTap: () {
-                                ref.read(repoProvider).markNotificationRead(n.id);
-                                if (n.orderId.isNotEmpty) context.push('/order/${n.orderId}');
+                                if (n.isPaymentReminder) {
+                                  context.push(
+                                    n.partyId.isNotEmpty
+                                        ? '/outstanding/settle?partyId=${Uri.encodeComponent(n.partyId)}'
+                                        : '/outstanding',
+                                  );
+                                } else {
+                                  ref.read(repoProvider).markNotificationRead(n.id);
+                                  if (n.orderId.isNotEmpty) context.push('/order/${n.orderId}');
+                                }
                               },
                               child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const IconBubble(icon: Icons.local_shipping_rounded, gradient: AppColors.primaryGradient, size: 36),
+                                  IconBubble(
+                                    icon: n.isPaymentReminder ? Icons.notifications_active_rounded : Icons.local_shipping_rounded,
+                                    gradient: n.isPaymentReminder ? AppColors.goldGradient : AppColors.primaryGradient,
+                                    size: 36,
+                                  ),
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: Column(
@@ -128,32 +203,64 @@ class DashboardScreen extends ConsumerWidget {
                                           children: [
                                             Expanded(
                                               child: Text(
-                                                n.title.isNotEmpty ? n.title : 'Delivery assigned · ${n.billNo}',
+                                                n.title.isNotEmpty
+                                                    ? n.title
+                                                    : (n.isPaymentReminder ? 'Collect payment · ${n.partyName}' : 'Delivery assigned · ${n.billNo}'),
                                                 style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
                                               ),
                                             ),
-                                            if (n.total > 0) Pill(inr(n.total), color: AppColors.primaryDeep),
+                                            if (n.total > 0)
+                                              Pill(
+                                                inr(n.total),
+                                                color: n.isPaymentReminder ? AppColors.danger : AppColors.primaryDeep,
+                                              ),
                                           ],
                                         ),
                                         const SizedBox(height: 2),
                                         Text(
-                                          n.message.isNotEmpty ? n.message : 'Deliver order ${n.billNo} for ${n.partyName}.',
+                                          n.message.isNotEmpty
+                                              ? n.message
+                                              : (n.isPaymentReminder
+                                                  ? 'Collect payment from ${n.partyName}. Active until Admin approves.'
+                                                  : 'Deliver order ${n.billNo} for ${n.partyName}.'),
                                           style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
                                         ),
                                         const SizedBox(height: 3),
                                         Text(
-                                          'Tap to open · ${fmtDateTime(n.createdAt)}',
-                                          style: const TextStyle(color: AppColors.primaryDeep, fontSize: 11, fontWeight: FontWeight.w700),
+                                          n.isPaymentReminder
+                                              ? 'Tap Collect · Active until payment approved · ${fmtDateTime(n.createdAt)}'
+                                              : 'Tap to open · ${fmtDateTime(n.createdAt)}',
+                                          style: TextStyle(
+                                            color: n.isPaymentReminder ? const Color(0xFFB45309) : AppColors.primaryDeep,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                          ),
                                         ),
                                       ],
                                     ),
                                   ),
-                                  IconButton(
-                                    tooltip: 'Dismiss',
-                                    visualDensity: VisualDensity.compact,
-                                    icon: const Icon(Icons.check_circle_outline_rounded, size: 19, color: AppColors.primaryDeep),
-                                    onPressed: () => ref.read(repoProvider).markNotificationRead(n.id),
-                                  ),
+                                  if (n.isPaymentReminder)
+                                    FilledButton(
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: AppColors.danger,
+                                        minimumSize: const Size(0, 32),
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      onPressed: () => context.push(
+                                        n.partyId.isNotEmpty
+                                            ? '/outstanding/settle?partyId=${Uri.encodeComponent(n.partyId)}'
+                                            : '/outstanding',
+                                      ),
+                                      child: const Text('Collect', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                                    )
+                                  else
+                                    IconButton(
+                                      tooltip: 'Dismiss',
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.check_circle_outline_rounded, size: 19, color: AppColors.primaryDeep),
+                                      onPressed: () => ref.read(repoProvider).markNotificationRead(n.id),
+                                    ),
                                 ],
                               ),
                             ),
@@ -181,28 +288,28 @@ class DashboardScreen extends ConsumerWidget {
                 ),
               ),
 
-              // ---------------- Compact KPI Grid (4 cols wide, 2 cols mobile, fixed 80px height — zero overflow)
+              // ---------------- Compact KPI Grid (4 cols wide, 2 cols mobile, compact 48px row — no logo)
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(16 + sideInset, 10, 16 + sideInset, 0),
                 sliver: SliverGrid(
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: isWide ? 4 : 2,
-                    mainAxisSpacing: 10,
-                    crossAxisSpacing: 10,
-                    mainAxisExtent: 82,
+                    mainAxisSpacing: 8,
+                    crossAxisSpacing: 8,
+                    mainAxisExtent: 48,
                   ),
                   delegate: SliverChildListDelegate([
-                    StatTile(label: 'Visits today', value: (stats['visitsToday'] ?? 0) as num, icon: Icons.how_to_reg_rounded, gradient: AppColors.violetGradient, onTap: () => context.push('/visits')),
-                    StatTile(label: 'Orders today', value: (stats['ordersToday'] ?? 0) as num, icon: Icons.shopping_bag_rounded, onTap: () => context.go('/orders')),
-                    StatTile(label: 'Pending orders', value: (stats['pendingOrders'] ?? 0) as num, icon: Icons.pending_actions_rounded, gradient: AppColors.goldGradient, onTap: () => context.go('/orders')),
-                    StatTile(label: 'Outstanding', value: (stats['outstanding'] ?? 0) as num, currency: true, icon: Icons.account_balance_wallet_rounded, gradient: AppColors.roseGradient, onTap: () => context.push('/outstanding')),
+                    StatTile(label: 'Visits today', value: (stats['visitsToday'] ?? 0) as num, accentColor: AppColors.violet, onTap: () => context.push('/visits')),
+                    StatTile(label: 'Orders today', value: (stats['ordersToday'] ?? 0) as num, accentColor: AppColors.primaryDeep, onTap: () => context.go('/orders')),
+                    StatTile(label: 'Pending orders', value: (stats['pendingOrders'] ?? 0) as num, accentColor: AppColors.warning, onTap: () => context.go('/orders')),
+                    StatTile(label: 'Outstanding', value: (stats['outstanding'] ?? 0) as num, currency: true, accentColor: AppColors.danger, onTap: () => context.push('/outstanding')),
                   ]),
                 ),
               ),
 
               // ---------------- Quick actions
               box(const SectionHeader('Quick actions')),
-              box(_QuickActions(canSeeAll: user?.canSeeAll == true)),
+              box(_QuickActions(canSeeAll: user?.canSeeAll == true, isAdmin: user?.isAdmin == true)),
 
               // ---------------- Scheduled calls due today
               ..._scheduledCallsToday(context, doctors, sideInset),
@@ -493,21 +600,27 @@ class _HeroCard extends StatelessWidget {
 }
 
 class _QuickActions extends StatelessWidget {
-  const _QuickActions({required this.canSeeAll});
+  const _QuickActions({required this.canSeeAll, this.isAdmin = false});
   final bool canSeeAll;
+  final bool isAdmin;
   @override
   Widget build(BuildContext context) {
-    final actions = [
+    final actions = <(IconData, String, Gradient, String)>[
       (Icons.add_shopping_cart_rounded, 'Place order', AppColors.primaryGradient, '/order/new'),
       (Icons.add_location_alt_rounded, 'Add visit', AppColors.violetGradient, '/visit/new'),
+      (Icons.science_rounded, 'Sample', AppColors.goldGradient, '/samples'),
       (Icons.calendar_month_rounded, 'Tour plan', AppColors.goldGradient, '/tour-plan'),
+      (Icons.history_rounded, 'Visit history', AppColors.violetGradient, '/visits'),
       (Icons.person_add_alt_1_rounded, 'New doctor', AppColors.roseGradient, '/doctor/new'),
       (Icons.add_business_rounded, 'New party', AppColors.primaryGradient, '/party/new'),
-      (Icons.insights_rounded, 'Reports', AppColors.violetGradient, '/reports'),
-      canSeeAll
-          ? (Icons.event_busy_rounded, 'Near expiry', AppColors.roseGradient, '/near-expiry')
-          : (Icons.medication_rounded, 'Products', AppColors.roseGradient, '/products'),
+      (Icons.format_list_bulleted_rounded, 'Show O/S', AppColors.roseGradient, '/outstanding/list'),
+      (Icons.volunteer_activism_rounded, 'Dr. Incentive', AppColors.violetGradient, '/dr-incentive'),
+      (Icons.insights_rounded, 'Reports', AppColors.primaryGradient, '/reports'),
       (Icons.flag_rounded, 'Targets', AppColors.goldGradient, '/targets'),
+      (Icons.account_balance_rounded, 'Expense', AppColors.violetGradient, '/expenses'),
+      (Icons.medication_rounded, 'Products', AppColors.primaryGradient, '/products'),
+      (Icons.map_rounded, 'Areas', AppColors.goldGradient, '/areas'),
+      if (isAdmin) (Icons.manage_accounts_rounded, 'Users', AppColors.primaryGradient, '/users'),
     ];
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -519,7 +632,7 @@ class _QuickActions extends StatelessWidget {
           crossAxisCount: 4,
           mainAxisSpacing: 8,
           crossAxisSpacing: 8,
-          mainAxisExtent: 82,
+          mainAxisExtent: 78,
         ),
         itemBuilder: (_, i) {
           final a = actions[i];
@@ -628,6 +741,11 @@ class _TargetCard extends StatelessWidget {
 }
 
 void _showNotificationsSheet(BuildContext context, WidgetRef ref, List<AppNotification> list) {
+  final sorted = [...list]..sort((a, b) {
+      if (a.isActive != b.isActive) return a.isActive ? -1 : 1;
+      if (a.isPaymentReminder != b.isPaymentReminder) return a.isPaymentReminder ? -1 : 1;
+      return b.createdAt.compareTo(a.createdAt);
+    });
   showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
@@ -641,10 +759,10 @@ void _showNotificationsSheet(BuildContext context, WidgetRef ref, List<AppNotifi
               children: [
                 const Text('Notifications', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
                 const Spacer(),
-                if (list.any((n) => !n.read))
+                if (sorted.any((n) => !n.isPaymentReminder && !n.read))
                   TextButton(
                     onPressed: () {
-                      for (final n in list.where((x) => !x.read)) {
+                      for (final n in sorted.where((x) => !x.isPaymentReminder && !x.read)) {
                         ref.read(repoProvider).markNotificationRead(n.id);
                       }
                     },
@@ -653,33 +771,45 @@ void _showNotificationsSheet(BuildContext context, WidgetRef ref, List<AppNotifi
               ],
             ),
           ),
-          if (list.isEmpty)
+          if (sorted.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 28),
-              child: Text('No delivery notifications yet.', style: TextStyle(color: AppColors.textMuted)),
+              child: Text('No notifications yet.', style: TextStyle(color: AppColors.textMuted)),
             )
           else
             Flexible(
               child: ListView.separated(
                 shrinkWrap: true,
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                itemCount: list.length,
+                itemCount: sorted.length,
                 separatorBuilder: (_, _) => const SizedBox(height: 8),
                 itemBuilder: (_, i) {
-                  final n = list[i];
+                  final n = sorted[i];
                   return GlassCard(
                     padding: const EdgeInsets.all(12),
-                    borderColor: n.read ? null : AppColors.primary.withValues(alpha: 0.45),
+                    borderColor: n.isPaymentReminder
+                        ? (!n.resolved ? AppColors.gold.withValues(alpha: 0.65) : null)
+                        : (n.read ? null : AppColors.primary.withValues(alpha: 0.45)),
                     onTap: () {
-                      ref.read(repoProvider).markNotificationRead(n.id);
                       Navigator.pop(ctx);
-                      if (n.orderId.isNotEmpty) context.push('/order/${n.orderId}');
+                      if (n.isPaymentReminder) {
+                        context.push(
+                          n.partyId.isNotEmpty
+                              ? '/outstanding/settle?partyId=${Uri.encodeComponent(n.partyId)}'
+                              : '/outstanding',
+                        );
+                      } else {
+                        ref.read(repoProvider).markNotificationRead(n.id);
+                        if (n.orderId.isNotEmpty) context.push('/order/${n.orderId}');
+                      }
                     },
                     child: Row(
                       children: [
                         IconBubble(
-                          icon: Icons.local_shipping_rounded,
-                          gradient: n.read ? AppColors.violetGradient : AppColors.primaryGradient,
+                          icon: n.isPaymentReminder ? Icons.notifications_active_rounded : Icons.local_shipping_rounded,
+                          gradient: n.isPaymentReminder
+                              ? (!n.resolved ? AppColors.goldGradient : AppColors.violetGradient)
+                              : (n.read ? AppColors.violetGradient : AppColors.primaryGradient),
                           size: 34,
                         ),
                         const SizedBox(width: 10),
@@ -687,13 +817,33 @@ void _showNotificationsSheet(BuildContext context, WidgetRef ref, List<AppNotifi
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(n.title.isNotEmpty ? n.title : 'Delivery · ${n.billNo}', style: TextStyle(fontWeight: n.read ? FontWeight.w600 : FontWeight.w800, fontSize: 13.5)),
+                              Text(
+                                n.title.isNotEmpty
+                                    ? n.title
+                                    : (n.isPaymentReminder ? 'Collect payment · ${n.partyName}' : 'Delivery · ${n.billNo}'),
+                                style: TextStyle(fontWeight: n.isActive ? FontWeight.w800 : FontWeight.w600, fontSize: 13.5),
+                              ),
                               Text(n.message, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
-                              Text(fmtDateTime(n.createdAt), style: const TextStyle(color: AppColors.textMuted, fontSize: 11)),
+                              Text(
+                                n.isPaymentReminder
+                                    ? '${n.resolved ? 'Approved ✓' : 'Waiting approval'} · ${fmtDateTime(n.createdAt)}'
+                                    : fmtDateTime(n.createdAt),
+                                style: TextStyle(
+                                  color: n.isPaymentReminder && !n.resolved ? const Color(0xFFB45309) : AppColors.textMuted,
+                                  fontSize: 11,
+                                  fontWeight: n.isPaymentReminder ? FontWeight.w700 : FontWeight.normal,
+                                ),
+                              ),
                             ],
                           ),
                         ),
-                        if (!n.read) const Icon(Icons.circle, size: 8, color: AppColors.primary),
+                        if (n.isPaymentReminder)
+                          Pill(
+                            n.resolved ? 'Approved' : 'Collect',
+                            color: n.resolved ? AppColors.primaryDeep : AppColors.danger,
+                          )
+                        else if (!n.read)
+                          const Icon(Icons.circle, size: 8, color: AppColors.primary),
                       ],
                     ),
                   );

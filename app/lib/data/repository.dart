@@ -644,4 +644,36 @@ class Repo {
       });
 
   Future<void> deleteDoctorSettlement(String id) => call('deleteDoctorSettlement', {'id': id});
+
+  // ---------------------------------------------------------------- Product Samples (separate MR-wise vouchers; stock & profit cost only)
+  Stream<List<SampleIssue>> sampleIssues({String? mrId}) {
+    Query<Map<String, dynamic>> q = db.collection('sampleIssues');
+    if (mrId != null && mrId.isNotEmpty) q = q.where('mrId', isEqualTo: mrId);
+    return q.snapshots().transform(
+          StreamTransformer<QuerySnapshot<Map<String, dynamic>>, List<SampleIssue>>.fromHandlers(
+            handleData: (s, sink) =>
+                sink.add(s.docs.map(SampleIssue.fromDoc).toList()..sort((a, b) => b.date.compareTo(a.date))),
+            handleError: (_, _, sink) => sink.add(const <SampleIssue>[]),
+          ),
+        );
+  }
+
+  Future<Map<String, dynamic>> saveSampleIssue({
+    String? id,
+    String? mrId,
+    DateTime? date,
+    String? doctorId,
+    String note = '',
+    required List<Map<String, dynamic>> items,
+  }) =>
+      call('saveSampleIssue', {
+        if (id != null && id.isNotEmpty) 'id': id,
+        if (mrId != null && mrId.isNotEmpty) 'mrId': mrId,
+        if (date != null) 'date': date.millisecondsSinceEpoch,
+        if (doctorId != null && doctorId.isNotEmpty) 'doctorId': doctorId,
+        'note': note,
+        'items': items,
+      });
+
+  Future<void> deleteSampleIssue(String id) => call('deleteSampleIssue', {'id': id});
 }

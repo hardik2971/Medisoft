@@ -20,6 +20,7 @@ import {
   loadPayments,
   loadProducts,
   loadPurchases,
+  loadSampleIssues,
   loadSupplierPayments,
   loadSuppliers,
   ReportParams,
@@ -790,10 +791,11 @@ export async function reportGstGovt(p: ReportParams): Promise<ReportResult> {
 /** #27 Trading & P&L Account, Trial Balance, and Balance Sheet [Only Admin]. */
 export async function reportFinancialStatements(p: ReportParams): Promise<ReportResult> {
   const subTab = p.subTab || "tradingPnl";
-  const [orders, purchases, expenses, drSnap, ruleSnap, parties, suppliers, ledgers, cashBank, bookEntries, batches, products, cats, company] = await Promise.all([
+  const [orders, purchases, expenses, sampleIssues, drSnap, ruleSnap, parties, suppliers, ledgers, cashBank, bookEntries, batches, products, cats, company] = await Promise.all([
     loadOrders(p.from, p.to),
     loadPurchases(p.from, p.to),
     loadExpenses(p.from, p.to),
+    loadSampleIssues(p.from, p.to),
     db.collection("doctors").where("active", "==", true).get(),
     db.collection("doctorCommissions").get(),
     loadParties(),
@@ -883,8 +885,17 @@ export async function reportFinancialStatements(p: ReportParams): Promise<Report
   // Check doctor activity expenses already logged vs explicit heads
   if (doctorCut > 0) inc(expenseByHead, "DOCTOR CUT", doctorCut);
 
-  // Stock Valuation (Closing Stock)
+  // Stock Valuation (Closing Stock) & Product Samples (at Purchase Value)
   const prodMap = byIdMap(products);
+  const samplePurchaseVal = round2(
+    sampleIssues.reduce((s, sm) => {
+      const stored = num(sm.totalPurchaseValue);
+      if (stored > 0) return s + stored;
+      const items = (sm.items ?? []) as Array<Record<string, unknown>>;
+      return s + items.reduce((isum, it) => isum + num(it.qty) * (num(it.purchaseRate) || num(prodMap.get(str(it.productId))?.purchaseRate) || num(prodMap.get(str(it.productId))?.pts)), 0);
+    }, 0),
+  );
+  if (samplePurchaseVal > 0) inc(expenseByHead, "PRODUCT SAMPLES (PURCHASE VALUE)", samplePurchaseVal);
   const closingStockVal = round2(
     batches.reduce((s, b) => {
       const st = Math.max(0, num(b.stock));
@@ -906,6 +917,7 @@ export async function reportFinancialStatements(p: ReportParams): Promise<Report
     const tradRight = [
       { label: "SALES A/C [T-INVOICE]", amount: round2(regularSales) },
       ...(challanSales > 0 ? [{ label: "SALES A/C CHALLAN [T-INVOICE]", amount: round2(challanSales) }] : []),
+      ...(p.includeStockInPnl && samplePurchaseVal > 0 ? [{ label: "SAMPLES ISSUED (AT PURCHASE COST)", amount: samplePurchaseVal }] : []),
       ...(p.includeStockInPnl ? [{ label: "CLOSING STOCK", amount: closingStockVal }] : []),
     ];
     const tL = round2(tradLeft.reduce((s, r) => s + r.amount, 0));
@@ -962,6 +974,7 @@ export async function reportFinancialStatements(p: ReportParams): Promise<Report
       summary: [
         { label: "Total Sales (Excl. GST)", value: round2(regularSales + challanSales), type: "money" },
         { label: "Gross Profit", value: grossProfit, type: "money" },
+        ...(samplePurchaseVal > 0 ? [{ label: "Samples (Purchase Val)", value: samplePurchaseVal, type: "money" as const }] : []),
         { label: "Indirect Expenses", value: round2(pL), type: "money" },
         { label: "Net Profit", value: netProfit, type: "money" },
       ],
@@ -1068,7 +1081,7 @@ export async function reportFinancialStatements(p: ReportParams): Promise<Report
   const supAdvance = round2(suppliers.reduce((s, sp) => s + Math.max(0, -num(sp.outstanding)), 0));
   const cashTotal = round2(cbBalances.filter((c) => c.book === "cash").reduce((s, c) => s + c.balance, 0));
   const bankTotal = round2(cbBalances.filter((c) => c.book === "bank").reduce((s, c) => s + c.balance, 0));
-  const netProfitBs = round2((regularSales + challanSales + closingStockVal) - (openingStockVal + salesReturns + purAmt - purReturnAmt + vatavKasar + [...expenseByHead.values()].reduce((s, v) => s + v, 0)));
+  const netProfitBs = round2((regularSales + challanSales + (p.includeStockInPnl ? samplePurchaseVal : 0) + closingStockVal) - (openingStockVal + salesReturns + purAmt - purReturnAmt + vatavKasar + [...expenseByHead.values()].reduce((s, v) => s + v, 0)));
   const capitalTotal = round2(ledgers.filter((l) => /capital|loan/i.test(str(l.group))).reduce((s, l) => s + Math.abs(num(l.openingBalance)), 0));
   const gstNet = round2((outCgst + outSgst + outIgst) - (inCgst + inSgst + inIgst));
 

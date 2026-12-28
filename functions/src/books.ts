@@ -195,6 +195,9 @@ export const postBookEntry = onCall(async (req) => {
     const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`${billCol}/${a.id}`))) : [];
     const cnSnaps = (kind === "party" || kind === "supplier") && rawCnAllocs.length ? await tx.getAll(...rawCnAllocs.map((a) => db.doc(`${billCol}/${a.id}`))) : [];
     const entry: Record<string, any> = { ...entryBase(book, acc.id, type, amount, date), ...common, accountKind: kind, accountId, accountGroup: "" };
+    const remSnap = kind === "party" && type === "receipt"
+      ? await tx.get(db.collection("notifications").where("partyId", "==", accountId).where("type", "==", "payment_reminder").where("resolved", "==", false))
+      : null;
     if (kind === "party" || kind === "supplier") {
       const pRef = db.doc(`${kind === "party" ? "parties" : "suppliers"}/${accountId}`);
       const p = await tx.get(pRef);
@@ -238,6 +241,9 @@ export const postBookEntry = onCall(async (req) => {
           ...(pureCnOnly ? {} : { bookEntryId: ref.id }),
         });
         entry.paymentId = payRef.id;
+        remSnap?.docs.forEach((nDoc) => {
+          tx.update(nDoc.ref, { resolved: true, read: true, resolvedAt: FieldValue.serverTimestamp(), resolvedBy: me.name, resolvedPaymentId: payRef.id });
+        });
       }
       if (kind === "supplier" && type === "payment") {
         const allocatedTotal = round2(billAllocations.reduce((s, b) => s + b.amount, 0));
@@ -822,6 +828,9 @@ export const decidePaymentApproval = onCall(async (req) => {
     if (!accSnap.exists) throw new HttpsError("not-found", "Account not found.");
     const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`${billCol}/${a.id}`))) : [];
     const cnSnaps = rawCnAllocs.length ? await tx.getAll(...rawCnAllocs.map((a) => db.doc(`${billCol}/${a.id}`))) : [];
+    const remSnap = kind === "party" && type === "receipt" && accountId
+      ? await tx.get(db.collection("notifications").where("partyId", "==", accountId).where("type", "==", "payment_reminder").where("resolved", "==", false))
+      : null;
 
     const { cnAllocations, cnTotal } = resolveCnAllocs(rawCnAllocs, cnSnaps, kind, accountId, accSnap.data(), new Map());
     const billAllocations: Array<{ billId: string; billNo: string; amount: number }> = [];
@@ -880,6 +889,9 @@ export const decidePaymentApproval = onCall(async (req) => {
       decisionNote: note,
       decidedBy: me.name,
       decidedAt: FieldValue.serverTimestamp(),
+    });
+    remSnap?.docs.forEach((nDoc) => {
+      tx.update(nDoc.ref, { resolved: true, read: true, resolvedAt: FieldValue.serverTimestamp(), resolvedBy: me.name, resolvedPaymentId: id });
     });
   });
 

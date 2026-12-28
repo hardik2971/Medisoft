@@ -214,3 +214,12 @@ final doctorYearEndBalancesProvider = StreamProvider.autoDispose.family<List<Yea
     whenSignedOut: const [],
   ),
 );
+
+final sampleIssuesProvider = StreamProvider.autoDispose<List<SampleIssue>>((ref) {
+  final scope = ref.watch(scopeMrIdProvider);
+  return guardedAuthStream(
+    ref,
+    () => ref.watch(repoProvider).sampleIssues(mrId: scope),
+    whenSignedOut: const [],
+  );
+});

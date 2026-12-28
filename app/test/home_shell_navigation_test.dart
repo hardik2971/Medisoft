@@ -25,7 +25,6 @@ void main() {
                 StatefulShellBranch(routes: [GoRoute(path: '/delivery', builder: (_, _) => const Center(child: Text('DeliveryBody')))]),
                 StatefulShellBranch(routes: [GoRoute(path: '/parties', builder: (_, _) => const Center(child: Text('PartiesBody')))]),
                 StatefulShellBranch(routes: [GoRoute(path: '/dues', builder: (_, _) => const Center(child: Text('DuesBody')))]),
-                StatefulShellBranch(routes: [GoRoute(path: '/more', builder: (_, _) => const Center(child: Text('MoreBody')))]),
               ],
             ),
             GoRoute(parentNavigatorKey: shellKey, path: '/party/:id', builder: (_, s) => Center(child: Text('Party:${s.pathParameters['id']}'))),
@@ -39,15 +38,16 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('HomeBody'), findsOneWidget);
-    for (final label in ['Home', 'Doctors', 'Orders', 'Delivery', 'Parties', 'Outstanding', 'More']) {
+    for (final label in ['Home', 'Doctors', 'Orders', 'Delivery', 'Parties', 'Outstanding']) {
       expect(find.text(label), findsOneWidget);
     }
+    expect(find.text('More'), findsNothing);
 
     // Push a sub-screen (/party/123) and confirm bottom nav bar stays visible
     router.push('/party/123');
     await tester.pumpAndSettle();
     expect(find.text('Party:123'), findsOneWidget);
-    for (final label in ['Home', 'Doctors', 'Orders', 'Delivery', 'Parties', 'Outstanding', 'More']) {
+    for (final label in ['Home', 'Doctors', 'Orders', 'Delivery', 'Parties', 'Outstanding']) {
       expect(find.text(label), findsOneWidget);
     }
 

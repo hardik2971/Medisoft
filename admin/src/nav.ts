@@ -1,5 +1,5 @@
 import {
-  Award, BarChart3, BellRing, Building2, CalendarCheck2, CalendarClock, ClipboardList, Layers, MapPinCheck, RotateCcw, Settings2, ShoppingBag, Target, Truck, Wallet as WalletIcon, Database, FileSpreadsheet, HandCoins, LayoutDashboard, MapPinned, Package, Percent, Receipt, Stethoscope, Store, UserCog, Wallet, type LucideIcon,
+  Award, BarChart3, BellRing, Building2, CalendarCheck2, CalendarClock, ClipboardList, FlaskConical, Layers, MapPinCheck, RotateCcw, Settings2, ShoppingBag, Target, Truck, Wallet as WalletIcon, Database, FileSpreadsheet, HandCoins, LayoutDashboard, MapPinned, Package, Percent, Receipt, Stethoscope, Store, UserCog, Wallet, type LucideIcon,
 } from "lucide-react";
 
 export interface NavItem {
@@ -24,6 +24,7 @@ export const NAV: { group: string; items: NavItem[] }[] = [
       { to: "/invoices", label: "Invoices & Orders", icon: Receipt, desc: "Sales bills and app orders" },
       { to: "/delivery-report", label: "Delivery Report", icon: Truck, desc: "Select delivery person, pending & delivered bills" },
       { to: "/sale-returns", label: "Sale Returns", icon: RotateCcw, desc: "Customer credit notes & return bills" },
+      { to: "/samples", label: "Sample", icon: FlaskConical, desc: "MR-wise sample vouchers (stock & profit cost only)" },
       { to: "/receipts", label: "Receipts", icon: HandCoins, desc: "Cash and bank collections" },
       { to: "/outstanding", label: "Outstanding", icon: Wallet, desc: "Party balances by salesman" },
       { to: "/visits", label: "Doctor Visits", icon: MapPinCheck, desc: "Doctor calls by salesman, add visit" },
