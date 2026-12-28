@@ -151,6 +151,138 @@ export function allocateLineBatches(params: {
   };
 }
 
+function computeBatchStandardRate(params: {
+  batch: Record<string, any> | undefined;
+  prod: Record<string, any>;
+  rateType: string;
+  ptrToNet: boolean;
+  origQty: number;
+  schemeBuy: number;
+  schemeFree: number;
+}): number {
+  const { batch, prod, rateType, ptrToNet, origQty, schemeBuy, schemeFree } = params;
+  const bMrp = num(batch?.mrp) || num(prod.mrp);
+  const bPtr = num(batch?.ptr) || (bMrp > 0 && num(prod.retailMarginPct) > 0 ? round2(bMrp * (1 - num(prod.retailMarginPct) / 100)) : 0) || num(prod.ptr);
+  const bPts = num(batch?.pts) || (bPtr > 0 && num(prod.wholesaleMarginPct) > 0 ? round2(bPtr * (1 - num(prod.wholesaleMarginPct) / 100)) : 0) || num(prod.pts);
+  const bNet = num(batch?.netRate) || num(prod.netRate);
+
+  let nextRate = rateType === "net" ? bNet : rateType === "pts" ? bPts : bPtr;
+  if (ptrToNet) {
+    nextRate = schemeBuy > 0 && bPtr > 0 ? round2((bPtr * schemeBuy) / (schemeBuy + schemeFree)) : (bNet || bPtr);
+  } else if (schemeBuy > 0 && origQty > 0 && origQty < schemeBuy && nextRate > 0) {
+    nextRate = round2((nextRate * schemeBuy) / (schemeBuy + schemeFree));
+  }
+  return round2(nextRate);
+}
+
+/**
+ * Expands any line allocated across multiple batches into one separate invoice row per batch
+ * so each batch carries its own Batch No, Expiry, MRP, Qty/Free split, Rate, and GST/Net Amount.
+ */
+function splitOrderLineByBatches(params: {
+  it: Record<string, any>;
+  res: { alloc: Array<Record<string, any>>; shortQty: number; batchNo: string; expiry: string; mrp: number; hsn: string; mfg: string };
+  prod: Record<string, any>;
+  batchById: Map<string, Record<string, any>>;
+  rateType: string;
+  schemeBuy: number;
+  schemeFree: number;
+  allowStandardRateUpdate: boolean;
+}): { rows: Array<Record<string, any>>; rateUpdated: boolean; splitOccurred: boolean } {
+  const { it, res, prod, batchById, rateType, schemeBuy, schemeFree, allowStandardRateUpdate } = params;
+  const origQty = Math.max(0, Math.floor(num(it.qty)));
+  const origFree = Math.max(0, Math.floor(num(it.free)));
+  const discPct = Math.min(100, Math.max(0, num(it.discPct)));
+  const gstPct = Math.max(0, Math.min(28, num(it.gstPct, 5)));
+  const customMode = it.customRate === true || rateType === "custom";
+  const ptrToNet = it.ptrToNet === true;
+
+  if (res.alloc.length <= 1) {
+    const merged: Record<string, any> = { ...it, ...res };
+    const pickedBatchId = str((res.alloc?.[0] as Record<string, unknown> | undefined)?.batchId ?? it.batchId);
+    const pickedBatch = pickedBatchId ? batchById.get(pickedBatchId) : undefined;
+    let rateUpdated = false;
+    if (pickedBatch) {
+      merged.batchId = pickedBatchId;
+      merged.mrp = num(pickedBatch.mrp) || num(res.mrp) || num(it.mrp) || num(prod.mrp);
+    }
+    if (pickedBatch && allowStandardRateUpdate && !customMode) {
+      const nextRate = computeBatchStandardRate({ batch: pickedBatch, prod, rateType, ptrToNet, origQty, schemeBuy, schemeFree });
+      if (nextRate > 0) {
+        const lg = origQty * nextRate;
+        const ld = (lg * discPct) / 100;
+        const lt = lg - ld;
+        const lGst = (lt * gstPct) / 100;
+        merged.rate = nextRate;
+        merged.gross = round2(lg);
+        merged.discount = round2(ld);
+        merged.taxable = round2(lt);
+        merged.gst = round2(lGst);
+        merged.amount = round2(lt + lGst);
+        rateUpdated = true;
+      }
+    }
+    return { rows: [merged], rateUpdated, splitOccurred: false };
+  }
+
+  let remPaid = origQty;
+  let remFree = origFree;
+  const rows: Array<Record<string, any>> = [];
+  const lastIdx = res.alloc.length - 1;
+  let rateUpdated = false;
+
+  res.alloc.forEach((a, idx) => {
+    const aQty = Math.max(0, Math.floor(num(a.qty)));
+    const cPaid = idx === lastIdx ? remPaid : Math.min(aQty, remPaid);
+    remPaid = Math.max(0, remPaid - cPaid);
+    const spare = Math.max(0, aQty - cPaid);
+    const cFree = idx === lastIdx ? remFree : Math.min(spare, remFree);
+    remFree = Math.max(0, remFree - cFree);
+    if (cPaid <= 0 && cFree <= 0) return;
+
+    const bId = str(a.batchId);
+    const bDoc = bId ? batchById.get(bId) : undefined;
+    const bMrp = num(bDoc?.mrp) || num(a.mrp) || num(prod.mrp);
+    let rowRate = num(it.rate);
+    if (bDoc && allowStandardRateUpdate && !customMode) {
+      const stdRate = computeBatchStandardRate({ batch: bDoc, prod, rateType, ptrToNet, origQty, schemeBuy, schemeFree });
+      if (stdRate > 0) {
+        if (Math.abs(stdRate - rowRate) > 0.005) rateUpdated = true;
+        rowRate = stdRate;
+      }
+    }
+    const lg = cPaid * rowRate;
+    const ld = (lg * discPct) / 100;
+    const lt = lg - ld;
+    const lGst = (lt * gstPct) / 100;
+
+    rows.push({
+      ...it,
+      batchId: bId,
+      batchNo: str(a.batchNo) || str(bDoc?.batchNo),
+      expiry: str(a.expiry) || str(bDoc?.expiryLabel),
+      mrp: bMrp,
+      hsn: res.hsn || str(prod.hsn),
+      mfg: res.mfg || str(prod.company),
+      qty: cPaid,
+      free: cFree,
+      shortQty: idx === lastIdx ? res.shortQty : 0,
+      alloc: [{ batchId: bId, batchNo: str(a.batchNo) || str(bDoc?.batchNo), expiry: str(a.expiry) || str(bDoc?.expiryLabel), mrp: bMrp, qty: aQty }],
+      rate: rowRate,
+      gross: round2(lg),
+      discount: round2(ld),
+      taxable: round2(lt),
+      gst: round2(lGst),
+      amount: round2(lt + lGst),
+    });
+  });
+
+  if (rows.length === 0) {
+    return { rows: [{ ...it, ...res }], rateUpdated: false, splitOccurred: false };
+  }
+  return { rows, rateUpdated, splitOccurred: rows.length > 1 };
+}
+
 export const placeOrder = onCall(async (req) => {
   const me = await caller(req);
   const d = (req.data ?? {}) as Record<string, unknown>;
@@ -328,19 +460,20 @@ export const placeOrder = onCall(async (req) => {
       const bid = str(it.batchId);
       const b = bid ? batches.get(bid) : undefined;
       const validBatch = b && str(b.productId) === pid ? b : undefined;
-      const qty = Math.max(1, Math.floor(num(it.qty, 1)));
+      const rawQty = Math.max(0, Math.floor(num(it.qty)));
+      const isPtrToNet = it.ptrToNet === true;
+      const useCustom = rateType === "custom" || it.customRate === true;
+      const underSchemeMin = schemeBuy > 0 && rawQty > 0 && rawQty < schemeBuy && !useCustom;
+      const reqFree = Math.max(0, Math.floor(num(it.free)));
+      const schAutoFree = schemeBuy > 0 && rawQty >= schemeBuy ? Math.floor(rawQty / schemeBuy) * schemeFree : 0;
+      const free = (isPtrToNet || underSchemeMin) ? 0 : Math.max(reqFree, schAutoFree);
+      const qty = free > 0 ? rawQty : Math.max(1, rawQty || 1);
       const batchPtr = validBatch
         ? (num(validBatch.ptr) || (num(validBatch.mrp) > 0 && num(p.retailMarginPct) > 0 ? round2(num(validBatch.mrp) * (1 - num(p.retailMarginPct) / 100)) : 0) || num(p.ptr))
         : num(p.ptr);
       const baseStandardRate = validBatch
         ? num(rateType === "net" ? (num(validBatch.netRate) || p.netRate) : rateType === "pts" ? (num(validBatch.pts) || p.pts) : batchPtr)
         : num(rateType === "net" ? p.netRate : rateType === "pts" ? p.pts : p.ptr);
-      const isPtrToNet = it.ptrToNet === true;
-      const useCustom = rateType === "custom" || it.customRate === true;
-      const underSchemeMin = schemeBuy > 0 && qty < schemeBuy && !useCustom;
-      const free = (isPtrToNet || underSchemeMin)
-        ? 0
-        : Math.max(0, Math.floor(num(it.free)), schemeBuy > 0 ? Math.floor(qty / schemeBuy) * schemeFree : 0);
       const discPct = Math.min(100, Math.max(0, num(it.discPct)));
       let rate: number;
       const ownLast = num(((histByProd.get(pid)?.entries as Array<Record<string, unknown>> | undefined)?.[0])?.rate);
@@ -463,7 +596,7 @@ export const placeOrder = onCall(async (req) => {
       }
 
       const newAllocated = new Map<string, number>();
-      finalLines = lines.map((it, idx) => {
+      finalLines = lines.flatMap((it, idx) => {
         const pid = str(it.productId);
         const p = soldProdMap.get(pid) ?? prods.get(pid) ?? {};
         const need = num(it.qty) + num(it.free);
@@ -480,37 +613,16 @@ export const placeOrder = onCall(async (req) => {
           stockOf: (b) => num(b._restoredStock),
           fallbackProd: p,
         });
-        const merged: Record<string, any> = { ...it, ...res };
-        const pickedBatchId = str((res.alloc?.[0] as Record<string, unknown> | undefined)?.batchId ?? (it as Record<string, any>).batchId);
-        const pickedBatch = pickedBatchId ? allBatchDocs.get(pickedBatchId) : undefined;
-        if (pickedBatch && !(it as Record<string, any>).customRate && rateType !== "custom") {
-          const bPtr = num(pickedBatch.ptr) || (num(pickedBatch.mrp) > 0 && num(p.retailMarginPct) > 0 ? round2(num(pickedBatch.mrp) * (1 - num(p.retailMarginPct) / 100)) : 0) || num(p.ptr);
-          const bPts = num(pickedBatch.pts) || (bPtr > 0 && num(p.wholesaleMarginPct) > 0 ? round2(bPtr * (1 - num(p.wholesaleMarginPct) / 100)) : 0) || num(p.pts);
-          const bNet = num(pickedBatch.netRate) || num(p.netRate);
-          let nextRate = rateType === "net" ? bNet : rateType === "pts" ? bPts : bPtr;
-          if ((it as Record<string, any>).ptrToNet === true) {
-            nextRate = schemeBuy > 0 && bPtr > 0 ? round2((bPtr * schemeBuy) / (schemeBuy + schemeFree)) : (bNet || bPtr);
-          } else if (schemeBuy > 0 && num(it.qty) < schemeBuy && nextRate > 0) {
-            nextRate = round2((nextRate * schemeBuy) / (schemeBuy + schemeFree));
-          }
-          if (nextRate > 0) {
-            const q = Math.max(1, num(it.qty, 1));
-            const dp = Math.min(100, Math.max(0, num(it.discPct)));
-            const gp = Math.max(0, Math.min(28, num(it.gstPct, 5)));
-            const lg = q * nextRate;
-            const ld = (lg * dp) / 100;
-            const lt = lg - ld;
-            const lGst = (lt * gp) / 100;
-            merged.batchId = pickedBatchId;
-            merged.rate = nextRate;
-            merged.gross = round2(lg);
-            merged.discount = round2(ld);
-            merged.taxable = round2(lt);
-            merged.gst = round2(lGst);
-            merged.amount = round2(lt + lGst);
-          }
-        }
-        return merged;
+        return splitOrderLineByBatches({
+          it,
+          res,
+          prod: p,
+          batchById: allBatchDocs,
+          rateType,
+          schemeBuy,
+          schemeFree,
+          allowStandardRateUpdate: rateType !== "custom",
+        }).rows;
       });
 
       const batchDelta = new Map<string, number>();
@@ -827,7 +939,8 @@ export const setOrderStatus = onCall(async (req) => {
       const schBuy = schMatch ? Number(schMatch[1]) : 0;
       const schFree = schMatch ? Number(schMatch[2]) : 0;
       let rateUpdated = false;
-      items = items.map((it, idx) => {
+      let splitOccurred = false;
+      items = items.flatMap((it, idx) => {
         const pid = str(it.productId);
         const p = prods.get(pid) ?? {};
         const picks = rawAllocations && Array.isArray(rawAllocations[idx]) && (rawAllocations[idx] as Array<unknown>).length > 0
@@ -844,44 +957,26 @@ export const setOrderStatus = onCall(async (req) => {
           stockOf: (b) => num(b.stock),
           fallbackProd: p,
         });
-        const merged: Record<string, any> = { ...it, ...res };
-        const pickedBatchId = str((res.alloc?.[0] as Record<string, unknown> | undefined)?.batchId ?? it.batchId);
-        const pickedBatch = pickedBatchId ? batchById.get(pickedBatchId) : undefined;
-        if (pickedBatch && !it.customRate && (oRateType === "net" || oRateType === "retail" || oRateType === "ptr" || oRateType === "pts" || it.ptrToNet === true)) {
-          const bPtr = num(pickedBatch.ptr) || (num(pickedBatch.mrp) > 0 && num(p.retailMarginPct) > 0 ? round2(num(pickedBatch.mrp) * (1 - num(p.retailMarginPct) / 100)) : 0) || num(p.ptr);
-          const bPts = num(pickedBatch.pts) || (bPtr > 0 && num(p.wholesaleMarginPct) > 0 ? round2(bPtr * (1 - num(p.wholesaleMarginPct) / 100)) : 0) || num(p.pts);
-          const bNet = num(pickedBatch.netRate) || num(p.netRate);
-          let nextRate = oRateType === "net" ? bNet : oRateType === "pts" ? bPts : bPtr;
-          if (it.ptrToNet === true) {
-            nextRate = schBuy > 0 && bPtr > 0
-              ? round2((bPtr * schBuy) / (schBuy + schFree))
-              : (num(pickedBatch.netRate) || num(p.netRate) || bPtr);
-          } else if (schBuy > 0 && num(it.qty) < schBuy && nextRate > 0) {
-            nextRate = round2((nextRate * schBuy) / (schBuy + schFree));
-          }
-          if (nextRate > 0) {
-            const qty = Math.max(1, num(it.qty, 1));
-            const discPct = Math.min(100, Math.max(0, num(it.discPct)));
-            const gstPct = Math.max(0, Math.min(28, num(it.gstPct, 5)));
-            const lineGross = qty * nextRate;
-            const lineDisc = (lineGross * discPct) / 100;
-            const lineTaxable = lineGross - lineDisc;
-            const lineGst = (lineTaxable * gstPct) / 100;
-            merged.rate = nextRate;
-            merged.gross = round2(lineGross);
-            merged.discount = round2(lineDisc);
-            merged.taxable = round2(lineTaxable);
-            merged.gst = round2(lineGst);
-            merged.amount = round2(lineTaxable + lineGst);
-            rateUpdated = true;
-          }
-        }
-        return merged;
+        const allowStd = oRateType === "net" || oRateType === "retail" || oRateType === "ptr" || oRateType === "pts" || it.ptrToNet === true;
+        const splitRes = splitOrderLineByBatches({
+          it,
+          res,
+          prod: p,
+          batchById,
+          rateType: oRateType === "ptr" ? "retail" : oRateType,
+          schemeBuy: schBuy,
+          schemeFree: schFree,
+          allowStandardRateUpdate: allowStd,
+        });
+        if (splitRes.rateUpdated) rateUpdated = true;
+        if (splitRes.splitOccurred) splitOccurred = true;
+        return splitRes.rows;
       });
       taken.forEach((q, id) => tx.update(db.doc(`batches/${id}`), { stock: FieldValue.increment(-q) }));
       items.forEach((it) => tx.update(db.doc(`products/${it.productId}`), { stock: FieldValue.increment(-(num(it.qty) + num(it.free))) }));
       update.items = items;
-      if (rateUpdated) {
+      update.productIds = [...new Set(items.map((it) => str(it.productId)))];
+      if (rateUpdated || splitOccurred) {
         const grossSum = round2(items.reduce((s, l) => s + num(l.gross, num(l.qty) * num(l.rate)), 0));
         const discSum = round2(items.reduce((s, l) => s + num(l.discount, (num(l.qty) * num(l.rate) * num(l.discPct)) / 100), 0));
         const gstSum = round2(items.reduce((s, l) => s + num(l.gst), 0));

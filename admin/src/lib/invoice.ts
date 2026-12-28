@@ -51,6 +51,55 @@ async function fetchInvoiceDetails(o: Doc, partyOverride?: Doc | null) {
   return { c, p, out: outstandingFromDocs(p, billsS?.docs ?? []) };
 }
 
+export function expandOrderDisplayItems(rawItems: Doc[], isRet = false): Doc[] {
+  const out: Doc[] = [];
+  for (const it of rawItems) {
+    const alloc = Array.isArray(it.alloc) && it.alloc.length > 1 ? (it.alloc as Doc[]) : null;
+    if (!alloc) {
+      out.push(it);
+      continue;
+    }
+    const origQty = isRet ? Math.abs(Number(it.qty) || 0) : Math.max(0, Number(it.qty) || 0);
+    const origFree = Math.max(0, Number(it.free) || 0);
+    const rate = Number(it.rate) || 0;
+    const discPct = Number(it.discPct) || 0;
+    const gstPct = Number(it.gstPct) || 0;
+    let remPaid = origQty;
+    let remFree = origFree;
+    const lastIdx = alloc.length - 1;
+    alloc.forEach((a, idx) => {
+      const aQty = Math.max(0, Math.floor(Number(a.qty) || 0));
+      const cPaid = idx === lastIdx ? remPaid : Math.min(aQty, remPaid);
+      remPaid = Math.max(0, remPaid - cPaid);
+      const spare = Math.max(0, aQty - cPaid);
+      const cFree = idx === lastIdx ? remFree : Math.min(spare, remFree);
+      remFree = Math.max(0, remFree - cFree);
+      if (cPaid <= 0 && cFree <= 0) return;
+      const g = Math.round(cPaid * rate * 100) / 100;
+      const d = Math.round(((g * discPct) / 100) * 100) / 100;
+      const t = Math.round((g - d) * 100) / 100;
+      const gstAmt = Math.round(((t * gstPct) / 100) * 100) / 100;
+      out.push({
+        ...it,
+        batchId: a.batchId ?? it.batchId,
+        batchNo: a.batchNo ?? it.batchNo,
+        expiry: a.expiry ?? it.expiry,
+        mrp: Number(a.mrp) || Number(it.mrp) || 0,
+        qty: isRet ? -cPaid : cPaid,
+        free: cFree,
+        shortQty: idx === lastIdx ? (Number(it.shortQty) || 0) : 0,
+        alloc: [a],
+        gross: isRet ? -g : g,
+        discount: isRet ? -d : d,
+        taxable: isRet ? -t : t,
+        gst: isRet ? -gstAmt : gstAmt,
+        amount: isRet ? -(t + gstAmt) : Math.round((t + gstAmt) * 100) / 100,
+      });
+    });
+  }
+  return out;
+}
+
 function renderInvoiceWrapHtml(
   o: Doc,
   c: Record<string, unknown>,
@@ -58,8 +107,8 @@ function renderInvoiceWrapHtml(
   out: { date: string; amount: number; no: string }[],
   withPageBreak = false,
 ): string {
-  const items = (o.items ?? []) as Doc[];
   const isRet = !!o.isReturn;
+  const items = expandOrderDisplayItems((o.items ?? []) as Doc[], isRet);
   const isIgst = !!p.gstNo && c.stateCode && String(p.gstNo).slice(0, 2) !== String(c.stateCode);
   const rows = items.map((it, i) => {
     const qtyVal = isRet ? Math.abs(Number(it.qty) || 0) : (Number(it.qty) || 0);
@@ -378,8 +427,8 @@ function fitHelv(text: string, maxWidth: number, size: number, bold = false): st
 
 function buildTaxInvoicePdfBlob(o: Doc, c: Record<string, unknown>, p: Record<string, unknown>, out: { date: string; amount: number; no: string }[]): Blob {
   const W = 842, H = 595, M = 22, innerW = W - M * 2; // 798pt usable width
-  const items = (o.items ?? []) as Doc[];
   const isRet = !!o.isReturn;
+  const items = expandOrderDisplayItems((o.items ?? []) as Doc[], isRet);
   const isIgst = !!p.gstNo && c.stateCode && String(p.gstNo).slice(0, 2) !== String(c.stateCode);
   const grossTotal = Math.abs(items.reduce((s, it) => s + Math.abs(it.gross ?? (Number(it.qty) || 0) * (Number(it.rate) || 0)), 0));
   const taxable = Math.abs(items.reduce((s, it) => s + (Number(it.taxable ?? (Number(it.gross) || 0) - (Number(it.discount) || 0)) || 0), 0));

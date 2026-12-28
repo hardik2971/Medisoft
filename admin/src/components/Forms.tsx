@@ -1050,7 +1050,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           discPct: i.discPct ?? 0,
           gstPct: i.gstPct != null ? Number(i.gstPct) : undefined,
           rate: i.customRate || initial?.rateType === "custom" ? Number(i.rate) || undefined : undefined,
-          savedRate: Number(i.rate) > 0 ? Number(i.rate) : undefined,
+          savedRate: (!Array.isArray(i.alloc) || i.alloc.length <= 1) && Number(i.rate) > 0 ? Number(i.rate) : undefined,
           customRate: !!i.customRate || initial?.rateType === "custom",
           freeCustom: (Number(i.free) || 0) > 0,
           ptrToNet: !!i.ptrToNet,
@@ -1333,7 +1333,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   };
   const lineRateForBatch = (l: Line, p?: Doc, batchId?: string) => {
     if (l.customRate || rateType === "custom") return l.rate ?? defaultNewRate(l.productId);
-    if (l.savedRate != null && l.savedRate > 0 && !l.ptrToNet && (!batchId || batchId === l.batchId)) return l.savedRate;
+    if (l.savedRate != null && l.savedRate > 0 && !l.ptrToNet && (!batchId || batchId === l.batchId) && (!l.alloc || l.alloc.length <= 1)) return l.savedRate;
     if (ptrToNet || l.ptrToNet) return ptrAdjustedNet(p, batchId) || batchRateInfo(p, batchId).netRate;
     const base = rateOf(p, batchId);
     if (schBuy > 0 && l.qty < schBuy) return schemeProportionalRate(base);
@@ -1433,8 +1433,9 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     });
   };
   const allocBatchesDiffer = (l: Line, prodBatches: Array<Doc & { _avail: number; _expMs: number }>) => {
-    if (l.customRate || rateType === "custom" || (l.savedRate != null && l.savedRate > 0)) return false;
-    const chunks = splitAllocForLine(l, prodBatches).filter((c) => c.qty > 0);
+    if (l.customRate || rateType === "custom") return false;
+    if (l.savedRate != null && l.savedRate > 0 && (!l.alloc || l.alloc.length <= 1)) return false;
+    const chunks = splitAllocForLine(l, prodBatches).filter((c) => c.totalQty > 0);
     if (chunks.length < 2) return false;
     const r0 = chunks[0].rate, m0 = chunks[0].mrp;
     return chunks.some((c) => Math.abs(c.rate - r0) > 0.009 || (m0 > 0 && c.mrp > 0 && Math.abs(c.mrp - m0) > 0.009));
@@ -1589,25 +1590,22 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
       const expandedLines: Line[] = [];
       for (const l of lines) {
         const prodBatches = canPickBatch ? prodBatchesOf(l.productId) : [];
-        if (canPickBatch && prodBatches.length > 1 && allocBatchesDiffer(l, prodBatches)) {
+        const resolved = canPickBatch && prodBatches.length > 1 ? resolveLineAlloc(l, prodBatches) : [];
+        const shouldSplitLine =
+          canPickBatch &&
+          prodBatches.length > 1 &&
+          resolved.length > 1 &&
+          (shouldBill || isEditingSold || directBill || allocBatchesDiffer(l, prodBatches));
+        if (shouldSplitLine) {
           const chunks = splitAllocForLine(l, prodBatches).filter((c) => c.totalQty > 0);
           for (const ch of chunks) {
-            if (ch.qty <= 0) {
-              if (expandedLines.length > 0) {
-                expandedLines[expandedLines.length - 1] = {
-                  ...expandedLines[expandedLines.length - 1],
-                  free: expandedLines[expandedLines.length - 1].free + ch.free,
-                  alloc: [...(expandedLines[expandedLines.length - 1].alloc ?? []), { batchId: ch.batchId, qty: ch.totalQty }],
-                };
-              }
-              continue;
-            }
+            if (ch.qty <= 0 && ch.free <= 0) continue;
             expandedLines.push({
               ...l,
               qty: ch.qty,
               free: ch.free,
               batchId: ch.batchId,
-              alloc: [{ batchId: ch.batchId, qty: ch.qty + ch.free }],
+              alloc: [{ batchId: ch.batchId, qty: ch.totalQty }],
               savedRate: undefined,
             });
           }
@@ -1622,10 +1620,12 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
         const stdRate = rateOf(p, effBatchId);
         const keepSavedRate = l.savedRate != null && l.savedRate > 0 && Math.abs(l.savedRate - stdRate) > 0.01;
         const useCustom = !!l.customRate || rateType === "custom" || keepSavedRate;
+        const freeVal = l.freeStr === "" ? 0 : Math.max(0, Number(l.free) || 0);
+        const qtyVal = freeVal > 0 ? Math.max(0, Number(l.qty) || 0) : Math.max(1, Number(l.qty) || 1);
         return {
           productId: l.productId,
-          qty: Math.max(1, Number(l.qty) || 1),
-          free: l.freeStr === "" ? 0 : Math.max(0, Number(l.free) || 0),
+          qty: qtyVal,
+          free: freeVal,
           discPct: l.discStr === "" ? 0 : Math.min(100, Math.max(0, Number(l.discPct) || 0)),
           gstPct: lineGstOf(l),
           ...(useCustom ? { customRate: true, rate: lineRateOf(l) } : {}),

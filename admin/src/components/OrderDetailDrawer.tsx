@@ -4,7 +4,7 @@ import { Printer, Trash2 } from "lucide-react";
 import { api } from "../firebase";
 import { notifyChanged, type Doc } from "../lib/data";
 import { fmtDateTime, fmtExpiry, inr, inrShort, num } from "../lib/format";
-import { printInvoice } from "../lib/invoice";
+import { expandOrderDisplayItems, printInvoice } from "../lib/invoice";
 import { RATE_LABEL } from "./Forms";
 import { OrderFlow } from "./OrderFlow";
 import { Badge, Drawer, FLOW_LABEL, KV, statusColor } from "./ui";
@@ -68,7 +68,7 @@ export function OrderDetailDrawer({
                 </tr>
               </thead>
               <tbody>
-                {(open.items ?? []).map((it: Doc, i: number) => (
+                {expandOrderDisplayItems((open.items ?? []) as Doc[], !!open.isReturn).map((it: Doc, i: number) => (
                   <tr key={i}>
                     <td className="td text-muted">{i + 1}</td>
                     <td className="td">
