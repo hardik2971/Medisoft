@@ -300,6 +300,12 @@ export function Batches() {
         subtitle={isClosedView ? `${selectedFy.label} frozen closing stock (Read-Only)` : `Batch master (${selectedFy.label}) — MRP, rates, landing cost, opening & live stock`}
         actions={!isClosedView && !isFrozenView ? <button className="btn-primary" onClick={() => setEdit(null)}><Plus className="size-4" /> New batch</button> : undefined}
       />
+      <PendingPaymentApprovals
+        filterKind="supplier"
+        filterCnOnly
+        onChanged={() => { refresh(); notifyChanged("supplierPayments", "purchases", "suppliers"); }}
+        onMessage={(m) => { setToast(m); refresh(); }}
+      />
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Total batches" value={rows.length} icon={Layers} tone="violet" />
         <StatCard label="In-stock batches" value={rows.filter((b) => Number(b._displayStock) > 0).length} icon={Layers} tone="emerald" delay={0.05} />
@@ -532,6 +538,12 @@ export function Purchases() {
       <PageHeader title="Purchase Bills" icon={ShoppingBag} tone="sky" subtitle="Supplier bills — every line adds a batch and stock; rate changes raise an alert"
         actions={<button className="btn-primary" onClick={() => { setResumeDraft(null); setForm(true); }}><Plus className="size-4" /> New purchase</button>} />
 
+      <PendingPaymentApprovals
+        filterKind="supplier"
+        filterCnOnly
+        onChanged={() => { refresh(); notifyChanged("supplierPayments", "purchases", "suppliers"); }}
+        onMessage={(m) => { setToast(m); refresh(); }}
+      />
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Purchases (With GST)" value={purchaseRows.reduce((s, p) => s + Math.abs(Number(p.total) || 0), 0)} money icon={ShoppingBag} tone="sky" />
         <StatCard label="Without GST (Taxable)" value={purchaseRows.reduce((s, p) => s + Math.abs(Number(p.taxable) || 0), 0)} money icon={FileText} tone="emerald" delay={0.05} />
@@ -599,6 +611,7 @@ export function PurchaseReturns() {
   const [open, setOpen] = useState<Doc | null>(null);
   const [retModal, setRetModal] = useState(false);
   const [editRet, setEditRet] = useState<Doc | null>(null);
+  const [adjustSupId, setAdjustSupId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const { data, error, refresh } = useRange("purchases", "billDate", from, to);
   const { delBusy, delPurchase } = useDeletePurchase(refresh, setOpen, setToast);
@@ -607,7 +620,31 @@ export function PurchaseReturns() {
     () => (data ?? []).filter((p) => !!p.isReturn && (retFilter === "all" || String(p.returnType || "damaged") === retFilter)),
     [data, retFilter],
   );
-  const cols = useMemo(() => purchaseColumns(true), []);
+  const cols = useMemo<Column<Doc>[]>(() => {
+    const base = purchaseColumns(true);
+    return [
+      ...base,
+      {
+        key: "cnAdjustAction",
+        label: "",
+        align: "right",
+        value: () => "",
+        render: (p) => {
+          const rem = p.cnMode === "manual" ? Math.max(0, Math.round(((Number(p.cnAmount) || Math.abs(Number(p.total) || 0)) - (Number(p.cnUsedAmount) || 0)) * 100) / 100) : 0;
+          if (!p.supplierId || rem <= 0.01) return null;
+          return (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); setAdjustSupId(String(p.supplierId)); }}
+              className="rounded-md border border-violet-300 bg-violet-50 px-2 py-0.5 text-[11px] font-bold text-violet-800 hover:bg-violet-100"
+            >
+              Adjust CN
+            </button>
+          );
+        },
+      },
+    ];
+  }, []);
 
   return (
     <>
@@ -617,6 +654,12 @@ export function PurchaseReturns() {
         tone="rose"
         subtitle="Damaged / Expired supplier return bills (PR-x) & debit notes"
         actions={<button className="btn-primary" onClick={() => setRetModal(true)}><RotateCcw className="size-4" /> New purchase return</button>}
+      />
+      <PendingPaymentApprovals
+        filterKind="supplier"
+        filterCnOnly
+        onChanged={() => { refresh(); notifyChanged("supplierPayments", "purchases", "suppliers"); }}
+        onMessage={(m) => { setToast(m); refresh(); }}
       />
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Returns (With GST)" value={rows.reduce((s, p) => s + Math.abs(Number(p.total) || 0), 0)} money icon={RotateCcw} tone="rose" />
@@ -663,6 +706,13 @@ export function PurchaseReturns() {
         initialPurchase={null}
         onClose={() => { setRetModal(false); setEditRet(null); }}
         onDone={(m) => { setRetModal(false); setEditRet(null); setToast(m); refresh(); }}
+      />
+      <BillPaymentModal
+        open={adjustSupId !== null}
+        mode="supplier"
+        accountId={adjustSupId ?? undefined}
+        onClose={() => setAdjustSupId(null)}
+        onDone={(m) => { setAdjustSupId(null); setToast(m); refresh(); }}
       />
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
@@ -1951,7 +2001,6 @@ export function Suppliers() {
 const ALERT_KIND_LABEL: Record<string, { label: string; color: "rose" | "amber" | "blue" | "violet" | "green" }> = {
   purchase_price: { label: "Purchase price change", color: "rose" },
   sale_price: { label: "Sale price change", color: "amber" },
-  order_placed: { label: "Order placed", color: "blue" },
   sale_return: { label: "Sale return", color: "violet" },
   payment_collection: { label: "Payment collection", color: "green" },
 };
@@ -1966,6 +2015,7 @@ export function PriceAlerts() {
   const kindOf = (a: Doc) => String(a.type || "purchase_price");
   const rows = useMemo(
     () => (data ?? [])
+      .filter((a) => kindOf(a) !== "order_placed")
       .filter((a) => (tab === "pending" ? a.status === "pending" : a.status !== "pending"))
       .filter((a) => kindFilter === "all" || kindOf(a) === kindFilter)
       .sort((a, b) => (toDate(b.createdAt)?.getTime() ?? 0) - (toDate(a.createdAt)?.getTime() ?? 0)),
@@ -1991,7 +2041,7 @@ export function PriceAlerts() {
     } catch (e: any) { setToast(e.message); } finally { setBusy(null); }
   };
 
-  const countByKind = (k: string) => (data ?? []).filter((a) => a.status === "pending" && (k === "all" || kindOf(a) === k)).length;
+  const countByKind = (k: string) => (data ?? []).filter((a) => kindOf(a) !== "order_placed" && a.status === "pending" && (k === "all" || kindOf(a) === k)).length;
 
   const cols: Column<Doc>[] = [
     {
@@ -2017,14 +2067,6 @@ export function PriceAlerts() {
       ),
     },
     {
-      key: "orderPlaced",
-      label: "Order placed",
-      value: (a) => (kindOf(a) === "order_placed" ? Number(a.total) || 0 : 0),
-      render: (a) => kindOf(a) === "order_placed"
-        ? <div className="text-xs font-bold text-sky-700">#{a.orderNo} · {a.itemCount ?? 0} items · {inr(a.total)}</div>
-        : <span className="text-muted">—</span>,
-    },
-    {
       key: "saleReturn",
       label: "Sale return",
       value: (a) => (kindOf(a) === "sale_return" ? Number(a.total) || 0 : 0),
@@ -2043,7 +2085,7 @@ export function PriceAlerts() {
     {
       key: "priceChange",
       label: "Price change (Pur / Sale)",
-      value: (a) => (kindOf(a) === "purchase_price" || kindOf(a) === "sale_price" ? `${a.old?.purchaseRate ?? a.oldRate ?? ""} ${a.new?.purchaseRate ?? a.newRate ?? ""}` : ""),
+      value: (a) => (kindOf(a) === "purchase_price" || kindOf(a) === "sale_price" ? `${a.old?.purchaseRate ?? a.prevRate ?? a.oldRate ?? ""} ${a.new?.purchaseRate ?? a.newRate ?? ""}` : ""),
       render: (a) => {
         const k = kindOf(a);
         if (k === "purchase_price") {
@@ -2055,7 +2097,18 @@ export function PriceAlerts() {
           );
         }
         if (k === "sale_price") {
-          return <div className="text-xs">Sale rate: <b>{inr(a.oldRate)}</b> → <b className="text-amber-700">{inr(a.newRate)}</b></div>;
+          const prevR = Number(a.prevRate) || 0;
+          const stdR = Number(a.stdRate) || 0;
+          const baseLabel = prevR > 0 ? "Prev" : "Std";
+          const baseVal = prevR > 0 ? prevR : Number(a.oldRate);
+          return (
+            <div className="space-y-0.5 text-xs">
+              <div>{baseLabel}: <b>{inr(baseVal)}</b> → <b className="text-amber-700">{inr(a.newRate)}</b></div>
+              {prevR > 0 && stdR > 0 && Math.abs(stdR - prevR) > 0.01 && (
+                <div className="text-[11px] text-muted">Std rate: {inr(stdR)}</div>
+              )}
+            </div>
+          );
         }
         return <span className="text-muted">—</span>;
       },
@@ -2086,7 +2139,7 @@ export function PriceAlerts() {
 
   return (
     <>
-      <PageHeader title="Alerts" icon={BellRing} tone="rose" subtitle="Order placed, sale return, payment collection, purchase &amp; sale price changes" />
+      <PageHeader title="Alerts" icon={BellRing} tone="rose" subtitle="Sale return, payment collection, purchase &amp; previous-rate sale price changes" />
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex gap-1 rounded-xl bg-white/70 p-1 shadow-sm ring-1 ring-line">
           {(["pending", "done"] as const).map((t) => (
@@ -2098,7 +2151,6 @@ export function PriceAlerts() {
         <div className="flex flex-wrap gap-1.5">
           {([
             ["all", "All"],
-            ["order_placed", "Order placed"],
             ["sale_return", "Sale return"],
             ["payment_collection", "Payment collection"],
             ["purchase_price", "Purchase price"],

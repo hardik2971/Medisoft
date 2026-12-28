@@ -377,4 +377,28 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 1));
   });
+
+  test('ProductHistoryEntry netPerUnit computes landed 1-strip cost with GST and free qty', () {
+    final hist = ProductHistoryEntry(
+      orderId: 'o-vit',
+      orderNo: 1001,
+      date: DateTime(2026, 11, 2),
+      qty: 100,
+      free: 50,
+      rate: 31,
+      gstPct: 5,
+      amount: 3255,
+    );
+    expect(hist.netPerUnit(), closeTo(21.70, 0.01));
+
+    final fallbackHist = ProductHistoryEntry(
+      orderId: 'o-vit2',
+      orderNo: 1002,
+      date: DateTime(2026, 11, 2),
+      qty: 100,
+      free: 55,
+      rate: 31,
+    );
+    expect(fallbackHist.netPerUnit(fallbackGstPct: 5), closeTo(21.0, 0.01));
+  });
 }

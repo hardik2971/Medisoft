@@ -146,7 +146,8 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
       b.writeln('Sales: ${inr(sales)} · Incentive: *${inr(inc)}*');
       final prods = List<Map>.from(d['products'] ?? const []);
       for (final p in prods) {
-        final q = (p['qty'] as num?)?.toInt() ?? 0;
+        final qNum = (p['qty'] as num?)?.toDouble() ?? 0;
+        final q = qNum == qNum.roundToDouble() ? '${qNum.toInt()}' : qNum.toStringAsFixed(2);
         final pSales = (p['taxable'] as num?)?.toDouble() ?? 0;
         final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
         b.writeln('  • ${p['productName']}: $q · ${inr(pSales)} = ${inr(pInc)}');
@@ -162,7 +163,8 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
     final inc = (d['incentive'] as num?)?.toDouble() ?? 0;
     final prods = List<Map>.from(d['products'] ?? const []);
     for (final p in prods) {
-      final q = (p['qty'] as num?)?.toInt() ?? 0;
+      final qNum = (p['qty'] as num?)?.toDouble() ?? 0;
+      final q = qNum == qNum.roundToDouble() ? '${qNum.toInt()}' : qNum.toStringAsFixed(2);
       final pSales = (p['taxable'] as num?)?.toDouble() ?? 0;
       final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
       b.writeln('• ${p['productName']}: $q · ${inr(pSales)} = *${inr(pInc)}*');
@@ -611,7 +613,8 @@ class _DoctorIncentiveCard extends StatelessWidget {
               if (idx > 0) const Divider(height: 1, color: AppColors.line),
               () {
                 final p = products[idx];
-                final q = (p['qty'] as num?)?.toInt() ?? 0;
+                final qNum = (p['qty'] as num?)?.toDouble() ?? 0;
+                final q = qNum == qNum.roundToDouble() ? '${qNum.toInt()}' : qNum.toStringAsFixed(2);
                 final pSales = (p['taxable'] as num?)?.toDouble() ?? 0;
                 final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
                 return Padding(
@@ -620,7 +623,7 @@ class _DoctorIncentiveCard extends StatelessWidget {
                     Expanded(flex: 5, child: Text('${p['productName'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5))),
                     Expanded(
                       flex: 2,
-                      child: Text('$q', textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                      child: Text(q, textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
                     ),
                     Expanded(
                       flex: 3,

@@ -618,12 +618,14 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                                     final inCart = _items.any((x) => x.productId == h.product.id);
                                     final e = h.latest;
                                     final qtyStr = '${e.qty}${e.free > 0 ? '+${e.free}' : ''}';
+                                    final netStrip = e.netPerUnit(fallbackGstPct: h.product.gstPct);
+                                    final netStripStr = netStrip == netStrip.roundToDouble() ? '${netStrip.toInt()}' : netStrip.toStringAsFixed(2);
                                     return ActionChip(
                                       visualDensity: VisualDensity.compact,
                                       backgroundColor: inCart ? AppColors.primarySoft : null,
                                       side: BorderSide(color: inCart ? AppColors.primary : AppColors.line),
                                       label: Text(
-                                        '${h.product.name} · $qtyStr @ ${inr(e.rate)} · ${fmtDateShort(e.date)}',
+                                        '${h.product.name} · $qtyStr @ ${inr(e.rate)} · ${fmtDateShort(e.date)}${netStrip > 0 ? ' · ₹$netStripStr Net' : ''}',
                                         style: TextStyle(
                                           fontSize: 11.5,
                                           fontWeight: FontWeight.w600,
@@ -1012,7 +1014,17 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Text(inr(it.amount), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(inr(it.amount), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+                    if (it.qty + it.free > 0 && it.amount > 0)
+                      Text(
+                        '₹${_fmtNum(it.amount / (it.qty + it.free))} Net',
+                        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: AppColors.primaryDeep),
+                      ),
+                  ],
+                ),
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
@@ -1029,25 +1041,32 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
                 runSpacing: 6,
                 children: [
                   for (final h in widget.history.take(5))
-                    ActionChip(
-                      visualDensity: VisualDensity.compact,
-                      avatar: const Icon(Icons.history_rounded, size: 14),
-                      label: Text('${fmtDateShort(h.date)} · ${h.qty}${h.free > 0 ? '+${h.free}' : ''} @ ₹${_fmtNum(h.rate)}', style: const TextStyle(fontSize: 11)),
-                      onPressed: () {
-                        widget.onFreeTouched();
-                        widget.onManualRate();
-                        _qtyCtrl.text = '${h.qty}';
-                        _freeCtrl.text = _freeText(h.free);
-                        if (h.rate > 0) _rateCtrl.text = _fmtNum(h.rate);
-                        widget.onChanged(it.copyWith(
-                          qty: h.qty,
-                          free: h.free,
-                          rate: h.rate > 0 ? h.rate : it.rate,
-                          customRate: h.rate > 0 ? true : it.customRate,
-                          ptrToNet: false,
-                        ));
-                      },
-                    ),
+                    () {
+                      final netStrip = h.netPerUnit(fallbackGstPct: it.gstPct);
+                      final netStripStr = _fmtNum(netStrip);
+                      return ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.history_rounded, size: 14),
+                        label: Text(
+                          '${fmtDateShort(h.date)} · ${h.qty}${h.free > 0 ? '+${h.free}' : ''} @ ₹${_fmtNum(h.rate)}${netStrip > 0 ? ' · ₹$netStripStr Net' : ''}',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        onPressed: () {
+                          widget.onFreeTouched();
+                          widget.onManualRate();
+                          _qtyCtrl.text = '${h.qty}';
+                          _freeCtrl.text = _freeText(h.free);
+                          if (h.rate > 0) _rateCtrl.text = _fmtNum(h.rate);
+                          widget.onChanged(it.copyWith(
+                            qty: h.qty,
+                            free: h.free,
+                            rate: h.rate > 0 ? h.rate : it.rate,
+                            customRate: h.rate > 0 ? true : it.customRate,
+                            ptrToNet: false,
+                          ));
+                        },
+                      );
+                    }(),
                 ],
               ),
             ],

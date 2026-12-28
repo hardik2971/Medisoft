@@ -140,6 +140,7 @@ export default function DrReward() {
   const [settleBookId, setSettleBookId] = useState("");
   const [settleRef, setSettleRef] = useState("");
   const [settleNote, setSettleNote] = useState("");
+  const [settleBillsReversed, setSettleBillsReversed] = useState(true);
   const [settleBusy, setSettleBusy] = useState(false);
   const [expandedDrIds, setExpandedDrIds] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
@@ -198,22 +199,42 @@ export default function DrReward() {
       ruleMap.set(k, Number(r.pct ?? r.commissionPct) || 0);
     });
 
+    const prodMap = new Map((productsQ.data ?? []).map((p) => [p.id, p]));
+    const itemTaxable = (it: Record<string, unknown>, sign: number) => {
+      const pid = String(it.productId ?? "");
+      const gstPct = Number(it.gstPct ?? prodMap.get(pid)?.gstPct) || 0;
+      let t = 0;
+      if (it.taxable != null) t = Number(it.taxable) || 0;
+      else if (it.gross != null) t = (Number(it.gross) || 0) - (Number(it.discount) || 0);
+      else if (it.gst != null) t = (Number(it.amount) || 0) - (Number(it.gst) || 0);
+      else {
+        const amt = Number(it.amount) || 0;
+        t = gstPct > 0 ? r2(amt / (1 + gstPct / 100)) : amt;
+      }
+      if (sign < 0 && t > 0) return -t;
+      return sign < 0 ? t : Math.abs(t) === t ? t : t;
+    };
     const earnedByDr = new Map<string, number>();
     (fyOrdersQ.data ?? []).forEach((o) => {
       if (o.status === "cancelled" || (!SOLD_STATUSES.has(String(o.status)) && !o.isReturn)) return;
-      const linked = partyToDrs.get(String(o.partyId));
-      if (!linked?.size) return;
+      const partyId = String(o.partyId ?? "");
       const sign = o.isReturn ? -1 : 1;
-      for (const drId of linked) {
-        const dr = drMap.get(drId);
-        if (!dr) continue;
-        let inc = 0;
-        for (const it of (o.items ?? []) as Array<Record<string, unknown>>) {
-          const lt = sign * (Number(it.taxable) || 0);
-          const pct = ruleMap.get(`${drId}|${o.partyId}|${it.productId}`) ?? (Number(dr.commissionPct) || 0);
-          inc += (lt * pct) / 100;
+      for (const it of (o.items ?? []) as Array<Record<string, unknown>>) {
+        const lineDrCode = String(it.drCode ?? "").trim();
+        const targets: string[] = [];
+        if (lineDrCode && drMap.has(lineDrCode)) targets.push(lineDrCode);
+        else {
+          const linked = partyToDrs.get(partyId);
+          if (linked?.size) targets.push(...linked);
         }
-        earnedByDr.set(drId, r2((earnedByDr.get(drId) ?? 0) + inc));
+        if (!targets.length) continue;
+        const lt = itemTaxable(it, sign);
+        for (const drId of targets) {
+          const dr = drMap.get(drId);
+          if (!dr) continue;
+          const pct = ruleMap.get(`${drId}|${partyId}|${String(it.productId ?? "")}`) ?? (Number(dr.commissionPct) || 0);
+          earnedByDr.set(drId, r2((earnedByDr.get(drId) ?? 0) + (lt * pct) / 100));
+        }
       }
     });
 
@@ -852,27 +873,56 @@ export default function DrReward() {
     });
     const defaultPct = Number(dr?.commissionPct) || 0;
 
+    const prodMap = new Map((productsQ.data ?? []).map((p) => [p.id, p]));
+    const partyMap = new Map((partiesQ.data ?? []).map((p) => [p.id, p]));
     const mMap = new Map<string, { monthKey: string; bills: number; sales: number; earned: number }>();
+    const billList: Array<{ orderId: string; billNo: string; dateMs: number; date: Parameters<typeof fmtDate>[0]; partyName: string; status: string; isReturn: boolean; taxable: number; reward: number }> = [];
     for (const o of fyOrdersQ.data ?? []) {
       if (o.status === "cancelled" || (!SOLD_STATUSES.has(String(o.status)) && !o.isReturn)) continue;
       const pid = String(o.partyId ?? "");
-      if (!drPartyIds.has(pid)) continue;
       const dt = toDate(o.billedAt ?? o.createdAt);
       const mk = String(o.monthKey || (dt ? iso(dt).slice(0, 7) : "")).slice(0, 7);
       if (!mk) continue;
       const sign = o.isReturn ? -1 : 1;
-      let ordSales = 0, ordEarned = 0;
+      let ordSales = 0, ordEarned = 0, matchedAny = drPartyIds.has(pid);
       for (const it of (o.items ?? []) as Array<Record<string, unknown>>) {
-        const lt = sign * (Number(it.taxable) || 0);
-        const pct = drRules.get(`${pid}|${String(it.productId ?? "")}`) ?? defaultPct;
+        const lineDrCode = String(it.drCode ?? "").trim();
+        const itemForThisDr = lineDrCode ? lineDrCode === drId : drPartyIds.has(pid);
+        if (!itemForThisDr) continue;
+        matchedAny = true;
+        const prodId = String(it.productId ?? "");
+        const gstPct = Number(it.gstPct ?? prodMap.get(prodId)?.gstPct) || 0;
+        let lt = 0;
+        if (it.taxable != null) lt = Number(it.taxable) || 0;
+        else if (it.gross != null) lt = (Number(it.gross) || 0) - (Number(it.discount) || 0);
+        else if (it.gst != null) lt = (Number(it.amount) || 0) - (Number(it.gst) || 0);
+        else {
+          const amt = Number(it.amount) || 0;
+          lt = gstPct > 0 ? r2(amt / (1 + gstPct / 100)) : amt;
+        }
+        if (o.isReturn && lt > 0) lt = -lt;
+        if (sign < 0 && lt > 0) lt = -lt;
+        const pct = drRules.get(`${pid}|${prodId}`) ?? defaultPct;
         ordSales += lt;
         ordEarned += (lt * pct) / 100;
       }
+      if (!matchedAny) continue;
       const cur = mMap.get(mk) ?? { monthKey: mk, bills: 0, sales: 0, earned: 0 };
       if (!o.isReturn) cur.bills += 1;
       cur.sales = r2(cur.sales + ordSales);
       cur.earned = r2(cur.earned + ordEarned);
       mMap.set(mk, cur);
+      billList.push({
+        orderId: o.id,
+        billNo: String(o.billNo || `#${o.orderNo ?? o.id.slice(0, 6)}`),
+        dateMs: dt?.getTime() ?? 0,
+        date: o.billedAt ?? o.createdAt,
+        partyName: String(partyMap.get(pid)?.name || o.partyName || pid),
+        status: o.isReturn ? "return" : String(o.status || "billed"),
+        isReturn: Boolean(o.isReturn),
+        taxable: r2(ordSales),
+        reward: r2(ordEarned),
+      });
     }
 
     const explicitByMonth = new Map<string, number>();
@@ -927,7 +977,14 @@ export default function DrReward() {
           pending: bal,
         };
       });
-    return { dr, ye, history, openingRow, monthRows: [...monthRowsChron].reverse() };
+    return {
+      dr,
+      ye,
+      history,
+      openingRow,
+      monthRows: [...monthRowsChron].reverse(),
+      bills: [...billList].sort((a, b) => b.dateMs - a.dateMs),
+    };
   };
 
   const renderMonthWiseTable = (
@@ -1027,7 +1084,7 @@ export default function DrReward() {
   const settleLedger = useMemo(() => {
     if (!settleDrId) return null;
     const periodRow = computed?.doctorRows.find((r) => r.drId === settleDrId);
-    const { dr, ye, history, openingRow, monthRows } = getDoctorMonthData(settleDrId);
+    const { dr, ye, history, openingRow, monthRows, bills } = getDoctorMonthData(settleDrId);
 
     return {
       drId: settleDrId,
@@ -1044,9 +1101,10 @@ export default function DrReward() {
       netPending: ye?.netPending ?? 0,
       openingRow,
       monthRows,
+      bills,
       history,
     };
-  }, [settleDrId, doctorsQ.data, partiesQ.data, rulesQ.data, fyOrdersQ.data, yearEndRows, computed, settlementsQ.data, selectedFy]);
+  }, [settleDrId, doctorsQ.data, partiesQ.data, productsQ.data, rulesQ.data, fyOrdersQ.data, yearEndRows, computed, settlementsQ.data, selectedFy]);
 
   const drCols: Column<DrSummaryRow>[] = [
     {
@@ -1203,6 +1261,13 @@ export default function DrReward() {
         subtitle="Final doctor commission calculated on Without-Tax (pre-GST) sales across all linked parties"
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="btn-ghost py-1.5 text-xs"
+              onClick={() => { setFrom(selectedFy.startKey); setTo(selectedFy.endKey); }}
+            >
+              Full FY ({selectedFy.label})
+            </button>
             <button
               type="button"
               className="btn-ghost py-1.5 text-xs"
@@ -1794,6 +1859,63 @@ export default function DrReward() {
                 (mk, amt) => { setSettleMonth(mk); setSettleAmt(String(amt)); },
                 settleMonth,
                 settleLedger.openingRow,
+              )}
+            </div>
+
+            <div>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h4 className="text-xs font-extrabold tracking-wide text-muted uppercase">
+                  All FY Bills &amp; Returns ({settleLedger.bills.length})
+                </h4>
+                {settleLedger.bills.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setSettleBillsReversed((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-line bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    <RotateCcw className="size-3" />
+                    {settleBillsReversed ? "Oldest first (FIFO)" : "Newest first"}
+                  </button>
+                )}
+              </div>
+              {settleLedger.bills.length > 0 ? (() => {
+                const orderedBills = settleBillsReversed ? [...settleLedger.bills].reverse() : settleLedger.bills;
+                return (
+                  <div className="max-h-64 overflow-y-auto rounded-xl border border-line bg-white">
+                    <table className="w-full text-xs">
+                      <thead className="sticky top-0 bg-slate-50">
+                        <tr>
+                          <th className="px-3 py-2 text-left">Bill / Date</th>
+                          <th className="px-3 py-2 text-left">Party</th>
+                          <th className="px-3 py-2 text-right">Taxable</th>
+                          <th className="px-3 py-2 text-right">Reward</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line">
+                        {orderedBills.map((b) => (
+                          <tr key={b.orderId} className={b.isReturn ? "bg-rose-50/40" : undefined}>
+                            <td className="px-3 py-1.5 whitespace-nowrap">
+                              <span className="font-bold text-brand-700">{b.billNo}</span>
+                              <div className="text-[10.5px] text-muted">{fmtDate(b.date)}</div>
+                            </td>
+                            <td className="px-3 py-1.5">
+                              <div className="max-w-44 truncate font-semibold text-ink">{b.partyName}</div>
+                              {b.isReturn && <Badge color="red">Return</Badge>}
+                            </td>
+                            <td className="px-3 py-1.5 text-right tabular-nums">{inr(b.taxable)}</td>
+                            <td className={clsx("px-3 py-1.5 text-right font-extrabold tabular-nums", b.reward >= 0 ? "text-emerald-700" : "text-rose-600")}>
+                              {inr(b.reward)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })() : (
+                <div className="rounded-xl border border-dashed border-line p-3 text-center text-xs text-muted">
+                  No bills recorded for linked parties in {selectedFy.label}.
+                </div>
               )}
             </div>
 

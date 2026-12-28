@@ -15,11 +15,14 @@ import { fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, monthLabel, num } from 
 import { ALL_NAV } from "../nav";
 
 type NV = { name: string; value: number };
+interface MrPerfRow { mrName: string; sales: number; returns: number; netSales: number; receipts: number; invoices: number; outstanding?: number; collectionPct: number }
 interface Dash {
   kpis: Record<string, number>;
   monthly: { month: string; sales: number; receipts: number; invoices: number }[];
   daily: { day: string; sales: number }[];
-  salesmen: NV[]; areas: NV[]; products: (NV & { qty: number })[]; outstandingBySalesman: NV[]; weekday: NV[]; categories: NV[];
+  salesmen: NV[]; areas: NV[]; products: (NV & { qty: number })[]; outstandingBySalesman: (NV & { parties?: number })[]; weekday: NV[]; categories: NV[];
+  mrMonthly?: { months: string[]; byMonth: Record<string, MrPerfRow[]> };
+  mrYearly?: MrPerfRow[];
   lowStock: (NV & { company: string })[]; topDue: (NV & { area: string; mr: string })[];
   recent: { id: string; no: string; party: string; mr: string; total: number; status: string; date: string }[];
   databases: { id: string; name: string; tables: number; rows: number }[];
@@ -38,6 +41,7 @@ export default function Dashboard() {
   const [partyTally, setPartyTally] = useState<{ openingBalance: number; journalAdjustment: number; creditAdvance: number } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [mrMonth, setMrMonth] = useState<string>("");
   const nav = useNavigate();
 
   const load = useCallback(async (force = false) => {
@@ -46,6 +50,9 @@ export default function Dashboard() {
     try {
       const dash = await api<Dash>("getAdminDashboard", { force });
       setD(dash);
+      if (dash.mrMonthly?.months?.length) {
+        setMrMonth((cur) => (cur && dash.mrMonthly!.months.includes(cur) ? cur : dash.mrMonthly!.months[0]));
+      }
       if (dash.kpis?.openingBalance === undefined) {
         const snap = await getDocs(collection(db, "parties"));
         let openingBalance = 0, journalAdjustment = 0, creditAdvance = 0;
@@ -289,31 +296,220 @@ export default function Dashboard() {
           </ChartCard>
 
           <div className="grid gap-4 lg:grid-cols-2">
+            <ChartCard
+              title="MR Sale & Payment Receive — Month-wise"
+              subtitle={mrMonth ? `${monthLabel(mrMonth)} · Net sale & payment collection` : "Select month"}
+              delay={0.08}
+              action={
+                !!d.mrMonthly?.months?.length && (
+                  <select
+                    aria-label="Select month for MR summary"
+                    value={mrMonth || d.mrMonthly.months[0]}
+                    onChange={(e) => setMrMonth(e.target.value)}
+                    className="input h-8 w-auto bg-white py-1 text-xs font-bold"
+                  >
+                    {d.mrMonthly.months.map((m) => (
+                      <option key={m} value={m}>{monthLabel(m)}</option>
+                    ))}
+                  </select>
+                )
+              }
+            >
+              {(() => {
+                const activeMk = mrMonth || d.mrMonthly?.months?.[0] || "";
+                const mRows = (activeMk && d.mrMonthly?.byMonth?.[activeMk]) || [];
+                const totSale = mRows.reduce((s, r) => s + r.netSales, 0);
+                const totRec = mRows.reduce((s, r) => s + r.receipts, 0);
+                const totBills = mRows.reduce((s, r) => s + r.invoices, 0);
+                const totPct = totSale > 0 ? Math.round((totRec / totSale) * 100) : 0;
+                return (
+                  <div className="max-h-80 overflow-auto rounded-xl border border-line bg-white">
+                    <table className="w-full text-xs">
+                      <thead className="sticky top-0 bg-slate-50 text-[11px] text-muted">
+                        <tr>
+                          <th className="px-3 py-2 text-left font-bold">Salesman (MR)</th>
+                          <th className="px-2 py-2 text-right font-bold">Bills</th>
+                          <th className="px-3 py-2 text-right font-bold">Net Sale</th>
+                          <th className="px-3 py-2 text-right font-bold">Payment Receive</th>
+                          <th className="px-3 py-2 text-right font-bold">Coll %</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {mRows.length === 0 ? (
+                          <tr><td colSpan={5} className="px-3 py-6 text-center text-muted">No MR sales or receipts in this month</td></tr>
+                        ) : mRows.map((r) => (
+                          <tr key={r.mrName} className="hover:bg-slate-50/70">
+                            <td className="px-3 py-2 font-semibold text-ink">{r.mrName}</td>
+                            <td className="px-2 py-2 text-right text-muted tabular-nums">{num(r.invoices)}</td>
+                            <td className="px-3 py-2 text-right font-bold text-ink tabular-nums">{inrShort(r.netSales)}</td>
+                            <td className="px-3 py-2 text-right font-bold text-emerald-700 tabular-nums">{inrShort(r.receipts)}</td>
+                            <td className="px-3 py-2 text-right font-semibold text-sky-700 tabular-nums">{r.collectionPct}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      {mRows.length > 0 && (
+                        <tfoot className="border-t border-line bg-slate-50 font-extrabold text-ink">
+                          <tr>
+                            <td className="px-3 py-2">Total ({mRows.length} MRs)</td>
+                            <td className="px-2 py-2 text-right tabular-nums">{num(totBills)}</td>
+                            <td className="px-3 py-2 text-right tabular-nums">{inrShort(totSale)}</td>
+                            <td className="px-3 py-2 text-right text-emerald-700 tabular-nums">{inrShort(totRec)}</td>
+                            <td className="px-3 py-2 text-right text-sky-700 tabular-nums">{totPct}%</td>
+                          </tr>
+                        </tfoot>
+                      )}
+                    </table>
+                  </div>
+                );
+              })()}
+            </ChartCard>
+
+            <ChartCard title="MR Sale & Payment Receive — Year-wise (FY)" subtitle="Full FY sales, receipts & outstanding per salesman" delay={0.12}>
+              {(() => {
+                const yRows = d.mrYearly ?? [];
+                const totSale = yRows.reduce((s, r) => s + r.netSales, 0);
+                const totRec = yRows.reduce((s, r) => s + r.receipts, 0);
+                const totOs = yRows.reduce((s, r) => s + (r.outstanding ?? 0), 0);
+                const totBills = yRows.reduce((s, r) => s + r.invoices, 0);
+                const totPct = totSale > 0 ? Math.round((totRec / totSale) * 100) : 0;
+                return (
+                  <div className="max-h-80 overflow-auto rounded-xl border border-line bg-white">
+                    <table className="w-full text-xs">
+                      <thead className="sticky top-0 bg-slate-50 text-[11px] text-muted">
+                        <tr>
+                          <th className="px-3 py-2 text-left font-bold">Salesman (MR)</th>
+                          <th className="px-2 py-2 text-right font-bold">Bills</th>
+                          <th className="px-2.5 py-2 text-right font-bold">FY Sale</th>
+                          <th className="px-2.5 py-2 text-right font-bold">Payment Receive</th>
+                          <th className="px-2 py-2 text-right font-bold">Coll %</th>
+                          <th className="px-3 py-2 text-right font-bold">Outstanding</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {yRows.length === 0 ? (
+                          <tr><td colSpan={6} className="px-3 py-6 text-center text-muted">No FY salesman data yet</td></tr>
+                        ) : yRows.map((r) => (
+                          <tr key={r.mrName} className="hover:bg-slate-50/70">
+                            <td className="px-3 py-2 font-semibold text-ink">{r.mrName}</td>
+                            <td className="px-2 py-2 text-right text-muted tabular-nums">{num(r.invoices)}</td>
+                            <td className="px-2.5 py-2 text-right font-bold text-ink tabular-nums">{inrShort(r.netSales)}</td>
+                            <td className="px-2.5 py-2 text-right font-bold text-emerald-700 tabular-nums">{inrShort(r.receipts)}</td>
+                            <td className="px-2 py-2 text-right font-semibold text-sky-700 tabular-nums">{r.collectionPct}%</td>
+                            <td className="px-3 py-2 text-right font-bold text-rose-600 tabular-nums">{inrShort(r.outstanding ?? 0)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      {yRows.length > 0 && (
+                        <tfoot className="border-t border-line bg-slate-50 font-extrabold text-ink">
+                          <tr>
+                            <td className="px-3 py-2">Total ({yRows.length} MRs)</td>
+                            <td className="px-2 py-2 text-right tabular-nums">{num(totBills)}</td>
+                            <td className="px-2.5 py-2 text-right tabular-nums">{inrShort(totSale)}</td>
+                            <td className="px-2.5 py-2 text-right text-emerald-700 tabular-nums">{inrShort(totRec)}</td>
+                            <td className="px-2 py-2 text-right text-sky-700 tabular-nums">{totPct}%</td>
+                            <td className="px-3 py-2 text-right text-rose-600 tabular-nums">{inrShort(totOs)}</td>
+                          </tr>
+                        </tfoot>
+                      )}
+                    </table>
+                  </div>
+                );
+              })()}
+            </ChartCard>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
             <ChartCard title="Salesman performance" subtitle="Sales this FY" delay={0.1}>
-              <ResponsiveContainer width="100%" height={Math.max(240, d.salesmen.length * 34)}>
-                <BarChart data={d.salesmen} layout="vertical" margin={{ left: 10, right: 20 }}>
-                  <CartesianGrid strokeDasharray="4 4" stroke="#eef2f7" horizontal={false} />
-                  <XAxis type="number" tickFormatter={money} tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} />
-                  <YAxis type="category" dataKey="name" width={90} tick={{ fontSize: 12, fill: "#334155", fontWeight: 600 }} axisLine={false} tickLine={false} />
-                  <Tooltip {...tip} formatter={(v) => inr(v as number)} />
-                  <Bar dataKey="value" name="Sales" radius={[0, 8, 8, 0]} animationDuration={1300}>
-                    {d.salesmen.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} />)}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
+              {(() => {
+                const totSales = d.salesmen.reduce((s, x) => s + x.value, 0);
+                return (
+                  <div className="max-h-80 overflow-auto rounded-xl border border-line bg-white">
+                    <table className="w-full text-xs">
+                      <thead className="sticky top-0 bg-slate-50 text-[11px] text-muted">
+                        <tr>
+                          <th className="px-3 py-2 text-left font-bold">#</th>
+                          <th className="px-3 py-2 text-left font-bold">Salesman</th>
+                          <th className="px-3 py-2 text-right font-bold">Share</th>
+                          <th className="px-3 py-2 text-right font-bold">FY Sales</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {d.salesmen.length === 0 ? (
+                          <tr><td colSpan={4} className="px-3 py-6 text-center text-muted">No salesman sales yet</td></tr>
+                        ) : d.salesmen.map((r, i) => {
+                          const share = totSales > 0 ? Math.round((r.value / totSales) * 100) : 0;
+                          return (
+                            <tr key={r.name} className="hover:bg-slate-50/70">
+                              <td className="px-3 py-2 font-bold text-slate-400 tabular-nums">{i + 1}</td>
+                              <td className="px-3 py-2 font-semibold text-ink">{r.name}</td>
+                              <td className="px-3 py-2 text-right text-muted tabular-nums">{share}%</td>
+                              <td className="px-3 py-2 text-right font-bold text-emerald-700 tabular-nums">{inrShort(r.value)}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                      {d.salesmen.length > 0 && (
+                        <tfoot className="border-t border-line bg-slate-50 font-extrabold text-ink">
+                          <tr>
+                            <td colSpan={2} className="px-3 py-2">Total ({d.salesmen.length} MRs)</td>
+                            <td className="px-3 py-2 text-right tabular-nums">100%</td>
+                            <td className="px-3 py-2 text-right text-emerald-700 tabular-nums">{inrShort(totSales)}</td>
+                          </tr>
+                        </tfoot>
+                      )}
+                    </table>
+                  </div>
+                );
+              })()}
             </ChartCard>
 
             <ChartCard title="Outstanding by salesman" subtitle={`${inrShort(k.outstanding)} across ${num(k.dueParties)} parties`} delay={0.15}
               action={<Link to="/outstanding" className="text-xs font-bold text-brand-600 hover:underline">Details →</Link>}>
-              <ResponsiveContainer width="100%" height={300}>
-                <PieChart>
-                  <Pie data={d.outstandingBySalesman} dataKey="value" nameKey="name" innerRadius={70} outerRadius={115} paddingAngle={2} animationDuration={1400}>
-                    {d.outstandingBySalesman.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} stroke="white" strokeWidth={2} />)}
-                  </Pie>
-                  <Tooltip {...tip} formatter={(v) => inr(v as number)} />
-                  <Legend layout="vertical" align="right" verticalAlign="middle" iconType="circle" wrapperStyle={{ fontSize: 12 }} />
-                </PieChart>
-              </ResponsiveContainer>
+              {(() => {
+                const totOs = d.outstandingBySalesman.reduce((s, x) => s + x.value, 0);
+                const totDueP = d.outstandingBySalesman.reduce((s, x) => s + (x.parties ?? 0), 0);
+                return (
+                  <div className="max-h-80 overflow-auto rounded-xl border border-line bg-white">
+                    <table className="w-full text-xs">
+                      <thead className="sticky top-0 bg-slate-50 text-[11px] text-muted">
+                        <tr>
+                          <th className="px-3 py-2 text-left font-bold">#</th>
+                          <th className="px-3 py-2 text-left font-bold">Salesman</th>
+                          <th className="px-2 py-2 text-right font-bold">Parties</th>
+                          <th className="px-2 py-2 text-right font-bold">Share</th>
+                          <th className="px-3 py-2 text-right font-bold">Outstanding</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {d.outstandingBySalesman.length === 0 ? (
+                          <tr><td colSpan={5} className="px-3 py-6 text-center text-muted">No pending outstanding</td></tr>
+                        ) : d.outstandingBySalesman.map((r, i) => {
+                          const share = totOs > 0 ? Math.round((r.value / totOs) * 100) : 0;
+                          return (
+                            <tr key={r.name} className="hover:bg-slate-50/70">
+                              <td className="px-3 py-2 font-bold text-slate-400 tabular-nums">{i + 1}</td>
+                              <td className="px-3 py-2 font-semibold text-ink">{r.name}</td>
+                              <td className="px-2 py-2 text-right text-muted tabular-nums">{r.parties ?? "—"}</td>
+                              <td className="px-2 py-2 text-right text-muted tabular-nums">{share}%</td>
+                              <td className="px-3 py-2 text-right font-bold text-rose-600 tabular-nums">{inrShort(r.value)}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                      {d.outstandingBySalesman.length > 0 && (
+                        <tfoot className="border-t border-line bg-slate-50 font-extrabold text-ink">
+                          <tr>
+                            <td colSpan={2} className="px-3 py-2">Total ({d.outstandingBySalesman.length} MRs)</td>
+                            <td className="px-2 py-2 text-right tabular-nums">{totDueP > 0 ? num(totDueP) : num(k.dueParties)}</td>
+                            <td className="px-2 py-2 text-right tabular-nums">100%</td>
+                            <td className="px-3 py-2 text-right text-rose-600 tabular-nums">{inrShort(totOs)}</td>
+                          </tr>
+                        </tfoot>
+                      )}
+                    </table>
+                  </div>
+                );
+              })()}
             </ChartCard>
           </div>
 

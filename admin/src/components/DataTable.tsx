@@ -33,11 +33,18 @@ interface Props<T> {
   onToggleSelectAll?: (visibleRows: T[], checked: boolean) => void;
   isSelectable?: (row: T) => boolean;
   renderExpanded?: (row: T) => ReactNode;
+  search?: string;
+  onSearchChange?: (q: string) => void;
 }
 
 /** Client-side table: instant search across all columns, sort, paging, CSV export. */
-export function DataTable<T extends Record<string, any>>({ rows, columns, onRowClick, onRowDoubleClick, onRowEnter, pageSize = 25, searchPlaceholder = "Search…", exportName, toolbar, initialSort, footer, selectedIds, onToggleSelect, onToggleSelectAll, isSelectable, renderExpanded }: Props<T>) {
-  const [q, setQ] = useState("");
+export function DataTable<T extends Record<string, any>>({ rows, columns, onRowClick, onRowDoubleClick, onRowEnter, pageSize = 25, searchPlaceholder = "Search…", exportName, toolbar, initialSort, footer, selectedIds, onToggleSelect, onToggleSelectAll, isSelectable, renderExpanded, search, onSearchChange }: Props<T>) {
+  const [innerQ, setInnerQ] = useState("");
+  const q = search !== undefined ? search : innerQ;
+  const setQ = (next: string) => {
+    if (onSearchChange) onSearchChange(next);
+    if (search === undefined) setInnerQ(next);
+  };
   const [sort, setSort] = useState(initialSort ?? null);
   const [page, setPage] = useState(0);
   const [activeRow, setActiveRow] = useState(-1);

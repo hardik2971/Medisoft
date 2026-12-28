@@ -121,6 +121,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
   String _ledgerFilter = 'all'; // 'all', 'dr', 'medical'
   String? _selectedFyCode;
   bool _showPrevFyHistory = false;
+  bool _reverseBills = false;
   final Set<String> _expandedIncBills = {};
 
   @override
@@ -2316,8 +2317,42 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
           ),
         ],
         SliverToBoxAdapter(
-          child: SectionHeader(
-            'Bill-wise Compensation (${summary.bills.length})',
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Bill-wise Compensation (${summary.bills.length})',
+                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                  ),
+                ),
+                if (summary.bills.length > 1)
+                  InkWell(
+                    onTap: () => setState(() => _reverseBills = !_reverseBills),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceHigh,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppColors.line),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.swap_vert_rounded, size: 14, color: AppColors.primaryDeep),
+                          const SizedBox(width: 4),
+                          Text(
+                            _reverseBills ? 'Oldest first' : 'Newest first',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.primaryDeep),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
         if (summary.bills.isEmpty)
@@ -2419,7 +2454,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                           ),
                         ],
                       ),
-                      for (final (idx, b) in summary.bills.indexed) ...[
+                      for (final (idx, b) in (_reverseBills ? summary.bills.reversed.toList() : summary.bills).indexed) ...[
                         () {
                           final expanded = _expandedIncBills.contains(
                             b.order.id,
@@ -3103,6 +3138,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
       MaterialPageRoute<double>(
         builder: (_) => SettleIncentiveScreen(
           doctor: d,
+          pendingBills: summary.bills,
           netPayable: summary.signedNetPending,
           totalEarned: summary.totalEarned,
           totalAdvanceCut: summary.totalAdvanceCut,

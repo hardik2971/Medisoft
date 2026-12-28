@@ -57,6 +57,7 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
   String _mode = 'Cash';
   String? _accountBookId;
   bool _busy = false;
+  bool _reverseBills = true;
 
   static const _modes = [
     ('Cash', 'Cash'),
@@ -611,6 +612,101 @@ class _SettleIncentiveScreenState extends ConsumerState<SettleIncentiveScreen> {
                                   ),
                                 ],
                               ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          if (widget.pendingBills.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            GlassCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'BILLS IN INCENTIVE (${widget.pendingBills.length})',
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted, letterSpacing: 0.6),
+                        ),
+                      ),
+                      if (widget.pendingBills.length > 1)
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            minimumSize: Size.zero,
+                          ),
+                          onPressed: () => setState(() => _reverseBills = !_reverseBills),
+                          icon: const Icon(Icons.swap_vert_rounded, size: 15),
+                          label: Text(
+                            _reverseBills ? 'Oldest first' : 'Newest first',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(color: AppColors.surfaceHigh, borderRadius: BorderRadius.circular(8)),
+                    child: const Row(
+                      children: [
+                        Expanded(flex: 4, child: Text('Bill / Date', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
+                        Expanded(flex: 3, child: Text('Earned', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
+                        Expanded(flex: 3, child: Text('Balance', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
+                      ],
+                    ),
+                  ),
+                  for (final b in (_reverseBills ? widget.pendingBills.reversed.toList() : widget.pendingBills))
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.line, width: 0.6))),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            flex: 4,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  b.order.billNo.isNotEmpty ? b.order.billNo : '#${b.order.orderNo}',
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep),
+                                ),
+                                Text(
+                                  '${fmtDateShort(b.date)} · ${b.order.partyName}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Expanded(
+                            flex: 3,
+                            child: Text(
+                              inr(b.earned),
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()]),
+                            ),
+                          ),
+                          Expanded(
+                            flex: 3,
+                            child: Text(
+                              b.isSettled ? 'Settled' : inr(b.netPayable),
+                              textAlign: TextAlign.right,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                color: b.isSettled ? AppColors.primaryDeep : AppColors.danger,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
                             ),
                           ),
                         ],

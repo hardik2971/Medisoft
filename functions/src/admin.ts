@@ -32,6 +32,8 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
   ]);
 
   const orders = ordersS.docs.map((d) => d.data()).filter((o) => o.status !== "cancelled");
+  const partyById = new Map(partiesS.docs.map((d) => [d.id, d.data()]));
+  const adminUids = new Set(usersS.docs.filter((u) => u.data().role === "admin").map((u) => u.id));
   const parties = partiesS.docs.map((d) => d.data()).filter((p) => p.active !== false);
   const products = productsS.docs.map((d) => d.data());
   const today = istDayKey(new Date());
@@ -42,6 +44,31 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
   const byMr = new Map<string, number>(), byArea = new Map<string, number>(), byProduct = new Map<string, number>(), byProductQty = new Map<string, number>();
   const byWeekday = new Map<string, number>();
   const byDay = new Map<string, number>();
+  type MrPerfAcc = { sales: number; returns: number; netSales: number; receipts: number; invoices: number };
+  const mrYearAcc = new Map<string, MrPerfAcc & { outstanding: number }>();
+  const mrMonthAcc = new Map<string, Map<string, MrPerfAcc>>();
+  const ensureMrYear = (name: string) => {
+    let cur = mrYearAcc.get(name);
+    if (!cur) {
+      cur = { sales: 0, returns: 0, netSales: 0, receipts: 0, invoices: 0, outstanding: 0 };
+      mrYearAcc.set(name, cur);
+    }
+    return cur;
+  };
+  const ensureMrMonth = (mk: string, name: string) => {
+    let mm = mrMonthAcc.get(mk);
+    if (!mm) {
+      mm = new Map<string, MrPerfAcc>();
+      mrMonthAcc.set(mk, mm);
+    }
+    let cur = mm.get(name);
+    if (!cur) {
+      cur = { sales: 0, returns: 0, netSales: 0, receipts: 0, invoices: 0 };
+      mm.set(name, cur);
+    }
+    return cur;
+  };
+
   let fySales = 0, monthSales = 0, todaySales = 0, returns = 0, invoices = 0, pending = 0;
   for (const o of orders) {
     if (o.status === "pending" && !o.isReturn) {
@@ -50,6 +77,8 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
     }
     const t = num(o.total);
     const mk = str(o.monthKey), dk = str(o.dateKey);
+    const party = o.partyId ? partyById.get(str(o.partyId)) : undefined;
+    const mrLabel = str(party?.mrName) || str(o.mrName) || "Unassigned";
     fySales += t;
     if (o.isReturn) returns += -t; else invoices++;
     if (mk === month) monthSales += t;
@@ -57,8 +86,26 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
     inc(byMonth, mk, t);
     if (!o.isReturn) inc(byMonthCount, mk, 1);
     inc(byDay, dk, t);
-    inc(byMr, str(o.mrName) || "Unassigned", t);
+    inc(byMr, mrLabel, t);
     inc(byArea, str(o.areaName) || "Unassigned", t);
+
+    const yrRow = ensureMrYear(mrLabel);
+    yrRow.netSales += t;
+    if (o.isReturn) yrRow.returns += -t;
+    else {
+      yrRow.sales += t;
+      yrRow.invoices += 1;
+    }
+    if (mk) {
+      const mRow = ensureMrMonth(mk, mrLabel);
+      mRow.netSales += t;
+      if (o.isReturn) mRow.returns += -t;
+      else {
+        mRow.sales += t;
+        mRow.invoices += 1;
+      }
+    }
+
     if (dk) inc(byWeekday, ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(dk + "T00:00:00Z").getUTCDay()], t);
     for (const it of (o.items ?? []) as Array<Record<string, unknown>>) {
       inc(byProduct, str(it.productName), num(it.amount));
@@ -67,6 +114,7 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
   }
 
   const outByMr = new Map<string, number>();
+  const duePartiesByMr = new Map<string, number>();
   let outstanding = 0, dueParties = 0, creditAdvance = 0, openingBalance = 0, journalAdjustment = 0;
   for (const d of partiesS.docs) {
     const p = d.data();
@@ -74,10 +122,13 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
     journalAdjustment += num(p.journalAdjustment);
     if (p.active === false) continue;
     const o = num(p.outstanding);
+    const pMr = str(p.mrName) || "Unassigned";
     if (o > 0) {
       outstanding += o;
       dueParties++;
-      inc(outByMr, str(p.mrName) || "Unassigned", o);
+      inc(outByMr, pMr, o);
+      inc(duePartiesByMr, pMr, 1);
+      ensureMrYear(pMr).outstanding += o;
     } else if (o < 0) {
       creditAdvance += -o;
     }
@@ -89,9 +140,47 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
   let receipts = 0;
   for (const d of paymentsS.docs) {
     const p = d.data();
-    receipts += num(p.amount);
+    if (p.approval === "rejected") continue;
+    const amt = num(p.amount);
+    receipts += amt;
     const dt = p.date?.toDate?.();
-    if (dt) inc(receiptsByMonth, istDayKey(dt).slice(0, 7), num(p.amount));
+    const mk = dt ? istDayKey(dt).slice(0, 7) : str(p.monthKey);
+    if (mk) inc(receiptsByMonth, mk, amt);
+    const party = p.partyId ? partyById.get(str(p.partyId)) : undefined;
+    const payMr = (party && str(party.mrName)) || (!adminUids.has(str(p.mrId)) ? str(p.mrName) : "") || str(p.mrName) || "Unassigned";
+    ensureMrYear(payMr).receipts += amt;
+    if (mk) ensureMrMonth(mk, payMr).receipts += amt;
+  }
+
+  const mrYearly = [...mrYearAcc.entries()]
+    .map(([mrName, v]) => ({
+      mrName,
+      sales: round2(v.sales),
+      returns: round2(v.returns),
+      netSales: round2(v.netSales),
+      receipts: round2(v.receipts),
+      invoices: v.invoices,
+      outstanding: round2(v.outstanding),
+      collectionPct: v.netSales > 0 ? Math.round((v.receipts / v.netSales) * 100) : 0,
+    }))
+    .filter((r) => r.netSales !== 0 || r.receipts !== 0 || r.outstanding !== 0)
+    .sort((a, b) => b.netSales - a.netSales || b.receipts - a.receipts);
+
+  const mrMonthsSorted = [...mrMonthAcc.keys()].filter(Boolean).sort((a, b) => b.localeCompare(a)).slice(0, 12);
+  const mrByMonth: Record<string, Array<{ mrName: string; sales: number; returns: number; netSales: number; receipts: number; invoices: number; collectionPct: number }>> = {};
+  for (const mk of mrMonthsSorted) {
+    mrByMonth[mk] = [...(mrMonthAcc.get(mk)?.entries() ?? [])]
+      .map(([mrName, v]) => ({
+        mrName,
+        sales: round2(v.sales),
+        returns: round2(v.returns),
+        netSales: round2(v.netSales),
+        receipts: round2(v.receipts),
+        invoices: v.invoices,
+        collectionPct: v.netSales > 0 ? Math.round((v.receipts / v.netSales) * 100) : 0,
+      }))
+      .filter((r) => r.netSales !== 0 || r.receipts !== 0)
+      .sort((a, b) => b.netSales - a.netSales || b.receipts - a.receipts);
   }
 
   const top = (m: Map<string, number>, n: number) => [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([name, value]) => ({ name, value: round2(value) }));
@@ -153,9 +242,11 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
     monthly: months.map((m) => ({ month: m, sales: round2(byMonth.get(m) ?? 0), receipts: round2(receiptsByMonth.get(m) ?? 0), invoices: byMonthCount.get(m) ?? 0 })),
     daily: days.map((d) => ({ day: d, sales: round2(byDay.get(d) ?? 0) })),
     salesmen: top(byMr, 12),
+    mrMonthly: { months: mrMonthsSorted, byMonth: mrByMonth },
+    mrYearly,
     areas: top(byArea, 10),
     products: top(byProduct, 10).map((p) => ({ ...p, qty: byProductQty.get(p.name) ?? 0 })),
-    outstandingBySalesman: top(outByMr, 12),
+    outstandingBySalesman: top(outByMr, 20).map((x) => ({ ...x, parties: duePartiesByMr.get(x.name) ?? 0 })),
     weekday: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => ({ name: d, value: round2(byWeekday.get(d) ?? 0) })),
     categories: top(categories, 12),
     lowStock,

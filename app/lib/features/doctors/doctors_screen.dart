@@ -67,7 +67,11 @@ class _DoctorsScreenState extends ConsumerState<DoctorsScreen> {
       return due;
     }
 
-    final allDocs = doctors.valueOrNull ?? const <Doctor>[];
+    final allRawDocs = doctors.valueOrNull ?? const <Doctor>[];
+    final isScopedMr = me != null && !me.canSeeAll;
+    bool canSeeDoctor(Doctor d) =>
+        !isScopedMr || (sc ?? const SaleControls()).isDoctorAssigned(d, me, parties);
+    final allDocs = allRawDocs.where(canSeeDoctor).toList();
     final withDueCount = allDocs.where((d) => duePartiesFor(d).isNotEmpty).length;
 
     return PremiumPage(
@@ -124,6 +128,7 @@ class _DoctorsScreenState extends ConsumerState<DoctorsScreen> {
           },
           builder: (all) {
             final list = all.where((d) {
+              if (!canSeeDoctor(d)) return false;
               if (_callTodayOnly && !d.isCallDueToday) return false;
               if (_withDueOnly && duePartiesFor(d).isEmpty) return false;
               if (_areaId != null && d.areaId != _areaId) return false;

@@ -304,7 +304,7 @@ export const placeOrder = onCall(async (req) => {
     const mrBlockedCos = new Set<string>(Array.isArray(mrRule.blockedCompanies) ? mrRule.blockedCompanies.map((c: unknown) => str(c).toLowerCase()) : []);
     const mrAllowedCos = new Set<string>(Array.isArray(mrRule.allowedCompanies) ? mrRule.allowedCompanies.map((c: unknown) => str(c).toLowerCase()) : []);
 
-    const salePriceChanges: Array<{ productId: string; productName: string; oldRate: number; newRate: number }> = [];
+    const salePriceChanges: Array<{ productId: string; productName: string; oldRate: number; prevRate: number; stdRate: number; newRate: number; comparedWith: "previous" | "standard" }> = [];
     const lines = items.map((it) => {
       const pid = str(it.productId);
       const p = prods.get(pid);
@@ -343,6 +343,8 @@ export const placeOrder = onCall(async (req) => {
         : Math.max(0, Math.floor(num(it.free)), schemeBuy > 0 ? Math.floor(qty / schemeBuy) * schemeFree : 0);
       const discPct = Math.min(100, Math.max(0, num(it.discPct)));
       let rate: number;
+      const ownLast = num(((histByProd.get(pid)?.entries as Array<Record<string, unknown>> | undefined)?.[0])?.rate);
+      const prevPartyRate = round2(ownLast > 0 ? ownLast : (sibBestRateByProd.get(pid) ?? 0));
       if (isPtrToNet) {
         if (schemeBuy > 0 && batchPtr > 0) {
           rate = round2((batchPtr * schemeBuy) / (schemeBuy + schemeFree));
@@ -356,16 +358,23 @@ export const placeOrder = onCall(async (req) => {
         if (typed > 0) {
           rate = round2(typed);
         } else {
-          const ownLast = num(((histByProd.get(pid)?.entries as Array<Record<string, unknown>> | undefined)?.[0])?.rate);
-          const lastRate = ownLast > 0 ? ownLast : (sibBestRateByProd.get(pid) ?? 0);
           const mrp = validBatch ? (num(validBatch.mrp) || num(p.mrp)) : num(p.mrp);
-          rate = lastRate > 0 ? round2(lastRate) : round2(mrp);
+          rate = prevPartyRate > 0 ? round2(prevPartyRate) : round2(mrp);
         }
       } else {
         rate = baseStandardRate;
       }
-      if (useCustom && baseStandardRate > 0 && Math.abs(rate - baseStandardRate) > 0.01) {
-        salePriceChanges.push({ productId: pid, productName: str(p.name), oldRate: baseStandardRate, newRate: rate });
+      const compareBase = prevPartyRate > 0 ? prevPartyRate : baseStandardRate;
+      if (compareBase > 0 && Math.abs(rate - compareBase) > 0.01 && (prevPartyRate > 0 || useCustom)) {
+        salePriceChanges.push({
+          productId: pid,
+          productName: str(p.name),
+          oldRate: compareBase,
+          prevRate: prevPartyRate,
+          stdRate: baseStandardRate,
+          newRate: rate,
+          comparedWith: prevPartyRate > 0 ? "previous" : "standard",
+        });
       }
       const blockBelowMargin = sc.blockBelowMargin !== false;
       const minMarginPct = Math.max(0, num(sc.minMarginPct, 0));
@@ -403,12 +412,6 @@ export const placeOrder = onCall(async (req) => {
       };
     });
 
-    const gross = round2(lines.reduce((s, l) => s + l.gross, 0));
-    const discount = round2(lines.reduce((s, l) => s + l.discount, 0));
-    const gst = round2(lines.reduce((s, l) => s + l.gst, 0));
-    const rawTotal = round2(lines.reduce((s, l) => s + l.amount, 0));
-    const total = Math.round(rawTotal);
-    const roundOff = round2(total - rawTotal);
     const billDateMs = me.isAdmin ? num(d.billDate) : 0;
     const createdAt = billDateMs > 0 ? Timestamp.fromMillis(billDateMs) : (existing?.createdAt ?? Timestamp.now());
     const created = (createdAt as Timestamp).toDate();
@@ -477,7 +480,37 @@ export const placeOrder = onCall(async (req) => {
           stockOf: (b) => num(b._restoredStock),
           fallbackProd: p,
         });
-        return { ...it, ...res };
+        const merged: Record<string, any> = { ...it, ...res };
+        const pickedBatchId = str((res.alloc?.[0] as Record<string, unknown> | undefined)?.batchId ?? (it as Record<string, any>).batchId);
+        const pickedBatch = pickedBatchId ? allBatchDocs.get(pickedBatchId) : undefined;
+        if (pickedBatch && !(it as Record<string, any>).customRate && rateType !== "custom") {
+          const bPtr = num(pickedBatch.ptr) || (num(pickedBatch.mrp) > 0 && num(p.retailMarginPct) > 0 ? round2(num(pickedBatch.mrp) * (1 - num(p.retailMarginPct) / 100)) : 0) || num(p.ptr);
+          const bPts = num(pickedBatch.pts) || (bPtr > 0 && num(p.wholesaleMarginPct) > 0 ? round2(bPtr * (1 - num(p.wholesaleMarginPct) / 100)) : 0) || num(p.pts);
+          const bNet = num(pickedBatch.netRate) || num(p.netRate);
+          let nextRate = rateType === "net" ? bNet : rateType === "pts" ? bPts : bPtr;
+          if ((it as Record<string, any>).ptrToNet === true) {
+            nextRate = schemeBuy > 0 && bPtr > 0 ? round2((bPtr * schemeBuy) / (schemeBuy + schemeFree)) : (bNet || bPtr);
+          } else if (schemeBuy > 0 && num(it.qty) < schemeBuy && nextRate > 0) {
+            nextRate = round2((nextRate * schemeBuy) / (schemeBuy + schemeFree));
+          }
+          if (nextRate > 0) {
+            const q = Math.max(1, num(it.qty, 1));
+            const dp = Math.min(100, Math.max(0, num(it.discPct)));
+            const gp = Math.max(0, Math.min(28, num(it.gstPct, 5)));
+            const lg = q * nextRate;
+            const ld = (lg * dp) / 100;
+            const lt = lg - ld;
+            const lGst = (lt * gp) / 100;
+            merged.batchId = pickedBatchId;
+            merged.rate = nextRate;
+            merged.gross = round2(lg);
+            merged.discount = round2(ld);
+            merged.taxable = round2(lt);
+            merged.gst = round2(lGst);
+            merged.amount = round2(lt + lGst);
+          }
+        }
+        return merged;
       });
 
       const batchDelta = new Map<string, number>();
@@ -490,6 +523,13 @@ export const placeOrder = onCall(async (req) => {
         if (delta !== 0 && (soldProdMap.has(pid) || prods.has(pid))) tx.update(db.doc(`products/${pid}`), { stock: FieldValue.increment(delta) });
       }
     }
+
+    const finalGross = round2(finalLines.reduce((s, l) => s + num(l.gross), 0));
+    const finalDiscount = round2(finalLines.reduce((s, l) => s + num(l.discount), 0));
+    const finalGst = round2(finalLines.reduce((s, l) => s + num(l.gst), 0));
+    const finalRawTotal = round2(finalLines.reduce((s, l) => s + num(l.amount), 0));
+    const finalTotal = Math.round(finalRawTotal);
+    const finalRoundOff = round2(finalTotal - finalRawTotal);
 
     const directBillNo = directBill ? formatBillNo(invSeries.prefix, num(invCounterSnap?.data()?.next, 1), fyInvCfg) : "";
     const orderStatus = directBill ? "billed" : (str(existing?.status) || "pending");
@@ -505,14 +545,14 @@ export const placeOrder = onCall(async (req) => {
       bookedByName: str(existing?.bookedByName) || me.name,
       rateType,
       items: finalLines,
-      productIds: finalLines.map((l) => l.productId),
+      productIds: [...new Set(finalLines.map((l) => l.productId))],
       scheme: str(party.scheme),
-      subTotal: round2(gross - discount),
-      discount,
-      gst,
-      rawTotal,
-      roundOff,
-      total,
+      subTotal: round2(finalGross - finalDiscount),
+      discount: finalDiscount,
+      gst: finalGst,
+      rawTotal: finalRawTotal,
+      roundOff: finalRoundOff,
+      total: finalTotal,
       status: orderStatus,
       ...(directBillNo ? { billNo: directBillNo, billedAt: createdAt, statusBy: me.uid, statusAt: FieldValue.serverTimestamp() } : existing?.billNo ? { billNo: existing.billNo } : {}),
       ...(!directBill && billDateMs > 0 && existing?.billedAt ? { billedAt: createdAt } : !directBill && existing?.billedAt ? { billedAt: existing.billedAt } : {}),
@@ -540,21 +580,6 @@ export const placeOrder = onCall(async (req) => {
       tx.set(counterRef, { next: orderNo + 1 }, { merge: true });
       if (directBill && invCounterSnap) {
         tx.set(invCounterRef, { next: num(invCounterSnap.data()?.next, 1) + 1 }, { merge: true });
-      } else {
-        tx.set(db.doc(`priceAlerts/ord_${orderRef.id}`), {
-          type: "order_placed",
-          status: "pending",
-          orderId: orderRef.id,
-          orderNo,
-          partyId,
-          partyName: str(party.name),
-          mrId: order.mrId,
-          mrName: order.mrName,
-          total,
-          itemCount: finalLines.length,
-          createdAt: FieldValue.serverTimestamp(),
-          createdBy: order.mrName,
-        });
       }
     }
     for (const scItem of salePriceChanges) {
@@ -568,6 +593,9 @@ export const placeOrder = onCall(async (req) => {
         productId: scItem.productId,
         productName: scItem.productName,
         oldRate: scItem.oldRate,
+        prevRate: scItem.prevRate,
+        stdRate: scItem.stdRate,
+        comparedWith: scItem.comparedWith,
         newRate: scItem.newRate,
         mrId: order.mrId,
         mrName: order.mrName,
@@ -580,17 +608,17 @@ export const placeOrder = onCall(async (req) => {
     if (directBill || wasSold) {
       if (oldPartySnap?.exists) {
         tx.update(oldPartySnap.ref, { outstanding: FieldValue.increment(-num(existing?.total)) });
-        tx.update(partyRef, { lastOrderAt: createdAt, lastOrderTotal: total, outstanding: FieldValue.increment(total) });
+        tx.update(partyRef, { lastOrderAt: createdAt, lastOrderTotal: finalTotal, outstanding: FieldValue.increment(finalTotal) });
       } else {
-        const diff = round2(total - num(existing?.total));
+        const diff = round2(finalTotal - num(existing?.total));
         tx.update(partyRef, {
           lastOrderAt: createdAt,
-          lastOrderTotal: total,
+          lastOrderTotal: finalTotal,
           ...(diff !== 0 ? { outstanding: FieldValue.increment(diff) } : {}),
         });
       }
     } else {
-      tx.update(partyRef, { lastOrderAt: createdAt, lastOrderTotal: total });
+      tx.update(partyRef, { lastOrderAt: createdAt, lastOrderTotal: finalTotal });
     }
 
     oldHistSnaps.forEach((hs) => {
@@ -605,7 +633,7 @@ export const placeOrder = onCall(async (req) => {
       const line = finalLines.find((l) => l.productId === pid);
       const prev = ((hs.data()?.entries ?? []) as Array<Record<string, unknown>>).filter((e) => e.orderId !== orderRef.id);
       const entries = line
-        ? [{ orderId: orderRef.id, orderNo, date: createdAt, qty: line.qty, free: line.free, rate: line.rate }, ...prev].slice(0, 5)
+        ? [{ orderId: orderRef.id, orderNo, date: createdAt, qty: line.qty, free: line.free, rate: line.rate, discPct: line.discPct, gstPct: line.gstPct, amount: line.amount }, ...prev].slice(0, 5)
         : prev;
       if (entries.length === 0) {
         if (hs.exists) tx.delete(hs.ref);
@@ -624,7 +652,7 @@ export const placeOrder = onCall(async (req) => {
       docId: orderRef.id,
       entryType: existing ? "Edit" : "Add",
       partyName: str(party.name),
-      amount: total,
+      amount: finalTotal,
       ...(existing ? { prevAmount: num(existing.total) } : {}),
       note: directBill ? `Direct sale bill (${finalLines.length} items)` : existing ? `Bill edited (${finalLines.length} items)` : `Order placed (${finalLines.length} items)`,
       invDate: createdAt instanceof Timestamp ? createdAt : Timestamp.fromDate(created),
@@ -633,7 +661,7 @@ export const placeOrder = onCall(async (req) => {
       machineName: me.isAdmin ? "Admin Web" : "Salesman App",
     });
 
-    return { orderId: orderRef.id, orderNo, ...(directBillNo ? { billNo: directBillNo } : {}), total };
+    return { orderId: orderRef.id, orderNo, ...(directBillNo ? { billNo: directBillNo } : {}), total: finalTotal };
   });
 
   return result;
@@ -819,10 +847,11 @@ export const setOrderStatus = onCall(async (req) => {
         const merged: Record<string, any> = { ...it, ...res };
         const pickedBatchId = str((res.alloc?.[0] as Record<string, unknown> | undefined)?.batchId ?? it.batchId);
         const pickedBatch = pickedBatchId ? batchById.get(pickedBatchId) : undefined;
-        if (pickedBatch && !it.customRate && (oRateType === "retail" || oRateType === "ptr" || oRateType === "pts" || it.ptrToNet === true)) {
+        if (pickedBatch && !it.customRate && (oRateType === "net" || oRateType === "retail" || oRateType === "ptr" || oRateType === "pts" || it.ptrToNet === true)) {
           const bPtr = num(pickedBatch.ptr) || (num(pickedBatch.mrp) > 0 && num(p.retailMarginPct) > 0 ? round2(num(pickedBatch.mrp) * (1 - num(p.retailMarginPct) / 100)) : 0) || num(p.ptr);
           const bPts = num(pickedBatch.pts) || (bPtr > 0 && num(p.wholesaleMarginPct) > 0 ? round2(bPtr * (1 - num(p.wholesaleMarginPct) / 100)) : 0) || num(p.pts);
-          let nextRate = oRateType === "pts" ? bPts : bPtr;
+          const bNet = num(pickedBatch.netRate) || num(p.netRate);
+          let nextRate = oRateType === "net" ? bNet : oRateType === "pts" ? bPts : bPtr;
           if (it.ptrToNet === true) {
             nextRate = schBuy > 0 && bPtr > 0
               ? round2((bPtr * schBuy) / (schBuy + schFree))

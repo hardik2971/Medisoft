@@ -1022,10 +1022,12 @@ export function computeEffectiveBillDues(
 
 export function PendingPaymentApprovals({
   filterKind = "all",
+  filterCnOnly = false,
   onChanged,
   onMessage,
 }: {
   filterKind?: "all" | "party" | "supplier";
+  filterCnOnly?: boolean;
   onChanged?: () => void;
   onMessage?: (m: string) => void;
 }) {
@@ -1059,16 +1061,20 @@ export function PendingPaymentApprovals({
     const out: Array<Doc & { _col: "payments" | "supplierPayments"; _kind: "party" | "supplier" }> = [];
     if (filterKind !== "supplier") {
       for (const p of payQ.data ?? []) {
-        if (p.approval === "pending") out.push({ ...p, _col: "payments", _kind: "party" });
+        if (p.approval === "pending" && (!filterCnOnly || (Array.isArray(p.cnAllocations) && p.cnAllocations.length > 0))) {
+          out.push({ ...p, _col: "payments", _kind: "party" });
+        }
       }
     }
     if (filterKind !== "party") {
       for (const s of supPayQ.data ?? []) {
-        if (s.approval === "pending") out.push({ ...s, _col: "supplierPayments", _kind: "supplier" });
+        if (s.approval === "pending" && (!filterCnOnly || (Array.isArray(s.cnAllocations) && s.cnAllocations.length > 0))) {
+          out.push({ ...s, _col: "supplierPayments", _kind: "supplier" });
+        }
       }
     }
     return out.sort((a, b) => (toDate(b.date ?? b.createdAt)?.getTime() ?? 0) - (toDate(a.date ?? a.createdAt)?.getTime() ?? 0));
-  }, [payQ.data, supPayQ.data, filterKind]);
+  }, [payQ.data, supPayQ.data, filterKind, filterCnOnly]);
 
   const pending = useMemo(() => {
     if (!mrFilter) return allPending;
@@ -1177,8 +1183,10 @@ export function PendingPaymentApprovals({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-sm font-extrabold text-amber-900">
           <Clock3 className="size-4 text-amber-600" />
-          Pending payment approvals ({pending.length}{mrFilter ? ` / ${allPending.length}` : ""})
-          <span className="text-xs font-normal text-amber-800">— approve after deposit to clear bills &amp; balance</span>
+          {filterCnOnly ? "Pending CN adjustment approvals" : "Pending payment approvals"} ({pending.length}{mrFilter ? ` / ${allPending.length}` : ""})
+          <span className="text-xs font-normal text-amber-800">
+            {filterCnOnly ? "— review & approve CN adjustment directly to clear bills" : "— approve after deposit to clear bills & balance"}
+          </span>
         </div>
         {salesmen.length > 0 && (
           <select className="input w-auto bg-white py-1 text-xs" value={mrFilter} onChange={(e) => setMrFilter(e.target.value)}>
@@ -1194,20 +1202,26 @@ export function PendingPaymentApprovals({
           const name = isSup ? item.supplierName : item.partyName;
           const phone = isSup ? supMap.get(item.supplierId)?.mobile : partyMap.get(item.partyId)?.mobile;
           const allocs = Array.isArray(item.billAllocations) ? (item.billAllocations as Array<Record<string, unknown>>) : [];
+          const cnAllocs = Array.isArray(item.cnAllocations) ? (item.cnAllocations as Array<Record<string, unknown>>) : [];
+          const cashAmt = Number(item.amount) || 0;
+          const cnAmt = Number(item.cnTotal) || cnAllocs.reduce((s, a) => s + (Number(a.amount) || 0), 0);
           return (
             <div key={`${item._col}-${item.id}`} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-white p-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-bold text-ink">{name}</span>
                   <Badge color={isSup ? "blue" : "violet"}>{isSup ? "Purchase" : "Sale"}</Badge>
-                  <Badge color={item.mode === "Cash" ? "green" : "blue"}>{item.mode}</Badge>
+                  <Badge color={item.mode === "Cash" ? "green" : cnAmt > 0 && cashAmt <= 0 ? "violet" : "blue"}>{item.mode}</Badge>
                 </div>
                 <div className="mt-0.5 text-xs text-muted">
                   {fmtDate(item.date ?? item.createdAt)} · by {item.mrName || item.createdByName || "User"}
                   {item.reference ? ` · Ref ${item.reference}` : ""}
                 </div>
-                {!!allocs.length && (
+                {!!(allocs.length || cnAllocs.length) && (
                   <div className="mt-1 flex flex-wrap gap-1">
+                    {cnAllocs.map((a, idx) => (
+                      <Badge key={`cn-${idx}`} color="violet">CN {String(a.billNo ?? "")} ({inr(Number(a.amount) || 0)})</Badge>
+                    ))}
                     {allocs.map((a, idx) => (
                       <Badge key={idx} color="amber">{String(a.billNo ?? "")} ({inr(Number(a.amount) || 0)})</Badge>
                     ))}
@@ -1215,7 +1229,10 @@ export function PendingPaymentApprovals({
                 )}
               </div>
               <div className="flex items-center gap-2">
-                <div className="text-right font-extrabold text-emerald-700 tabular-nums">{inr(item.amount)}</div>
+                <div className="text-right font-extrabold tabular-nums">
+                  {cashAmt > 0 && <div className="text-emerald-700">{inr(cashAmt)}</div>}
+                  {cnAmt > 0 && <div className="text-xs text-violet-700">CN {inr(cnAmt)}</div>}
+                </div>
                 <button
                   type="button"
                   title="Share on WhatsApp"

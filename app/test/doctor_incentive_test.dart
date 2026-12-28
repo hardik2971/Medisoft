@@ -5,6 +5,7 @@ import 'package:neosoft_mr/core/theme/app_theme.dart';
 import 'package:neosoft_mr/data/models/models.dart';
 import 'package:neosoft_mr/data/providers.dart';
 import 'package:neosoft_mr/data/repository.dart';
+import 'package:neosoft_mr/features/doctors/doctors_screen.dart';
 import 'package:neosoft_mr/features/reports/doctor_incentive_screen.dart';
 
 class _FakeIncentiveRepo implements Repo {
@@ -79,6 +80,53 @@ void main() {
     expect(find.textContaining('₹200'), findsAtLeastNWidgets(1));
     expect(find.textContaining('₹100'), findsAtLeastNWidgets(1));
     expect(find.textContaining('₹300'), findsAtLeastNWidgets(1));
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('DoctorsScreen shows only doctors assigned to signed-in salesman', (tester) async {
+    const mr1 = AppUser(
+      id: 'mr-1',
+      name: 'Ramesh',
+      username: 'ramesh',
+      email: 'r@test.com',
+      mobile: '',
+      role: UserRole.mr,
+      areaIds: [],
+      companyList: [],
+      active: true,
+    );
+    const drAssigned = Doctor(id: 'dr-a', name: 'Dr. Assigned', areaId: 'a1', areaName: 'Adajan', mrId: 'mr-1');
+    const drLinkedParty = Doctor(id: 'dr-b', name: 'Dr. Linked', areaId: 'a1', areaName: 'Adajan', relatedPartyId: 'p-mr1');
+    const drOther = Doctor(id: 'dr-c', name: 'Dr. Other', areaId: 'a2', areaName: 'Katargam', mrId: 'mr-2');
+    const partyMr1 = Party(id: 'p-mr1', name: 'Medical 1', areaName: 'Adajan', mrId: 'mr-1', relatedDoctorId: 'dr-b');
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          repoProvider.overrideWithValue(_FakeIncentiveRepo()),
+          authStateProvider.overrideWith((ref) => Stream.value(null)),
+          currentUserProvider.overrideWith((ref) => Stream.value(mr1)),
+          doctorsProvider.overrideWith((ref) => Stream.value([drAssigned, drLinkedParty, drOther])),
+          partiesProvider.overrideWith((ref) => Stream.value([partyMr1])),
+          areasProvider.overrideWith((ref) => Stream.value(const [])),
+          saleControlsProvider.overrideWith((ref) => Stream.value(const SaleControls())),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const DoctorsScreen(),
+        ),
+      ),
+    );
+
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.text('Dr. Assigned'), findsOneWidget);
+    expect(find.text('Dr. Linked'), findsOneWidget);
+    expect(find.text('Dr. Other'), findsNothing);
+    expect(find.text('2 doctors in your territory'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 1));

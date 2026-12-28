@@ -926,16 +926,19 @@ export async function reportLegacyMrManufacturer(p: ReportParams): Promise<Repor
 }
 
 export async function reportLegacyDoctorCommission(p: ReportParams): Promise<ReportResult> {
-  const [orders, drSnap, partySnap, ruleSnap, prodList] = await Promise.all([
+  const [orders, drSnap, partySnap, ruleSnap, overrideSnap, prodList] = await Promise.all([
     loadOrders(p.from, p.to, p.mrId),
     db.collection("doctors").where("active", "==", true).get(),
     db.collection("parties").where("active", "==", true).get(),
     db.collection("doctorCommissions").get(),
+    db.collection("doctorRewardOverrides").get(),
     loadProducts(),
   ]);
   const doctors = new Map(drSnap.docs.map((d) => [d.id, d.data()]));
   const partyMap = new Map(partySnap.docs.map((d) => [d.id, d.data()]));
   const prodMap = byIdMap(prodList);
+  const fromKey = istDayKey(p.from);
+  const toKey = istDayKey(p.to);
 
   const partyToDrs = new Map<string, Set<string>>();
   const link = (drId: string, partyId: string) => {
@@ -965,13 +968,23 @@ export async function reportLegacyDoctorCommission(p: ReportParams): Promise<Rep
     if (drKey) rules.set(`${drKey}|${str(r.partyId)}|${str(r.productId)}`, pctVal);
   }
 
+  const ovByKey = new Map<string, Array<Record<string, unknown>>>();
+  for (const os of overrideSnap.docs) {
+    const ov = os.data();
+    const k = `${str(ov.drId)}|${str(ov.partyId)}|${str(ov.productId)}`;
+    const list = ovByKey.get(k) ?? [];
+    list.push(ov);
+    ovByKey.set(k, list);
+  }
+
+  interface PartyProdAcc { productId: string; productName: string; qty: number; free: number; taxable: number; incentive: number; pctSet: Set<number> }
   interface ProdAcc { productId: string; productName: string; qty: number; free: number; taxable: number; incentive: number; pctSet: Set<number> }
   interface DrAcc {
     sales: number;
     commission: number;
     parties: Map<string, string>;
     orderIds: Set<string>;
-    products: Map<string, ProdAcc>;
+    partyProducts: Map<string, PartyProdAcc>;
   }
   const acc = new Map<string, DrAcc>();
 
@@ -1010,21 +1023,20 @@ export async function reportLegacyDoctorCommission(p: ReportParams): Promise<Rep
 
         let a = acc.get(drId);
         if (!a) {
-          a = { sales: 0, commission: 0, parties: new Map(), orderIds: new Set(), products: new Map() };
+          a = { sales: 0, commission: 0, parties: new Map(), orderIds: new Set(), partyProducts: new Map() };
           acc.set(drId, a);
         }
-        a.sales += taxable;
-        a.commission += lineIncentive;
         a.parties.set(partyId, str(o.partyName || partyMap.get(partyId)?.name || partyId));
         a.orderIds.add(o.id);
 
-        const pa = a.products.get(pid) ?? { productId: pid, productName: pName, qty: 0, free: 0, taxable: 0, incentive: 0, pctSet: new Set<number>() };
+        const ppKey = `${partyId}|${pid}`;
+        const pa = a.partyProducts.get(ppKey) ?? { productId: pid, productName: pName, qty: 0, free: 0, taxable: 0, incentive: 0, pctSet: new Set<number>() };
         pa.qty += qty;
         pa.free += free;
         pa.taxable += taxable;
         pa.incentive += lineIncentive;
         pa.pctSet.add(pct);
-        a.products.set(pid, pa);
+        a.partyProducts.set(ppKey, pa);
       }
     }
   }
@@ -1032,14 +1044,54 @@ export async function reportLegacyDoctorCommission(p: ReportParams): Promise<Rep
   const doctorDetails = [...acc.entries()]
     .map(([drId, a]) => {
       const dr = doctors.get(drId)!;
-      const sales = round2(a.sales);
-      const incentive = round2(a.commission);
+      const mergedProds = new Map<string, ProdAcc>();
+      let adjDrSales = 0;
+      let adjDrCommission = 0;
+
+      for (const [ppKey, pa] of a.partyProducts.entries()) {
+        const partyId = ppKey.split("|")[0] ?? "";
+        const ovList = ovByKey.get(`${drId}|${partyId}|${pa.productId}`) ?? [];
+        const exactOv = ovList.find((o) => str(o.from) === fromKey && str(o.to) === toKey);
+        let effQty = pa.qty;
+        if (exactOv) {
+          effQty = num(exactOv.adjustedQty);
+        } else {
+          const contained = ovList.filter((o) => str(o.from) >= fromKey && str(o.to) <= toKey && num(o.deltaQty) !== 0);
+          if (contained.length > 0) {
+            effQty = pa.qty + contained.reduce((s, o) => s + num(o.deltaQty), 0);
+          }
+        }
+        const factor = effQty !== pa.qty && pa.qty !== 0 ? effQty / pa.qty : 1;
+        const adjTaxable = pa.taxable * factor;
+        const adjInc = pa.incentive * factor;
+        adjDrSales += adjTaxable;
+        adjDrCommission += adjInc;
+
+        const m = mergedProds.get(pa.productId) ?? {
+          productId: pa.productId,
+          productName: pa.productName,
+          qty: 0,
+          free: 0,
+          taxable: 0,
+          incentive: 0,
+          pctSet: new Set<number>(),
+        };
+        m.qty += effQty;
+        m.free += pa.free;
+        m.taxable += adjTaxable;
+        m.incentive += adjInc;
+        pa.pctSet.forEach((v) => m.pctSet.add(v));
+        mergedProds.set(pa.productId, m);
+      }
+
+      const sales = round2(adjDrSales);
+      const incentive = round2(adjDrCommission);
       const pct = Math.abs(sales) > 0.01 ? round2((incentive / sales) * 100) : num(dr.commissionPct);
-      const products = [...a.products.values()]
+      const products = [...mergedProds.values()]
         .map((pa) => ({
           productId: pa.productId,
           productName: pa.productName,
-          qty: pa.qty,
+          qty: round2(pa.qty),
           free: pa.free,
           taxable: round2(pa.taxable),
           pct: Math.abs(pa.taxable) > 0.01 ? round2((pa.incentive / pa.taxable) * 100) : ([...pa.pctSet][0] ?? 0),

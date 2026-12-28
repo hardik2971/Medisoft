@@ -1352,7 +1352,31 @@ class ProductHistoryEntry {
   final int qty;
   final int free;
   final double rate;
-  const ProductHistoryEntry({required this.orderId, required this.orderNo, required this.date, required this.qty, required this.free, required this.rate});
+  final double discPct;
+  final double gstPct;
+  final double amount;
+  const ProductHistoryEntry({
+    required this.orderId,
+    required this.orderNo,
+    required this.date,
+    required this.qty,
+    required this.free,
+    required this.rate,
+    this.discPct = 0,
+    this.gstPct = 0,
+    this.amount = 0,
+  });
+
+  /// Effective landed cost per unit/strip including GST & free qty: totalAmount / (qty + free).
+  double netPerUnit({double fallbackGstPct = 0}) {
+    final totQty = qty + free;
+    if (totQty <= 0) return 0;
+    if (amount > 0) return amount / totQty;
+    final gst = gstPct > 0 ? gstPct : fallbackGstPct;
+    final gross = qty * rate * (1 - discPct / 100);
+    final withGst = gross * (1 + gst / 100);
+    return withGst / totQty;
+  }
 
   factory ProductHistoryEntry.fromMap(Map<String, dynamic> m) => ProductHistoryEntry(
         orderId: _s(m['orderId']),
@@ -1361,6 +1385,9 @@ class ProductHistoryEntry {
         qty: _i(m['qty']),
         free: _i(m['free']),
         rate: _d(m['rate']),
+        discPct: _d(m['discPct']),
+        gstPct: _d(m['gstPct']),
+        amount: _d(m['amount']),
       );
 }
 

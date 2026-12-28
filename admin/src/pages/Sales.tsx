@@ -35,6 +35,8 @@ export function Invoices() {
   const [from, setFrom] = useState(() => iso(new Date()));
   const [to, setTo] = useState(() => iso(new Date()));
   const [status, setStatus] = useState<string>("all");
+  const [mrFilter, setMrFilter] = useState<string>("");
+  const [search, setSearch] = useState<string>("");
   const [toast, setToast] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<OrderDraft[]>(() => loadOrderDrafts());
   useEffect(() => {
@@ -72,7 +74,25 @@ export function Invoices() {
     else setOpenOrder(o);
   };
 
-  const salesOnly = useMemo(() => (data ?? []).filter((o) => !o.isReturn), [data]);
+  const salesAll = useMemo(() => (data ?? []).filter((o) => !o.isReturn), [data]);
+  const salesOnly = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return salesAll.filter((o) => {
+      const party = pMap.get(o.partyId);
+      const mrId = String(party?.mrId || o.mrId || "");
+      const mrName = String(party?.mrName || o.mrName || "");
+      if (mrFilter && mrId !== mrFilter) return false;
+      if (!q) return true;
+      const haystack = [
+        o.billNo || `#${o.orderNo}`,
+        o.partyName,
+        o.areaName,
+        mrName,
+        fmtDate(o.billedAt ?? o.createdAt),
+      ].map((x) => String(x ?? "").toLowerCase()).join(" ");
+      return haystack.includes(q);
+    });
+  }, [salesAll, pMap, mrFilter, search]);
   const rows = useMemo(
     () =>
       salesOnly.filter((o) => {
@@ -316,6 +336,12 @@ export function Invoices() {
             <button className="btn-primary" onClick={() => openForm("order", null, { directBill: true })}><Receipt className="size-4" /> Direct sale bill</button>
           </div>
         } />
+      <PendingPaymentApprovals
+        filterKind="party"
+        filterCnOnly
+        onChanged={() => { refresh(); notifyChanged("payments", "orders", "parties"); }}
+        onMessage={(m) => { setToast(m); refresh(); }}
+      />
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Sales (With GST)" value={sum((o) => o.status !== "pending" && o.status !== "cancelled")} money icon={Receipt} tone="emerald" />
         <StatCard label="Without GST (Taxable)" value={sum((o) => o.status !== "pending" && o.status !== "cancelled", "taxable")} money icon={FileText} tone="sky" delay={0.05} />
@@ -429,6 +455,8 @@ export function Invoices() {
       <DataTable
         rows={data ? rows : null}
         columns={cols}
+        search={search}
+        onSearchChange={setSearch}
         selectedIds={selectedIds}
         onToggleSelect={toggleSelect}
         onToggleSelectAll={toggleSelectAll}
@@ -438,7 +466,27 @@ export function Invoices() {
         exportName={`invoices_${from}_${to}`}
         searchPlaceholder="Search bill no, party, salesman…"
         initialSort={{ key: "createdAt", dir: "desc" }}
-        toolbar={<DateRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />}
+        footer={(r) => (
+          <span className="font-semibold text-ink">
+            Showing {r.length} · Without GST {inrShort(Math.round(r.reduce((s, o) => s + taxableOf(o), 0)))} · With GST {inrShort(Math.round(r.reduce((s, o) => s + (Number(o.total) || 0), 0)))}
+          </span>
+        )}
+        toolbar={
+          <div className="flex flex-wrap items-center gap-2">
+            <DateRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
+            <select
+              aria-label="Filter by salesman"
+              value={mrFilter}
+              onChange={(e) => setMrFilter(e.target.value)}
+              className="input h-9 w-auto min-w-40 py-1 text-xs font-semibold"
+            >
+              <option value="">All salesmen</option>
+              {salesmen.map((u) => (
+                <option key={u.id} value={u.id}>{u.name}</option>
+              ))}
+            </select>
+          </div>
+        }
       />
       <Toast message={toast} onDone={() => setToast(null)} />
       <OrderDetailDrawer
@@ -526,10 +574,24 @@ export function SaleReturns() {
   const [retFilter, setRetFilter] = useState<"all" | "normal" | "expired" | "damaged">("all");
   const [open, setOpen] = useState<Doc | null>(null);
   const [returnOpen, setReturnOpen] = useState(false);
+  const [adjustPartyId, setAdjustPartyId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const { data, error, refresh } = useRange("orders", "createdAt", from, to);
   const partiesQ = useCollection("parties");
+  const paymentsQ = useCollection("payments");
   const pMap = useMemo(() => byId(partiesQ.data), [partiesQ.data]);
+  const pendingCnById = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const pay of paymentsQ.data ?? []) {
+      if (pay.approval !== "pending" || !Array.isArray(pay.cnAllocations)) continue;
+      for (const a of pay.cnAllocations as Array<Record<string, unknown>>) {
+        const cid = String(a.cnId ?? a.billId ?? "");
+        const amt = Number(a.amount) || 0;
+        if (cid && amt > 0) m.set(cid, Math.round(((m.get(cid) ?? 0) + amt) * 100) / 100);
+      }
+    }
+    return m;
+  }, [paymentsQ.data]);
 
   const returnRows = useMemo(() => (data ?? []).filter((o) => !!o.isReturn), [data]);
   const rows = useMemo(
@@ -551,10 +613,21 @@ export function SaleReturns() {
       value: (o) => `${o.returnType ?? "normal"} ${o.cnMode ?? ""}`,
       render: (o) => {
         const rem = o.cnMode === "manual" ? Math.max(0, Math.round(((Number(o.cnAmount) || Math.abs(Number(o.total) || 0)) - (Number(o.cnUsedAmount) || 0)) * 100) / 100) : 0;
+        const pendAmt = pendingCnById.get(o.id) ?? 0;
         return (
           <div className="flex flex-wrap items-center gap-1">
             <Badge color={o.returnType === "normal" ? "blue" : o.returnType === "expired" ? "amber" : "red"}>{o.returnType || "normal"} return</Badge>
             {o.cnMode === "manual" && <Badge color={rem > 0.01 ? "amber" : "green"}>{rem > 0.01 ? `CN Open ${inr(rem)}` : "CN Adjusted"}</Badge>}
+            {pendAmt > 0.01 && <Badge color="rose">Pending approve {inr(pendAmt)}</Badge>}
+            {o.cnMode === "manual" && rem > 0.01 && o.partyId && (
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); setAdjustPartyId(String(o.partyId)); }}
+                className="rounded-md border border-violet-300 bg-violet-50 px-2 py-0.5 text-[11px] font-bold text-violet-800 hover:bg-violet-100"
+              >
+                Adjust CN
+              </button>
+            )}
           </div>
         );
       },
@@ -572,6 +645,12 @@ export function SaleReturns() {
         tone="violet"
         subtitle="Customer credit notes, stock returns & manual CN adjustments"
         actions={<button className="btn-primary" onClick={() => setReturnOpen(true)}><RotateCcw className="size-4" /> New sale return</button>}
+      />
+      <PendingPaymentApprovals
+        filterKind="party"
+        filterCnOnly
+        onChanged={() => { refresh(); notifyChanged("payments", "orders", "parties"); }}
+        onMessage={(m) => { setToast(m); refresh(); }}
       />
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Returns (With GST)" value={absSum(rows, "total")} money icon={RotateCcw} tone="violet" />
@@ -615,6 +694,13 @@ export function SaleReturns() {
         open={returnOpen}
         onClose={() => setReturnOpen(false)}
         onDone={(m) => { setReturnOpen(false); setToast(m); refresh(); }}
+      />
+      <BillPaymentModal
+        open={adjustPartyId !== null}
+        mode="party"
+        accountId={adjustPartyId ?? undefined}
+        onClose={() => setAdjustPartyId(null)}
+        onDone={(m) => { setAdjustPartyId(null); setToast(m); refresh(); }}
       />
       <Toast message={toast} onDone={() => setToast(null)} />
     </>
@@ -1155,6 +1241,12 @@ export function Receipts() {
       <PageHeader title="Receipts" icon={HandCoins} subtitle="Collections from parties — cash, cheque and bank"
         actions={<button className="btn-primary" onClick={() => setPayOpen(true)}><Plus className="size-4" /> Bill-wise receipt</button>} />
       <PendingPaymentApprovals filterKind="party" onChanged={refresh} onMessage={(m) => { setToast(m); refresh(); }} />
+      <PendingPaymentApprovals
+        filterKind="party"
+        filterCnOnly
+        onChanged={() => { refresh(); notifyChanged("payments", "orders", "parties"); }}
+        onMessage={(m) => { setToast(m); refresh(); }}
+      />
       <div className="mb-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <StatCard label="Total collected" value={total} money icon={HandCoins} tone="emerald" />
         <StatCard label="Cash" value={cash} money icon={Wallet} tone="amber" delay={0.05} />
