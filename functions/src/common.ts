@@ -35,6 +35,11 @@ export function requireAdmin(c: Caller) {
   if (!c.isAdmin) throw new HttpsError("permission-denied", "Admin access required.");
 }
 
+/** Drops the cached Admin Dashboard payload so the next getAdminDashboard recomputes live data. */
+export async function invalidateAdminDashboardCache(): Promise<void> {
+  await db.doc("adminCache/dashboard").delete().catch(() => {});
+}
+
 export const num = (v: unknown, d = 0): number => {
   const n = typeof v === "number" ? v : Number(v);
   return Number.isFinite(n) ? n : d;

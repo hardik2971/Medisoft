@@ -9,7 +9,7 @@ import { SearchSelect } from "../components/Forms";
 import { Avatar, Badge, Card, Drawer, ErrorBox, Modal, PageHeader, StatCard, Toast } from "../components/ui";
 import { api } from "../firebase";
 import { byId, notifyChanged, useCollection, type Doc } from "../lib/data";
-import { fmtDate, inr, inrShort, num, toDate } from "../lib/format";
+import { fmtDate, fmtDateTime, inr, inrShort, num, toDate } from "../lib/format";
 import { useFy } from "../lib/fy";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -361,6 +361,43 @@ export function Samples() {
                 </tbody>
               </table>
             </div>
+            {(() => {
+              const rawHist = (Array.isArray(selected.history) ? selected.history : []) as Array<Record<string, any>>;
+              const hist: Array<Record<string, any>> = rawHist.length > 0
+                ? [...rawHist].reverse()
+                : [{
+                    action: "created",
+                    at: selected.createdAt ?? selected.date,
+                    by: selected.createdByName || selected.mrName || "System",
+                    totalQty: selected.totalQty,
+                    prevTotalQty: undefined,
+                    changes: [],
+                  }];
+              return (
+                <div className="space-y-2">
+                  <div className="text-xs font-extrabold tracking-wide text-muted uppercase">Voucher History ({hist.length})</div>
+                  {hist.map((h, i) => (
+                    <div key={i} className="rounded-xl border border-line bg-white px-3 py-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Badge color={h.action === "edited" ? "sky" : "emerald"}>{h.action === "edited" ? "Edited" : "Created"}</Badge>
+                          <span className="font-semibold text-ink">{String(h.by || selected.mrName || "System")}</span>
+                        </div>
+                        <span className="text-[11px] text-muted">{fmtDateTime(toDate(h.at))}</span>
+                      </div>
+                      <div className="mt-1 font-medium text-slate-700">
+                        {h.prevTotalQty != null ? `Total Qty: ${num(toNum(h.prevTotalQty))} → ${num(toNum(h.totalQty))}` : `Total Qty: ${num(toNum(h.totalQty))}`}
+                      </div>
+                      {Array.isArray(h.changes) && h.changes.length > 0 && (
+                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-600">
+                          {(h.changes as unknown[]).map((c, ci) => <li key={ci}>{String(c)}</li>)}
+                        </ul>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
         )}
       </Drawer>

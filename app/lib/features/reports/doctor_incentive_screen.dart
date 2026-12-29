@@ -503,6 +503,7 @@ class _DoctorIncentiveCard extends StatelessWidget {
     final cash = (doctor['cashPaid'] as num?)?.toDouble() ?? 0;
     final pending = (doctor['pendingCash'] as num?)?.toDouble() ?? 0;
     final pct = (doctor['pct'] as num?)?.toDouble() ?? 0;
+    final isBiz = '${doctor['rewardMode'] ?? ''}' == 'biz';
     final billCount = (doctor['billCount'] as num?)?.toInt() ?? 0;
     final parties = List<Map>.from(doctor['parties'] ?? const []);
     final products = List<Map>.from(doctor['products'] ?? const []);
@@ -546,7 +547,10 @@ class _DoctorIncentiveCard extends StatelessWidget {
                   inr(mainValue),
                   style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: mainColor),
                 ),
-                Text('Sales ${inrCompact(sales)} · ${pct.toStringAsFixed(1)}%', style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5)),
+                Text(
+                  isBiz ? 'Biz (Excl. GST) · ${inrCompact(sales)}' : 'Sales ${inrCompact(sales)} · ${pct.toStringAsFixed(1)}%',
+                  style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+                ),
               ]),
               const SizedBox(width: 4),
               IconButton(

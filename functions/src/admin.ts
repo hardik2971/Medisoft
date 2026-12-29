@@ -2,6 +2,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
 import { caller, db, istDayKey, num, requireAdmin, round2, str } from "./common";
+import { billPreGstAmount } from "./reportUtils";
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
@@ -76,6 +77,7 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
       continue;
     }
     const t = num(o.total);
+    const preGst = Math.abs(billPreGstAmount({ id: "", ...o })) * (o.isReturn ? -1 : 1);
     const mk = str(o.monthKey), dk = str(o.dateKey);
     const party = o.partyId ? partyById.get(str(o.partyId)) : undefined;
     const mrLabel = str(party?.mrName) || str(o.mrName) || "Unassigned";
@@ -90,18 +92,18 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
     inc(byArea, str(o.areaName) || "Unassigned", t);
 
     const yrRow = ensureMrYear(mrLabel);
-    yrRow.netSales += t;
-    if (o.isReturn) yrRow.returns += -t;
+    yrRow.netSales += preGst;
+    if (o.isReturn) yrRow.returns += -preGst;
     else {
-      yrRow.sales += t;
+      yrRow.sales += preGst;
       yrRow.invoices += 1;
     }
     if (mk) {
       const mRow = ensureMrMonth(mk, mrLabel);
-      mRow.netSales += t;
-      if (o.isReturn) mRow.returns += -t;
+      mRow.netSales += preGst;
+      if (o.isReturn) mRow.returns += -preGst;
       else {
-        mRow.sales += t;
+        mRow.sales += preGst;
         mRow.invoices += 1;
       }
     }

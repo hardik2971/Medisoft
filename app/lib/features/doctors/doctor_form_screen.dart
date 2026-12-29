@@ -42,6 +42,7 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
   DateTime? _anniv;
   String _certificatePhoto = '';
   String _letterheadPhoto = '';
+  String _rewardMode = 'pct';
   bool _pickingCert = false;
   bool _pickingLetter = false;
   bool _loaded = false;
@@ -57,6 +58,7 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
     _location.text = d.location;
     _email.text = d.email;
     _commission.text = d.commissionPct == 0 ? '' : '${d.commissionPct}';
+    _rewardMode = d.rewardMode;
     _callNote.text = d.callNote;
     _callRules = List.of(d.callSchedule);
     _birth = d.birthDate;
@@ -116,6 +118,7 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
               callSchedule: _callRules.where((r) => r.weeks.isNotEmpty && r.days.isNotEmpty).toList(),
               callNote: _callNote.text.trim(),
               commissionPct: double.tryParse(_commission.text) ?? 0,
+              rewardMode: _rewardMode,
             ),
             isAdmin: isAdmin,
             prevPartyIds: _origPartyIds,
@@ -294,7 +297,22 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
                       padding: EdgeInsets.only(bottom: 14),
                       child: Text('A default "<Dr. name> - SELF" party will be created automatically.', style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
                     ),
-                  AppField(label: 'Commission %', controller: _commission, icon: Icons.percent_rounded, keyboard: const TextInputType.numberWithOptions(decimal: true), validator: V.number),
+                  DropdownButtonFormField<String>(
+                    initialValue: _rewardMode,
+                    decoration: const InputDecoration(
+                      labelText: 'Reward calculation mode',
+                      prefixIcon: Icon(Icons.calculate_outlined, size: 19),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'pct', child: Text('Commission %')),
+                      DropdownMenuItem(value: 'biz', child: Text('Biz Count (Direct Pre-GST Amt, no %)')),
+                    ],
+                    onChanged: (v) => setState(() => _rewardMode = v ?? 'pct'),
+                  ),
+                  if (_rewardMode != 'biz') ...[
+                    const SizedBox(height: 12),
+                    AppField(label: 'Commission %', controller: _commission, icon: Icons.percent_rounded, keyboard: const TextInputType.numberWithOptions(decimal: true), validator: V.number),
+                  ],
                 ]),
                 _section('Documents (Photos)', [
                   Row(children: [

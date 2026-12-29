@@ -166,10 +166,13 @@ class _ReportBody extends StatelessWidget {
   final DateTime to;
 
   String _fmt(dynamic v, String? type) {
-    if (v == null) return '-';
+    if (v == null || '$v'.isEmpty) return '—';
     if (type == 'money' && v is num) return inr(v);
     if (type == 'pct' && v is num) return '${v.toStringAsFixed(1)}%';
     if (type == 'date' && v is String) return fmtDate(DateTime.tryParse(v));
+    if (type == 'qty' && v is num) {
+      return v == v.roundToDouble() ? '${v.toInt()}' : v.toStringAsFixed(2);
+    }
     if (v is double) return v.toStringAsFixed(2);
     return '$v';
   }
@@ -177,29 +180,38 @@ class _ReportBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cols = List<Map>.from(data['columns'] ?? const []);
-    final rows = List<Map>.from(data['rows'] ?? const []);
+    final allRows = List<Map>.from(data['rows'] ?? const []);
+    final rows = allRows.where((r) => r['_kind'] != 'group').toList();
     final chart = List<Map>.from(data['chart'] ?? const []);
     final summary = List<Map>.from(data['summary'] ?? const []);
 
-    if (rows.isEmpty) return const Padding(padding: EdgeInsets.only(top: 40), child: EmptyState(icon: Icons.insert_chart_outlined_rounded, title: 'No data for this range'));
+    if (rows.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.only(top: 40),
+        child: EmptyState(icon: Icons.insert_chart_outlined_rounded, title: 'No data for this range'),
+      );
+    }
+
+    final colCount = cols.length;
+    final tableMinW = (colCount * 108.0).clamp(340.0, 920.0);
 
     return Column(children: [
       if (summary.isNotEmpty)
         SizedBox(
-          height: 96,
+          height: 92,
           child: ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
             scrollDirection: Axis.horizontal,
             itemCount: summary.length,
             separatorBuilder: (_, _) => const SizedBox(width: 10),
             itemBuilder: (_, i) => SizedBox(
-              width: 160,
+              width: 158,
               child: GlassCard(
                 padding: const EdgeInsets.all(12),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('${summary[i]['label']}', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                  Text('${summary[i]['label']}', style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5)),
                   const Spacer(),
-                  AnimatedCounter(value: (summary[i]['value'] as num?) ?? 0, currency: summary[i]['type'] == 'money', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
+                  AnimatedCounter(value: (summary[i]['value'] as num?) ?? 0, currency: summary[i]['type'] == 'money', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
                 ]),
               ),
             ).stagger(i),
@@ -207,13 +219,13 @@ class _ReportBody extends StatelessWidget {
         ),
       if (chart.isNotEmpty)
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-          child: GlassCard(child: SizedBox(height: 220, child: _BarChart(points: chart.take(12).toList()))).animate().fadeIn(delay: 150.ms),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: GlassCard(child: SizedBox(height: 200, child: _BarChart(points: chart.take(12).toList()))).animate().fadeIn(delay: 150.ms),
         ),
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
         child: Row(children: [
-          Text('${rows.length} rows', style: const TextStyle(color: AppColors.textMuted)),
+          Text('${rows.length} rows', style: const TextStyle(color: AppColors.textMuted, fontWeight: FontWeight.w600, fontSize: 12.5)),
           const Spacer(),
           TextButton.icon(
             icon: const Icon(Icons.ios_share_rounded, size: 18),
@@ -230,22 +242,90 @@ class _ReportBody extends StatelessWidget {
         ]),
       ),
       Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: GlassCard(
-          padding: EdgeInsets.zero,
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: DataTable(
-              headingTextStyle: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.primary, fontSize: 12.5),
-              dataTextStyle: const TextStyle(fontSize: 13, color: AppColors.text),
-              columnSpacing: 22,
-              columns: [for (final c in cols) DataColumn(label: Text('${c['label']}'), numeric: c['type'] == 'money' || c['type'] == 'num' || c['type'] == 'pct')],
-              rows: [
-                for (final r in rows) DataRow(cells: [for (final c in cols) DataCell(Text(_fmt(r[c['key']], c['type'])))]),
-              ],
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.line),
+              boxShadow: AppColors.softShadow,
+            ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final w = constraints.maxWidth >= tableMinW ? constraints.maxWidth : tableMinW;
+                final grid = SizedBox(
+                  width: w,
+                  child: Table(
+                    columnWidths: {
+                      for (var ci = 0; ci < cols.length; ci++)
+                        ci: cols[ci]['type'] == 'money' || cols[ci]['type'] == 'qty' || cols[ci]['type'] == 'num' || cols[ci]['align'] == 'right'
+                            ? const FlexColumnWidth(1.15)
+                            : (ci == 0 ? const FlexColumnWidth(1.85) : const FlexColumnWidth(1.3)),
+                    },
+                    border: TableBorder.symmetric(
+                      inside: BorderSide(color: AppColors.line.withValues(alpha: 0.75), width: 0.8),
+                    ),
+                    defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                    children: [
+                      TableRow(
+                        decoration: const BoxDecoration(color: AppColors.primarySoft),
+                        children: [
+                          for (final c in cols)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                              child: Text(
+                                '${c['label']}',
+                                textAlign: c['type'] == 'money' || c['type'] == 'qty' || c['type'] == 'num' || c['type'] == 'pct' || c['align'] == 'right'
+                                    ? TextAlign.right
+                                    : TextAlign.left,
+                                style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.primaryDeep, fontSize: 12),
+                              ),
+                            ),
+                        ],
+                      ),
+                      for (var ri = 0; ri < rows.length; ri++)
+                        () {
+                          final r = rows[ri];
+                          final isSummaryRow = r['_kind'] == 'subtotal' || r['_kind'] == 'grand';
+                          return TableRow(
+                            decoration: BoxDecoration(
+                              color: r['_kind'] == 'grand'
+                                  ? AppColors.primarySoft.withValues(alpha: 0.75)
+                                  : isSummaryRow
+                                      ? const Color(0xFFF1F5F9)
+                                      : (ri.isEven ? Colors.white : const Color(0xFFF8FAFC)),
+                            ),
+                            children: [
+                              for (final c in cols)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                  child: Text(
+                                    _fmt(r[c['key']], c['type']),
+                                    textAlign: c['type'] == 'money' || c['type'] == 'qty' || c['type'] == 'num' || c['type'] == 'pct' || c['align'] == 'right'
+                                        ? TextAlign.right
+                                        : TextAlign.left,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: isSummaryRow || c['type'] == 'money' ? FontWeight.w800 : FontWeight.w600,
+                                      color: c['type'] == 'money' ? AppColors.primaryDeep : AppColors.text,
+                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          );
+                        }(),
+                    ],
+                  ),
+                );
+                if (constraints.maxWidth >= tableMinW) return grid;
+                return SingleChildScrollView(scrollDirection: Axis.horizontal, child: grid);
+              },
             ),
           ),
-        ).animate().fadeIn(delay: 250.ms).slideY(begin: 0.05),
+        ).animate().fadeIn(delay: 200.ms).slideY(begin: 0.04),
       ),
     ]);
   }

@@ -1,7 +1,7 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
-import { caller, db, HttpsError, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
+import { caller, db, HttpsError, invalidateAdminDashboardCache, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
 import { assertDateWritable } from "./yearEnd";
 
 /** Default margins from the rate notes: PTR = MRP − 23.81 %, PTS = PTR − 10 %. */
@@ -295,6 +295,7 @@ export const savePurchase = onCall(async (req) => {
     });
     return { purchaseId: purRef.id, total, priceAlerts: alerts.length };
   });
+  await invalidateAdminDashboardCache();
   return result;
 });
 
@@ -371,6 +372,7 @@ export const deletePurchase = onCall(async (req) => {
     });
     tx.delete(purRef);
   });
+  await invalidateAdminDashboardCache();
   return { ok: true };
 });
 
@@ -399,6 +401,7 @@ export const decidePriceAlert = onCall(async (req) => {
     }
     tx.update(ref, { status: accept ? "accepted" : "ignored", decidedBy: me.name, decidedAt: FieldValue.serverTimestamp() });
   });
+  await invalidateAdminDashboardCache();
   return { ok: true };
 });
 
@@ -575,6 +578,7 @@ export const savePurchaseReturn = onCall(async (req) => {
     });
     return { purchaseId: purRef.id, billNo, total };
   });
+  await invalidateAdminDashboardCache();
   return result;
 });
 
@@ -656,6 +660,7 @@ export const saveBatch = onCall(async (req) => {
     tx.update(pRef, { stock: totalStock, batchCount, updatedAt: FieldValue.serverTimestamp() });
   });
 
+  await invalidateAdminDashboardCache();
   return { id: targetId };
 });
 

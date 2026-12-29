@@ -63,6 +63,7 @@ interface DrPartyRow extends Record<string, unknown> {
   drName: string;
   drArea: string;
   drDefaultPct: number;
+  drRewardMode: "pct" | "biz";
   partyId: string;
   partyName: string;
   partyArea: string;
@@ -85,6 +86,7 @@ interface DrSummaryRow extends Record<string, unknown> {
   drName: string;
   drArea: string;
   drDefaultPct: number;
+  drRewardMode: "pct" | "biz";
   partyNames: string[];
   partyPairs: Array<{ key: string; name: string }>;
   partyCount: number;
@@ -232,8 +234,9 @@ export default function DrReward() {
         for (const drId of targets) {
           const dr = drMap.get(drId);
           if (!dr) continue;
-          const pct = ruleMap.get(`${drId}|${partyId}|${String(it.productId ?? "")}`) ?? (Number(dr.commissionPct) || 0);
-          earnedByDr.set(drId, r2((earnedByDr.get(drId) ?? 0) + (lt * pct) / 100));
+          const isBiz = String(dr.rewardMode ?? "pct") === "biz";
+          const pct = isBiz ? 100 : (ruleMap.get(`${drId}|${partyId}|${String(it.productId ?? "")}`) ?? (Number(dr.commissionPct) || 0));
+          earnedByDr.set(drId, r2((earnedByDr.get(drId) ?? 0) + (isBiz ? lt : (lt * pct) / 100)));
         }
       }
     });
@@ -444,10 +447,11 @@ export default function DrReward() {
           const dr = drMap.get(drId)!;
           const acc = ensurePair(drId, partyId, String(o.partyName ?? ""), String(o.mrName ?? ""));
 
+          const isBiz = String(dr.rewardMode ?? "pct") === "biz";
           const rulePct = ruleMap.get(`${drId}|${partyId}|${pid}`);
-          const hasRule = rulePct !== undefined;
-          const pct = hasRule ? rulePct : (Number(dr.commissionPct) || 0);
-          const lineReward = (taxable * pct) / 100;
+          const hasRule = !isBiz && rulePct !== undefined;
+          const pct = isBiz ? 100 : (hasRule ? rulePct : (Number(dr.commissionPct) || 0));
+          const lineReward = isBiz ? taxable : (taxable * pct) / 100;
 
           if (o.isReturn) acc.returnOrderIds.add(o.id);
           else acc.orderIds.add(o.id);
@@ -561,6 +565,7 @@ export default function DrReward() {
         drName: String(dr.name ?? ""),
         drArea: String(dr.areaName ?? ""),
         drDefaultPct: Number(dr.commissionPct) || 0,
+        drRewardMode: String(dr.rewardMode ?? "pct") === "biz" ? "biz" : "pct",
         partyId: acc.partyId,
         partyName: String(party?.name || acc.partyNameFallback || acc.partyId),
         partyArea: String(party?.areaName ?? ""),
@@ -591,6 +596,7 @@ export default function DrReward() {
         drName: row.drName,
         drArea: row.drArea,
         drDefaultPct: row.drDefaultPct,
+        drRewardMode: row.drRewardMode,
         partyNames: [],
         partyPairs: [],
         partyCount: 0,
@@ -632,6 +638,7 @@ export default function DrReward() {
         drName: ye.drName,
         drArea: ye.drArea,
         drDefaultPct: Number(dr.commissionPct) || 0,
+        drRewardMode: String(dr.rewardMode ?? "pct") === "biz" ? "biz" : "pct",
         partyNames: partyPairs.map((p) => p.name),
         partyPairs,
         partyCount: partyPairs.length,
@@ -762,6 +769,19 @@ export default function DrReward() {
       notifyChanged("doctors");
       setEditingDefaultPct(false);
       setToast(`Updated doctor default commission to ${pct}%`);
+    } catch (e: unknown) {
+      setToast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveDoctorRewardMode = async (drId: string, mode: "pct" | "biz") => {
+    setBusy(true);
+    try {
+      await updateDoc(doc(db, "doctors", drId), { rewardMode: mode, updatedAt: serverTimestamp() });
+      notifyChanged("doctors");
+      setToast(mode === "biz" ? "Switched to Biz Count (Direct Pre-GST Amt, no %)" : "Switched to Commission %");
     } catch (e: unknown) {
       setToast(e instanceof Error ? e.message : String(e));
     } finally {
@@ -902,9 +922,10 @@ export default function DrReward() {
         }
         if (o.isReturn && lt > 0) lt = -lt;
         if (sign < 0 && lt > 0) lt = -lt;
-        const pct = drRules.get(`${pid}|${prodId}`) ?? defaultPct;
+        const isBiz = String(dr?.rewardMode ?? "pct") === "biz";
+        const pct = isBiz ? 100 : (drRules.get(`${pid}|${prodId}`) ?? defaultPct);
         ordSales += lt;
-        ordEarned += (lt * pct) / 100;
+        ordEarned += isBiz ? lt : (lt * pct) / 100;
       }
       if (!matchedAny) continue;
       const cur = mMap.get(mk) ?? { monthKey: mk, bills: 0, sales: 0, earned: 0 };
@@ -1147,7 +1168,7 @@ export default function DrReward() {
     },
     { key: "billCount", label: "Bills", align: "center", value: (r) => r.billCount },
     { key: "taxableSales", label: "Total Sales (Without Tax)", align: "right", value: (r) => r.taxableSales, render: (r) => <span className="font-semibold tabular-nums">{inr(r.taxableSales)}</span> },
-    { key: "effectivePct", label: "Avg %", align: "right", value: (r) => r.effectivePct, render: (r) => <Badge color="violet">{r.effectivePct}%</Badge> },
+    { key: "effectivePct", label: "Avg % / Mode", align: "right", value: (r) => (r.drRewardMode === "biz" ? 100 : r.effectivePct), render: (r) => (r.drRewardMode === "biz" ? <Badge color="blue">Biz (Excl. GST)</Badge> : <Badge color="violet">{r.effectivePct}%</Badge>) },
     { key: "reward", label: "Period Reward", align: "right", value: (r) => r.reward, render: (r) => <b className="text-base text-emerald-600 tabular-nums">{inr(r.reward)}</b> },
     {
       key: "openingNet",
@@ -1429,6 +1450,18 @@ export default function DrReward() {
                     <button type="button" disabled={busy} onClick={() => saveDoctorDefaultPct(selectedPair.drId)} className="rounded-lg bg-brand-600 px-2.5 py-1 text-xs font-bold text-white">Save</button>
                     <button type="button" onClick={() => setEditingDefaultPct(false)} className="text-xs text-muted underline">Cancel</button>
                   </span>
+                ) : selectedPair.drRewardMode === "biz" ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Badge color="blue">Biz (Direct Pre-GST Amt)</Badge>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => saveDoctorRewardMode(selectedPair.drId, "pct")}
+                      className="rounded-lg border border-line bg-white px-2 py-0.5 text-[11px] font-bold text-ink hover:bg-slate-100"
+                    >
+                      Switch to %
+                    </button>
+                  </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 font-bold text-violet-700">
                     {selectedPair.drDefaultPct}%
@@ -1439,6 +1472,15 @@ export default function DrReward() {
                       title="Edit doctor default commission %"
                     >
                       <Pencil className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => saveDoctorRewardMode(selectedPair.drId, "biz")}
+                      className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-700 hover:bg-sky-100"
+                      title="Count Pre-GST Invoice Biz directly instead of %"
+                    >
+                      Use Biz Count
                     </button>
                   </span>
                 )}

@@ -480,7 +480,7 @@ class Repo {
 
   // ---------------------------------------------------------------- Reports (server aggregated)
   Future<Map<String, dynamic>> report(String type, {required DateTime from, required DateTime to, String? mrId}) =>
-      call('getReport', {'type': type, 'from': startOfDay(from).millisecondsSinceEpoch, 'to': endOfDay(to).millisecondsSinceEpoch, 'mrId': mrId});
+      call('getReport', {'type': type, 'from': startOfDay(from).millisecondsSinceEpoch, 'to': endOfDay(to).millisecondsSinceEpoch, 'mrId': mrId, 'mobile': true});
 
   Future<Map<String, dynamic>> dashboard() => call('getDashboard');
 
@@ -585,6 +585,17 @@ class Repo {
           handleData: (s, sink) =>
               sink.add(s.docs.map(DoctorSettlement.fromDoc).toList()..sort((a, b) => b.date.compareTo(a.date))),
           handleError: (_, _, sink) => sink.add(const <DoctorSettlement>[]),
+        ),
+      );
+
+  Stream<List<Map<String, dynamic>>> doctorRewardOverrides(String doctorId) => db
+      .collection('doctorRewardOverrides')
+      .where('drId', isEqualTo: doctorId)
+      .snapshots()
+      .transform(
+        StreamTransformer<QuerySnapshot<Map<String, dynamic>>, List<Map<String, dynamic>>>.fromHandlers(
+          handleData: (s, sink) => sink.add(s.docs.map((d) => {'id': d.id, ...d.data()}).toList()),
+          handleError: (_, _, sink) => sink.add(const <Map<String, dynamic>>[]),
         ),
       );
 

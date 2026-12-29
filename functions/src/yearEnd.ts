@@ -1,7 +1,7 @@
 import { FieldValue, WriteBatch } from "firebase-admin/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
-import { caller, db, HttpsError, istDayKey, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
+import { caller, db, HttpsError, invalidateAdminDashboardCache, istDayKey, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
 import { expiryToDate } from "./purchases";
 
 const SOLD_STATUSES = new Set(["billed", "ready", "dispatched", "delivered"]);
@@ -759,6 +759,7 @@ export const saveYearEndStockTally = onCall(YEAR_END_OPTS, async (req) => {
   }
 
   await commitChunks(ops);
+  await invalidateAdminDashboardCache();
   return { updated: updatedBatchStocks.size };
 });
 
@@ -812,6 +813,7 @@ export const freezeYearEndStock = onCall(YEAR_END_OPTS, async (req) => {
   });
 
   await commitChunks(ops);
+  await invalidateAdminDashboardCache();
   return { fyCode, frozenCount: state.stockItems.length, totalStockValue: state.preCheck.totalStockValue };
 });
 
@@ -1000,6 +1002,7 @@ export const closeYearEndAndRollover = onCall({ memory: "1GiB" as const, timeout
   });
 
   await commitChunks(ops);
+  await invalidateAdminDashboardCache();
   return {
     closedFy: fyCode,
     newFy: nextBounds.code,
@@ -1046,5 +1049,6 @@ export const reopenFinancialYear = onCall(YEAR_END_OPTS, async (req) => {
     });
   });
 
+  await invalidateAdminDashboardCache();
   return { ok: true, fyCode };
 });

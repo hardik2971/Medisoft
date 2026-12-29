@@ -1,7 +1,7 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
-import { caller, db, HttpsError, istDayKey, istMonthKey, num, round2, str, Timestamp, writeAuditLog } from "./common";
+import { caller, db, HttpsError, invalidateAdminDashboardCache, istDayKey, istMonthKey, num, round2, str, Timestamp, writeAuditLog } from "./common";
 import { allocateLineBatches, batchExpiryMs } from "./orders";
 import { assertDateWritable, fyCodeForDate, getFyInvoiceConfig } from "./yearEnd";
 
@@ -219,6 +219,90 @@ export const saveSampleIssue = onCall(async (req) => {
       : (fyInvCfg.resetWithPrefix ? `SMP${fyInvCfg.prefixYear}-${String(nextSeq).padStart(3, "0")}` : `SMP-${String(nextSeq).padStart(3, "0")}`);
     if (!old) tx.set(counterRef, { n: nextSeq }, { merge: true });
 
+    const newSummary = outItems.map((it) => ({
+      productId: str(it.productId),
+      productName: str(it.productName),
+      batchNo: str(it.batchNo),
+      qty: num(it.qty),
+    }));
+    const oldSummary = oldItems.map((it) => ({
+      productId: str(it.productId),
+      productName: str(it.productName),
+      batchNo: str(it.batchNo),
+      qty: num(it.qty),
+    }));
+
+    const aggByProd = (arr: Array<{ productId: string; productName: string; qty: number }>) => {
+      const m = new Map<string, { name: string; qty: number }>();
+      for (const r of arr) {
+        const cur = m.get(r.productId);
+        m.set(r.productId, { name: r.productName || cur?.name || r.productId, qty: (cur?.qty ?? 0) + r.qty });
+      }
+      return m;
+    };
+
+    const historyChanges: string[] = [];
+    if (old) {
+      const oldAgg = aggByProd(oldSummary);
+      const newAgg = aggByProd(newSummary);
+      for (const [pid, nInfo] of newAgg.entries()) {
+        const oInfo = oldAgg.get(pid);
+        if (!oInfo) historyChanges.push(`+ ${nInfo.name}: ${nInfo.qty} qty`);
+        else if (oInfo.qty !== nInfo.qty) historyChanges.push(`${nInfo.name}: ${oInfo.qty} -> ${nInfo.qty} qty`);
+      }
+      for (const [pid, oInfo] of oldAgg.entries()) {
+        if (!newAgg.has(pid)) historyChanges.push(`- ${oInfo.name}: ${oInfo.qty} qty removed`);
+      }
+      if (str(old.dateKey) && str(old.dateKey) !== istDayKey(sampleDate)) {
+        historyChanges.push(`Date: ${str(old.dateKey)} -> ${istDayKey(sampleDate)}`);
+      }
+      if (str(old.mrId) !== reqMrId) {
+        historyChanges.push(`MR: ${str(old.mrName) || "MR"} -> ${mrName}`);
+      }
+      if (str(old.doctorName) !== doctorName) {
+        historyChanges.push(`Doctor: ${str(old.doctorName) || "None"} -> ${doctorName || "None"}`);
+      }
+      if (str(old.note) !== note) {
+        historyChanges.push(note ? `Note: ${note}` : "Note cleared");
+      }
+    }
+
+    const baseHistory = old
+      ? (Array.isArray(old.history) && old.history.length > 0
+          ? [...(old.history as Array<Record<string, unknown>>)]
+          : [{
+              action: "created",
+              at: (old.createdAt as Timestamp | undefined) ?? (old.date as Timestamp | undefined) ?? Timestamp.now(),
+              by: str(old.createdByName) || str(old.mrName) || "System",
+              byId: str(old.createdBy) || str(old.mrId),
+              mrName: str(old.mrName),
+              doctorName: str(old.doctorName),
+              note: str(old.note),
+              dateKey: str(old.dateKey),
+              totalQty: num(old.totalQty),
+              changes: [] as string[],
+              items: oldSummary,
+            }])
+      : [];
+
+    const nextHistory = [
+      ...baseHistory,
+      {
+        action: old ? "edited" : "created",
+        at: Timestamp.now(),
+        by: me.name || me.uid,
+        byId: me.uid,
+        mrName,
+        doctorName,
+        note,
+        dateKey: istDayKey(sampleDate),
+        ...(old ? { prevTotalQty: num(old.totalQty) } : {}),
+        totalQty: outTotalQty,
+        changes: historyChanges,
+        items: newSummary,
+      },
+    ];
+
     const payload: Record<string, unknown> = {
       sampleNo: nextSeq,
       voucherNo: outVoucherNo,
@@ -234,6 +318,7 @@ export const saveSampleIssue = onCall(async (req) => {
       items: outItems,
       totalQty: outTotalQty,
       totalPurchaseValue: outTotalPurchaseValue,
+      history: nextHistory,
       updatedAt: FieldValue.serverTimestamp(),
       ...(old ? {} : { createdBy: me.uid, createdByName: me.name, createdAt: FieldValue.serverTimestamp() }),
     };
@@ -255,6 +340,7 @@ export const saveSampleIssue = onCall(async (req) => {
     });
   });
 
+  await invalidateAdminDashboardCache();
   return {
     id: ref.id,
     voucherNo: outVoucherNo,
@@ -334,5 +420,6 @@ export const deleteSampleIssue = onCall(async (req) => {
     });
   });
 
+  await invalidateAdminDashboardCache();
   return { ok: true };
 });

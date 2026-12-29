@@ -207,6 +207,7 @@ class Doctor {
   final List<CallScheduleRule> callSchedule;
   final String callNote;
   final double commissionPct;
+  final String rewardMode; // 'pct' | 'biz'
   final String mrId;
   final String createdBy;
   final bool active;
@@ -236,6 +237,7 @@ class Doctor {
     this.callSchedule = const [],
     this.callNote = '',
     this.commissionPct = 0,
+    this.rewardMode = 'pct',
     this.mrId = '',
     this.createdBy = '',
     this.active = true,
@@ -277,6 +279,7 @@ class Doctor {
       callSchedule: rawSchedule,
       callNote: _s(m['callNote']),
       commissionPct: _d(m['commissionPct']),
+      rewardMode: _s(m['rewardMode']) == 'biz' ? 'biz' : 'pct',
       mrId: _s(m['mrId']),
       createdBy: _s(m['createdBy']),
       active: m['active'] != false,
@@ -308,6 +311,7 @@ class Doctor {
         'callSchedule': [for (final r in callSchedule) if (r.weeks.isNotEmpty && r.days.isNotEmpty) r.toMap()],
         'callNote': callNote,
         'commissionPct': commissionPct,
+        'rewardMode': rewardMode,
         'active': active,
         'updatedAt': FieldValue.serverTimestamp(),
       };
@@ -1959,6 +1963,73 @@ class SampleItem {
       );
 }
 
+class SampleHistoryItem {
+  final String productId;
+  final String productName;
+  final String batchNo;
+  final int qty;
+
+  const SampleHistoryItem({
+    required this.productId,
+    required this.productName,
+    this.batchNo = '',
+    this.qty = 0,
+  });
+
+  factory SampleHistoryItem.fromMap(Map<String, dynamic> m) => SampleHistoryItem(
+        productId: _s(m['productId']),
+        productName: _s(m['productName']),
+        batchNo: _s(m['batchNo']),
+        qty: _i(m['qty']),
+      );
+}
+
+class SampleHistoryEntry {
+  final String action;
+  final DateTime? at;
+  final String by;
+  final String mrName;
+  final String doctorName;
+  final String note;
+  final String dateKey;
+  final int totalQty;
+  final int? prevTotalQty;
+  final List<String> changes;
+  final List<SampleHistoryItem> items;
+
+  const SampleHistoryEntry({
+    required this.action,
+    this.at,
+    this.by = '',
+    this.mrName = '',
+    this.doctorName = '',
+    this.note = '',
+    this.dateKey = '',
+    this.totalQty = 0,
+    this.prevTotalQty,
+    this.changes = const [],
+    this.items = const [],
+  });
+
+  factory SampleHistoryEntry.fromMap(Map<String, dynamic> m) {
+    final rawChanges = (m['changes'] as List?) ?? const [];
+    final rawItems = (m['items'] as List?) ?? const [];
+    return SampleHistoryEntry(
+      action: _s(m['action']).isNotEmpty ? _s(m['action']) : 'created',
+      at: _ts(m['at']),
+      by: _s(m['by']),
+      mrName: _s(m['mrName']),
+      doctorName: _s(m['doctorName']),
+      note: _s(m['note']),
+      dateKey: _s(m['dateKey']),
+      totalQty: _i(m['totalQty']),
+      prevTotalQty: m['prevTotalQty'] != null ? _i(m['prevTotalQty']) : null,
+      changes: [for (final c in rawChanges) if (_s(c).isNotEmpty) _s(c)],
+      items: [for (final it in rawItems) if (it is Map) SampleHistoryItem.fromMap(Map<String, dynamic>.from(it))],
+    );
+  }
+}
+
 class SampleIssue {
   final String id;
   final int sampleNo;
@@ -1974,6 +2045,10 @@ class SampleIssue {
   final int totalQty;
   final double totalPurchaseValue;
   final List<SampleItem> items;
+  final DateTime? createdAt;
+  final String createdByName;
+  final DateTime? updatedAt;
+  final List<SampleHistoryEntry> history;
 
   const SampleIssue({
     required this.id,
@@ -1990,6 +2065,10 @@ class SampleIssue {
     this.totalQty = 0,
     this.totalPurchaseValue = 0,
     this.items = const [],
+    this.createdAt,
+    this.createdByName = '',
+    this.updatedAt,
+    this.history = const [],
   });
 
   factory SampleIssue.fromDoc(DocumentSnapshot d) {
@@ -1998,6 +2077,7 @@ class SampleIssue {
     final dk = _s(m['dateKey']);
     final mk = _s(m['monthKey']).isNotEmpty ? _s(m['monthKey']) : (dk.length >= 7 ? dk.substring(0, 7) : '');
     final rawItems = (m['items'] as List?) ?? const [];
+    final rawHist = (m['history'] as List?) ?? const [];
     return SampleIssue(
       id: d.id,
       sampleNo: _i(m['sampleNo']),
@@ -2013,6 +2093,10 @@ class SampleIssue {
       totalQty: _i(m['totalQty']),
       totalPurchaseValue: _d(m['totalPurchaseValue']),
       items: [for (final it in rawItems) if (it is Map) SampleItem.fromMap(Map<String, dynamic>.from(it))],
+      createdAt: _ts(m['createdAt']),
+      createdByName: _s(m['createdByName']),
+      updatedAt: _ts(m['updatedAt']),
+      history: [for (final h in rawHist) if (h is Map) SampleHistoryEntry.fromMap(Map<String, dynamic>.from(h))],
     );
   }
 }

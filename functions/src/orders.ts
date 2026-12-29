@@ -1,7 +1,7 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
-import { caller, db, HttpsError, istDayKey, istMonthKey, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
+import { caller, db, HttpsError, invalidateAdminDashboardCache, istDayKey, istMonthKey, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
 import { billBelongsToAccount, bookAccount, entryBase, resolveCnAllocs } from "./books";
 import { assertDateWritable, fyCodeForDate, getFyInvoiceConfig } from "./yearEnd";
 
@@ -776,6 +776,7 @@ export const placeOrder = onCall(async (req) => {
     return { orderId: orderRef.id, orderNo, ...(directBillNo ? { billNo: directBillNo } : {}), total: finalTotal };
   });
 
+  await invalidateAdminDashboardCache();
   return result;
 });
 
@@ -1051,6 +1052,7 @@ export const setOrderStatus = onCall(async (req) => {
       machineName: me.isAdmin ? "Admin Web" : "Salesman App",
     });
   });
+  await invalidateAdminDashboardCache();
   return { ok: true, orderId, billNo: resultBillNo, ...(deliveryMrIdUpdated ? { deliveryMrIdUpdated: true } : {}) };
 });
 
@@ -1164,6 +1166,7 @@ export const recordPayment = onCall(async (req) => {
       machineName: me.isAdmin ? "Admin Web" : "Salesman App",
     });
   });
+  await invalidateAdminDashboardCache();
   return { paymentId: payRef.id, approval: requireApproval ? "pending" : "approved", billAllocations: savedAllocs };
 });
 
@@ -1243,6 +1246,7 @@ export const deleteOrder = onCall(async (req) => {
     });
     tx.delete(ref);
   });
+  await invalidateAdminDashboardCache();
   return { ok: true };
 });
 
@@ -1405,5 +1409,6 @@ export const saveSaleReturn = onCall(async (req) => {
     });
     return { orderId: retRef.id, billNo, total };
   });
+  await invalidateAdminDashboardCache();
   return result;
 });

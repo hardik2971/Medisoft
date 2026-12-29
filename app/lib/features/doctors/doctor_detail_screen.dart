@@ -202,6 +202,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
         .fold<double>(0, (s, p) => s + p.outstanding);
     final settlementsAsync = ref.watch(doctorSettlementsProvider(widget.id));
     final rulesAsync = ref.watch(doctorCommissionRulesProvider(widget.id));
+    final overridesAsync = ref.watch(doctorRewardOverridesProvider(widget.id));
     final showAnyOs = allLinkedParties.any(canSeeOs);
 
     return PremiumPage(
@@ -258,7 +259,12 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                                   'OPD ${d.opdCount}',
                                   color: AppColors.accent,
                                 ),
-                              if (d.commissionPct > 0)
+                              if (d.rewardMode == 'biz')
+                                const Pill(
+                                  'Biz (Excl. GST)',
+                                  color: AppColors.accent,
+                                )
+                              else if (d.commissionPct > 0)
                                 Pill(
                                   '${d.commissionPct}% comm.',
                                   color: AppColors.gold,
@@ -599,12 +605,14 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
               biz,
               rulesAsync.valueOrNull ?? const {},
               settlementsAsync.valueOrNull ?? const [],
+              overridesAsync.valueOrNull ?? const [],
               activeFy,
               viewedFy,
               prevYeBal,
               bizAsync.isLoading ||
                   settlementsAsync.isLoading ||
-                  rulesAsync.isLoading,
+                  rulesAsync.isLoading ||
+                  overridesAsync.isLoading,
             ),
           if (_tab == 1)
             ..._buildProductHistory(
@@ -1791,6 +1799,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     _DocBizData biz,
     Map<String, double> rules,
     List<DoctorSettlement> settlements,
+    List<Map<String, dynamic>> qtyOverrides,
     FinancialYear activeFy,
     FinancialYear viewedFy,
     YearEndDoctorBalance? prevYeBal,
@@ -1802,6 +1811,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
       orders: biz.orders,
       rules: rules,
       settlements: settlements,
+      qtyOverrides: qtyOverrides,
       activeFyStartDate: activeFy.prevFyCode.isNotEmpty && !isClosedFyView
           ? activeFy.startDate
           : null,
@@ -2001,7 +2011,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                                 ),
                               ),
                               Text(
-                                'Default ${d.commissionPct.toStringAsFixed(1)}% · ${summary.bills.length} bills · ${summary.signedNetPending < -0.01 ? 'Net Pending ${inr(summary.signedNetPending)}' : 'Payable ${inr(summary.signedNetPending)}'}',
+                                '${d.rewardMode == 'biz' ? 'Biz (Excl. GST)' : 'Default ${d.commissionPct.toStringAsFixed(1)}%'} · ${summary.bills.length} bills · ${summary.signedNetPending < -0.01 ? 'Net Pending ${inr(summary.signedNetPending)}' : 'Payable ${inr(summary.signedNetPending)}'}',
                                 style: const TextStyle(
                                   fontSize: 11,
                                   color: AppColors.textMuted,

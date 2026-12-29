@@ -18,37 +18,27 @@ class ProductsScreen extends ConsumerStatefulWidget {
 
 class _ProductsScreenState extends ConsumerState<ProductsScreen> {
   String _q = '';
-  String? _cat;
 
   @override
   Widget build(BuildContext context) {
     final products = ref.watch(productsProvider);
-    final cats = ref.watch(categoriesProvider).valueOrNull ?? const <String>[];
     final isAdmin = ref.watch(currentUserProvider).valueOrNull?.isAdmin == true;
     return PremiumPage(
       title: 'Products',
-      subtitle: 'Rates update live from master',
+      subtitle: 'Product MRP & contents',
       fab: isAdmin ? FloatingActionButton.extended(onPressed: () => context.push('/product/edit'), icon: const Icon(Icons.add_rounded), label: const Text('Product')) : null,
       slivers: [
-        SliverToBoxAdapter(child: SearchBox(hint: 'Search product or company', onChanged: (v) => setState(() => _q = v.toLowerCase()))),
-        SliverToBoxAdapter(
-          child: SizedBox(
-            height: 44,
-            child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
-              Padding(padding: const EdgeInsets.only(right: 8), child: ChoiceChip(label: const Text('All'), selected: _cat == null, onSelected: (_) => setState(() => _cat = null))),
-              for (final c in cats) Padding(padding: const EdgeInsets.only(right: 8), child: ChoiceChip(label: Text(c), selected: _cat == c, onSelected: (_) => setState(() => _cat = c))),
-            ]),
-          ),
-        ),
+        SliverToBoxAdapter(child: SearchBox(hint: 'Search product or contents', onChanged: (v) => setState(() => _q = v.toLowerCase()))),
         AsyncSliver(
           value: products,
           builder: (all) {
-            final list = all.where((p) => (_cat == null || p.category == _cat) && (_q.isEmpty || '${p.name} ${p.company}'.toLowerCase().contains(_q))).toList();
+            final list = all.where((p) => _q.isEmpty || '${p.name} ${p.drugName}'.toLowerCase().contains(_q)).toList();
             if (list.isEmpty) return const SliverFillRemaining(hasScrollBody: false, child: EmptyState(icon: Icons.inventory_2_outlined, title: 'No products'));
             return SliverList.builder(
               itemCount: list.length,
               itemBuilder: (_, i) {
                 final p = list[i];
+                final mrpText = p.mrp == p.mrp.roundToDouble() ? p.mrp.toInt().toString() : p.mrp.toStringAsFixed(2);
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
                   child: GlassCard(
@@ -59,22 +49,16 @@ class _ProductsScreenState extends ConsumerState<ProductsScreen> {
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(p.name, style: const TextStyle(fontWeight: FontWeight.w700)),
-                          Text('${p.packing} · ${p.company} · ${p.category}', style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
-                          const SizedBox(height: 6),
-                          Wrap(spacing: 6, runSpacing: 6, children: [
-                            Pill('MRP ₹${p.mrp}', color: AppColors.textMuted),
-                            Pill('PTR ₹${p.ptr}', color: AppColors.accent),
-                            if (p.pts > 0) Pill('PTS ₹${p.pts}', color: AppColors.violet),
-                            Pill('Net ₹${p.netRate}', color: AppColors.primary),
-                            if (p.batchCount > 0) Pill('${p.batchCount} batch${p.batchCount == 1 ? '' : 'es'}', color: AppColors.gold, icon: Icons.qr_code_2_rounded),
-                          ]),
+                          Text(p.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                          const SizedBox(height: 3),
+                          Text(
+                            p.drugName.trim().isNotEmpty ? 'Contains: ${p.drugName.trim()}' : 'Contains: —',
+                            style: const TextStyle(color: AppColors.textMuted, fontSize: 12),
+                          ),
                         ]),
                       ),
-                      Column(children: [
-                        Text('${p.stock}', style: TextStyle(fontWeight: FontWeight.w800, color: p.stock > 0 ? AppColors.text : AppColors.danger)),
-                        const Text('stock', style: TextStyle(color: AppColors.textMuted, fontSize: 11)),
-                      ]),
+                      const SizedBox(width: 8),
+                      Pill('MRP ₹$mrpText', color: AppColors.primaryDeep),
                     ]),
                   ).stagger(i),
                 );
@@ -87,86 +71,65 @@ class _ProductsScreenState extends ConsumerState<ProductsScreen> {
   }
 }
 
-/// Product detail sheet: rates, purchase info and stock batches (nearest expiry first).
+/// Product detail sheet: Product Name, MRP, and Contains (Composition).
 Future<void> showProductSheet(BuildContext context, Product p, {required bool isAdmin}) => showModalBottomSheet(
       context: context,
-      isScrollControlled: true,
       builder: (_) => _ProductSheet(product: p, isAdmin: isAdmin),
     );
 
-class _ProductSheet extends ConsumerWidget {
+class _ProductSheet extends StatelessWidget {
   const _ProductSheet({required this.product, required this.isAdmin});
   final Product product;
   final bool isAdmin;
 
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final p = product;
-    final batches = ref.watch(productBatchesProvider(p.id));
-    return SizedBox(
-      height: MediaQuery.sizeOf(context).height * 0.82,
-      child: ListView(padding: const EdgeInsets.fromLTRB(20, 0, 20, 24), children: [
-        Row(children: [
-          const IconBubble(icon: Icons.medication_rounded, gradient: AppColors.violetGradient, size: 48),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(p.name, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
-              Text([p.packing, p.company, p.category].where((e) => e.isNotEmpty).join(' · '), style: const TextStyle(color: AppColors.textMuted)),
-            ]),
-          ),
-          if (isAdmin)
-            IconButton.filledTonal(
-              tooltip: 'Edit',
-              icon: const Icon(Icons.edit_rounded),
-              onPressed: () {
-                Navigator.pop(context);
-                context.push('/product/edit', extra: p);
-              },
-            ),
-        ]).animate().fadeIn().slideY(begin: 0.1),
-        const SizedBox(height: 16),
-        GlassCard(
-          child: Column(children: [
-            Row(children: [
-              _rate('MRP', p.mrp, AppColors.textMuted),
-              _rate('PTR', p.ptr, AppColors.accent),
-              _rate('PTS', p.pts, AppColors.violet),
-              _rate('Net', p.netRate, AppColors.primary),
-            ]),
-            const Divider(height: 22),
-            Wrap(spacing: 6, runSpacing: 6, children: [
-              Pill('Sale GST ${_n(p.gstPct)}%', color: AppColors.textMuted),
-              Pill('Stock ${p.stock}', color: p.stock > 0 ? AppColors.primary : AppColors.danger, icon: Icons.inventory_2_outlined),
-              if (isAdmin && p.purchaseRate > 0) Pill('Purchase ₹${_n(p.purchaseRate)}', color: AppColors.gold),
-              if (isAdmin && p.landingCost > 0) Pill('Landing ₹${_n(p.landingCost)}', color: AppColors.gold),
-              if (p.lastPurchaseAt != null) Pill('Last purchase ${fmtDate(p.lastPurchaseAt)}', color: AppColors.textMuted),
-            ]),
-          ]),
-        ).animate().fadeIn(delay: 80.ms),
-        const SizedBox(height: 18),
-        const Text('BATCHES', style: TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 1.2)),
-        const SizedBox(height: 10),
-        batches.when(
-          loading: () => const ShimmerList(count: 2, height: 64),
-          error: (e, _) => Text(friendlyError(e), style: const TextStyle(color: AppColors.danger)),
-          data: (list) => list.isEmpty
-              ? const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('No batches yet — they are added by purchase bills in the admin panel.', style: TextStyle(color: AppColors.textMuted)))
-              : Column(children: [for (final (i, b) in list.indexed) Padding(padding: const EdgeInsets.only(bottom: 10), child: BatchTile(batch: b).stagger(i))]),
-        ),
-      ]),
-    );
-  }
-
   static String _n(double v) => v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(2);
 
-  Widget _rate(String k, double v, Color c) => Expanded(
-        child: Column(children: [
-          Text(k, style: TextStyle(color: c, fontWeight: FontWeight.w700, fontSize: 12)),
-          const SizedBox(height: 2),
-          Text(v > 0 ? '₹${_n(v)}' : '—', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+  @override
+  Widget build(BuildContext context) {
+    final p = product;
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const IconBubble(icon: Icons.medication_rounded, gradient: AppColors.violetGradient, size: 46),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(p.name, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+            ),
+            if (isAdmin)
+              IconButton.filledTonal(
+                tooltip: 'Edit',
+                icon: const Icon(Icons.edit_rounded),
+                onPressed: () {
+                  Navigator.pop(context);
+                  context.push('/product/edit', extra: p);
+                },
+              ),
+          ]),
+          const SizedBox(height: 14),
+          GlassCard(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Product MRP', style: TextStyle(color: AppColors.textMuted, fontWeight: FontWeight.w700, fontSize: 13)),
+                  Text('₹${_n(p.mrp)}', style: const TextStyle(color: AppColors.primaryDeep, fontWeight: FontWeight.w800, fontSize: 18)),
+                ],
+              ),
+              const Divider(height: 20),
+              const Text('Product Contains', style: TextStyle(color: AppColors.textMuted, fontWeight: FontWeight.w700, fontSize: 12)),
+              const SizedBox(height: 4),
+              Text(
+                p.drugName.trim().isNotEmpty ? p.drugName.trim() : '—',
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+              ),
+            ]),
+          ),
         ]),
-      );
+      ),
+    );
+  }
 }
 
 class BatchTile extends StatelessWidget {

@@ -60,6 +60,7 @@ export interface ReportParams {
   includeStockInPnl?: boolean;
   commPctOverride?: number;
   inactiveDays?: number;
+  mobile?: boolean;
 }
 
 export const SOLD_STATUSES = new Set(["billed", "ready", "dispatched", "delivered"]);

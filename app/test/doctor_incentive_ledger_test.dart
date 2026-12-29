@@ -157,6 +157,7 @@ void main() {
                 DoctorSettlement(id: 'adv-1', doctorId: 'dr-1', type: 'advance', amount: 500, date: DateTime(2026, 12, 20)),
               ])),
           doctorCommissionRulesProvider('dr-1').overrideWith((ref) async => const {}),
+          doctorRewardOverridesProvider('dr-1').overrideWith((ref) => Stream.value(const [])),
         ],
         child: MaterialApp(
           theme: AppTheme.light,
@@ -175,5 +176,45 @@ void main() {
     expect(find.text('Bill-wise Incentive'), findsOneWidget);
     expect(find.text('Give Advance'), findsOneWidget);
     expect(find.textContaining('₹500.00 active — automatically cuts from future bill compensations'), findsOneWidget);
+  });
+
+  test('computeDoctorBillIncentives supports direct Biz (Excl. GST) mode and qty overrides', () {
+    const bizDr = Doctor(
+      id: 'dr-biz',
+      name: 'DR. BIZ',
+      areaId: 'a-1',
+      areaName: 'Surat',
+      commissionPct: 10,
+      rewardMode: 'biz',
+      relatedPartyIds: ['p-1'],
+    );
+    final bizSummary = computeDoctorBillIncentives(
+      doctor: bizDr,
+      orders: [bill1, bill2],
+      rules: const {'p-1|pr-2': 15}, // ignored in biz mode
+      settlements: const [],
+    );
+    expect(bizSummary.totalSales, 3000);
+    expect(bizSummary.totalEarned, 3000); // directly pre-GST taxable invoice amount, not %
+
+    final ovSummary = computeDoctorBillIncentives(
+      doctor: dr,
+      orders: [bill1],
+      rules: const {},
+      settlements: const [],
+      qtyOverrides: const [
+        {
+          'partyId': 'p-1',
+          'productId': 'pr-1',
+          'from': '2026-12-01',
+          'to': '2026-12-31',
+          'billedQty': 10,
+          'adjustedQty': 8,
+          'deltaQty': -2,
+        },
+      ],
+    );
+    expect(ovSummary.bills.single.products.single.qty, 8);
+    expect(ovSummary.totalEarned, 80); // 10% of 800
   });
 }

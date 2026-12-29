@@ -177,6 +177,14 @@ final doctorSettlementsProvider = StreamProvider.autoDispose.family<List<DoctorS
   ),
 );
 
+final doctorRewardOverridesProvider = StreamProvider.autoDispose.family<List<Map<String, dynamic>>, String>(
+  (ref, doctorId) => guardedAuthStream(
+    ref,
+    () => ref.watch(repoProvider).doctorRewardOverrides(doctorId),
+    whenSignedOut: const [],
+  ),
+);
+
 final cashBankAccountsProvider = StreamProvider.autoDispose<List<CashBankAccount>>((ref) {
   final isAdmin = ref.watch(currentUserProvider).valueOrNull?.isAdmin == true;
   if (!isAdmin) return Stream.value(const []);

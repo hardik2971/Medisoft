@@ -517,7 +517,9 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
         relatedPartyId: finalPartyIds[0] ?? "", relatedPartyName: finalPartyNames[0] ?? "",
         relatedPartyIds: finalPartyIds, relatedPartyNames: finalPartyNames,
         certificatePhoto, letterheadPhoto,
-        commissionPct: Number(s("commissionPct")) || 0, active: f.get("active") !== null, updatedAt: serverTimestamp(),
+        commissionPct: Number(s("commissionPct")) || 0,
+        rewardMode: s("rewardMode") === "biz" ? "biz" : "pct",
+        active: f.get("active") !== null, updatedAt: serverTimestamp(),
       };
 
       const batch = writeBatch(db);
@@ -563,6 +565,12 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
           </select>
         </Field>
         <Field label="Default commission %"><input name="commissionPct" type="number" step="0.01" min={0} max={100} defaultValue={d.commissionPct ?? ""} className="input" /></Field>
+        <Field label="Reward calculation">
+          <select name="rewardMode" defaultValue={d.rewardMode === "biz" ? "biz" : "pct"} className="input">
+            <option value="pct">Commission %</option>
+            <option value="biz">Biz Count (Direct Pre-GST Invoice Amt, no %)</option>
+          </select>
+        </Field>
         <div className="sm:col-span-2">
           <div className="mb-1 flex items-center justify-between gap-2">
             <span className="label mb-0">Related parties (one doctor can have multiple)</span>

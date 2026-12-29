@@ -92,6 +92,7 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
   required List<SalesOrder> orders,
   required Map<String, double> rules,
   required List<DoctorSettlement> settlements,
+  List<Map<String, dynamic>> qtyOverrides = const [],
   DateTime? activeFyStartDate,
   DateTime? maxFyEndDate,
 }) {
@@ -112,6 +113,45 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
       return cmp != 0 ? cmp : a.orderNo.compareTo(b.orderNo);
     });
 
+  final isBizMode = doctor.rewardMode == 'biz';
+  String dkOf(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  // Precompute per-(partyId, productId) scaling factors for quantity overrides from Dr Reward.
+  final prodScaleByLine = <String, double>{}; // key: '${order.id}|${productId}' -> factor
+  if (qtyOverrides.isNotEmpty) {
+    for (final ov in qtyOverrides) {
+      final ovParty = '${ov['partyId'] ?? ''}'.trim();
+      final ovProd = '${ov['productId'] ?? ''}'.trim();
+      final fromKey = '${ov['from'] ?? ''}'.trim();
+      final toKey = '${ov['to'] ?? ''}'.trim();
+      final delta = ((ov['deltaQty'] as num?)?.toDouble() ??
+          (((ov['adjustedQty'] as num?)?.toDouble() ?? 0) - ((ov['billedQty'] as num?)?.toDouble() ?? 0)));
+      if (ovParty.isEmpty || ovProd.isEmpty || delta.abs() < 0.001) continue;
+      final matching = <({String key, double qty})>[];
+      var billedSum = 0.0;
+      for (final o in relevant) {
+        if (o.partyId != ovParty) continue;
+        final dk = dkOf(o.billedAt ?? o.createdAt);
+        if (fromKey.isNotEmpty && dk.compareTo(fromKey) < 0) continue;
+        if (toKey.isNotEmpty && dk.compareTo(toKey) > 0) continue;
+        final sign = o.isReturn ? -1.0 : 1.0;
+        for (final it in o.items) {
+          if (it.productId != ovProd) continue;
+          final q = sign * it.qty.abs();
+          billedSum += q;
+          matching.add((key: '${o.id}|${it.productId}', qty: q));
+        }
+      }
+      if (billedSum.abs() > 0.001 && matching.isNotEmpty) {
+        final factor = (billedSum + delta) / billedSum;
+        for (final m in matching) {
+          prodScaleByLine[m.key] = (prodScaleByLine[m.key] ?? 1.0) * factor;
+        }
+      }
+    }
+  }
+
   final baseBills = <DoctorBillIncentive>[];
   var totalSales = 0.0;
   var totalEarned = 0.0;
@@ -123,15 +163,18 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
     final prodLines = <DoctorBillProductLine>[];
 
     for (final it in o.items) {
-      final lineTaxable = sign * it.taxable;
-      final pct = rules['${o.partyId}|${it.productId}'] ?? doctor.commissionPct;
-      final lineInc = lineTaxable * pct / 100;
+      final scale = prodScaleByLine['${o.id}|${it.productId}'] ?? 1.0;
+      final lineTaxable = sign * it.taxable * scale;
+      final pct = isBizMode ? 100.0 : (rules['${o.partyId}|${it.productId}'] ?? doctor.commissionPct);
+      final lineInc = isBizMode ? lineTaxable : (lineTaxable * pct / 100);
       billTaxable += lineTaxable;
       billEarned += lineInc;
+      final rawQty = (o.isReturn ? -1 : 1) * it.qty.abs();
+      final adjQty = (rawQty * scale).round();
       prodLines.add(DoctorBillProductLine(
         productId: it.productId,
         productName: it.productName.isEmpty ? it.productId : it.productName,
-        qty: (o.isReturn ? -1 : 1) * it.qty.abs(),
+        qty: adjQty,
         free: (o.isReturn ? -1 : 1) * it.free.abs(),
         taxable: _r2(lineTaxable),
         pct: pct,
@@ -143,7 +186,7 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
     final be = _r2(billEarned);
     totalSales = _r2(totalSales + bt);
     totalEarned = _r2(totalEarned + be);
-    final effPct = bt.abs() > 0.01 ? _r2((be / bt) * 100) : doctor.commissionPct;
+    final effPct = isBizMode ? 100.0 : (bt.abs() > 0.01 ? _r2((be / bt) * 100) : doctor.commissionPct);
 
     baseBills.add(DoctorBillIncentive(
       order: o,

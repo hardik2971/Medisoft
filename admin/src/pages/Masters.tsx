@@ -665,7 +665,19 @@ export function Doctors() {
         );
       },
     },
-    { key: "commissionPct", label: "Default %", align: "right", render: (d) => (d.commissionPct ? <Badge color="violet">{d.commissionPct}%</Badge> : "—") },
+    {
+      key: "commissionPct",
+      label: "Default %",
+      align: "right",
+      render: (d) =>
+        d.rewardMode === "biz" ? (
+          <Badge color="blue">Biz (Excl. GST)</Badge>
+        ) : d.commissionPct ? (
+          <Badge color="violet">{d.commissionPct}%</Badge>
+        ) : (
+          "—"
+        ),
+    },
     { key: "rules", label: "Product rules", align: "right", value: (d) => ruleCount.get(d.id) ?? 0 },
     { key: "visitCount", label: "Visits", align: "right", value: (d) => Number(d.visitCount) || 0 },
     { key: "lastVisitAt", label: "Last visit", value: (d) => d.lastVisitAt?.seconds ?? 0, render: (d) => fmtDate(d.lastVisitAt) },

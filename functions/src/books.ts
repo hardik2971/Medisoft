@@ -2,7 +2,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { onDocumentCreated, onDocumentDeleted, onDocumentUpdated } from "firebase-functions/v2/firestore";
 import { onCall } from "firebase-functions/v2/https";
 
-import { caller, db, HttpsError, istDayKey, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
+import { caller, db, HttpsError, invalidateAdminDashboardCache, istDayKey, num, requireAdmin, round2, str, Timestamp, writeAuditLog } from "./common";
 import { assertDateWritable, fyCodeForDate } from "./yearEnd";
 
 /**
@@ -186,6 +186,7 @@ export const postBookEntry = onCall(async (req) => {
         createdAt: FieldValue.serverTimestamp(),
       });
     });
+    await invalidateAdminDashboardCache();
     return { id: pendingRef.id, approval: "pending" };
   }
 
@@ -301,6 +302,7 @@ export const postBookEntry = onCall(async (req) => {
       userName: me.name,
     });
   });
+  await invalidateAdminDashboardCache();
   return { id: ref.id };
 });
 
@@ -561,6 +563,7 @@ export const updateBookEntry = onCall(async (req) => {
       userName: me.name,
     });
   });
+  await invalidateAdminDashboardCache();
   return { ok: true };
 });
 
@@ -707,6 +710,7 @@ export const updateReceipt = onCall(async (req) => {
       userName: me.name,
     });
   });
+  await invalidateAdminDashboardCache();
   return { ok: true };
 });
 
@@ -770,6 +774,7 @@ export const deleteReceipt = onCall(async (req) => {
     });
     tx.delete(pRef);
   });
+  await invalidateAdminDashboardCache();
   return { ok: true };
 });
 
@@ -895,6 +900,7 @@ export const decidePaymentApproval = onCall(async (req) => {
     });
   });
 
+  await invalidateAdminDashboardCache();
   return { ok: true };
 });
 
@@ -955,6 +961,7 @@ export const deleteBookEntry = onCall(async (req) => {
     });
     tx.delete(ref);
   });
+  await invalidateAdminDashboardCache();
   return { ok: true };
 });
 
@@ -1069,6 +1076,7 @@ export const adjustSupplierAdvance = onCall(async (req) => {
       if (amt > 0) tx.update(billById.get(bid)!.ref, { paidAmount: FieldValue.increment(amt) });
     }
   });
+  await invalidateAdminDashboardCache();
   return { ok: true, adjusted: totalAdjusted };
 });
 
@@ -1089,6 +1097,7 @@ export const onExpenseUpdated = onDocumentUpdated("expenses/{id}", async (ev) =>
     accountId: str(e.categoryId), accountName: str(e.categoryName),
     narration: [str(e.paidTo), str(e.note)].filter(Boolean).join(" · "), mode: str(e.mode) || "Cash",
   });
+  await invalidateAdminDashboardCache();
 });
 
 /** Office Expense entries (app / admin) post to the Cash Book (mode Cash) or Bank Book (any other mode). */
@@ -1106,11 +1115,15 @@ export const onExpenseCreated = onDocumentCreated("expenses/{id}", async (ev) =>
     source: "Office expense", expenseId: ev.params.id, createdBy: str(e.createdBy), createdByName: str(e.createdByName), createdAt: FieldValue.serverTimestamp(),
   });
   await ev.data!.ref.update({ bookEntryId: id });
+  await invalidateAdminDashboardCache();
 });
 
 export const onExpenseDeleted = onDocumentDeleted("expenses/{id}", async (ev) => {
   const linked = str(ev.data?.data()?.bookEntryId) || `exp-${ev.params.id}`;
   const ref = db.doc(`bookEntries/${linked}`);
   const s = await ref.get();
-  if (s.exists && (s.data()!.expenseId === ev.params.id || linked === `exp-${ev.params.id}`)) await ref.delete();
+  if (s.exists && (s.data()!.expenseId === ev.params.id || linked === `exp-${ev.params.id}`)) {
+    await ref.delete();
+    await invalidateAdminDashboardCache();
+  }
 });

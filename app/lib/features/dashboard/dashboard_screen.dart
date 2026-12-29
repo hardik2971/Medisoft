@@ -617,9 +617,7 @@ class _QuickActions extends StatelessWidget {
       (Icons.volunteer_activism_rounded, 'Dr. Incentive', AppColors.violetGradient, '/dr-incentive'),
       (Icons.insights_rounded, 'Reports', AppColors.primaryGradient, '/reports'),
       (Icons.flag_rounded, 'Targets', AppColors.goldGradient, '/targets'),
-      (Icons.account_balance_rounded, 'Expense', AppColors.violetGradient, '/expenses'),
       (Icons.medication_rounded, 'Products', AppColors.primaryGradient, '/products'),
-      (Icons.map_rounded, 'Areas', AppColors.goldGradient, '/areas'),
       if (isAdmin) (Icons.manage_accounts_rounded, 'Users', AppColors.primaryGradient, '/users'),
     ];
     return Padding(

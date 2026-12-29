@@ -11,6 +11,7 @@ import {
 
 import { Badge, Card, ChartCard, ErrorBox, Skeleton, StatCard, statusColor } from "../components/ui";
 import { api, db } from "../firebase";
+import { consumeDashboardDirty } from "../lib/data";
 import { fmtDate, fmtDateTime, fmtExpiry, inr, inrShort, monthLabel, num } from "../lib/format";
 import { ALL_NAV } from "../nav";
 
@@ -70,7 +71,12 @@ export default function Dashboard() {
       setBusy(false);
     }
   }, []);
-  useEffect(() => void load(), [load]);
+  useEffect(() => {
+    void load(consumeDashboardDirty());
+    const onChanged = () => void load(true);
+    window.addEventListener("data-changed", onChanged);
+    return () => window.removeEventListener("data-changed", onChanged);
+  }, [load]);
 
   const hour = new Date().getHours();
   const greet = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
@@ -329,7 +335,7 @@ export default function Dashboard() {
                         <tr>
                           <th className="px-3 py-2 text-left font-bold">Salesman (MR)</th>
                           <th className="px-2 py-2 text-right font-bold">Bills</th>
-                          <th className="px-3 py-2 text-right font-bold">Net Sale</th>
+                          <th className="px-3 py-2 text-right font-bold">Sale (Excl. GST)</th>
                           <th className="px-3 py-2 text-right font-bold">Payment Receive</th>
                           <th className="px-3 py-2 text-right font-bold">Coll %</th>
                         </tr>
@@ -364,7 +370,7 @@ export default function Dashboard() {
               })()}
             </ChartCard>
 
-            <ChartCard title="MR Sale & Payment Receive — Year-wise (FY)" subtitle="Full FY sales, receipts & outstanding per salesman" delay={0.12}>
+            <ChartCard title="MR Sale & Payment Receive — Year-wise (FY)" subtitle="Full FY sales (Excl. GST), receipts & outstanding per salesman" delay={0.12}>
               {(() => {
                 const yRows = d.mrYearly ?? [];
                 const totSale = yRows.reduce((s, r) => s + r.netSales, 0);
@@ -379,7 +385,7 @@ export default function Dashboard() {
                         <tr>
                           <th className="px-3 py-2 text-left font-bold">Salesman (MR)</th>
                           <th className="px-2 py-2 text-right font-bold">Bills</th>
-                          <th className="px-2.5 py-2 text-right font-bold">FY Sale</th>
+                          <th className="px-2.5 py-2 text-right font-bold">FY Sale (Excl. GST)</th>
                           <th className="px-2.5 py-2 text-right font-bold">Payment Receive</th>
                           <th className="px-2 py-2 text-right font-bold">Coll %</th>
                           <th className="px-3 py-2 text-right font-bold">Outstanding</th>

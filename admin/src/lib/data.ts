@@ -26,12 +26,27 @@ async function load(key: string, path: string, constraints: QueryConstraint[]): 
   return inflight.get(key)!;
 }
 
+let dashboardDirty = false;
+
+/** Marks the Admin Dashboard cache stale so the next visit passes force=true. */
+export function markDashboardDirty() {
+  dashboardDirty = true;
+}
+
+/** Returns whether client-side mutations occurred since the last Dashboard load, resetting the flag. */
+export function consumeDashboardDirty(): boolean {
+  const dirty = dashboardDirty;
+  dashboardDirty = false;
+  return dirty;
+}
+
 export function invalidate(prefix: string) {
   for (const k of [...cache.keys()]) if (k.startsWith(prefix)) cache.delete(k);
 }
 
 /** Call after a write: drops the cache and makes every mounted table on that collection reload. */
 export function notifyChanged(...prefixes: string[]) {
+  dashboardDirty = true;
   prefixes.forEach(invalidate);
   window.dispatchEvent(new CustomEvent("data-changed", { detail: prefixes }));
 }

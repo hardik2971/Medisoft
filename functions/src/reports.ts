@@ -143,6 +143,7 @@ export const getReport = onCall({ memory: "1GiB", timeoutSeconds: 120 }, async (
     includeStockInPnl: d.includeStockInPnl === true,
     commPctOverride: d.commPctOverride != null && d.commPctOverride !== "" ? num(d.commPctOverride) : undefined,
     inactiveDays: d.inactiveDays != null && d.inactiveDays !== "" ? num(d.inactiveDays) : undefined,
+    mobile: d.mobile === true,
   };
 
   return build(params);
