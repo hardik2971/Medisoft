@@ -2206,3 +2206,125 @@ class MrReminder {
         if (id.isEmpty) 'createdAt': FieldValue.serverTimestamp(),
       };
 }
+
+String dmChatId(String uidA, String uidB) {
+  final ids = [uidA.trim(), uidB.trim()]..sort();
+  return 'dm__${ids[0]}__${ids[1]}';
+}
+
+class ChatThread {
+  final String id;
+  final String type; // 'dm' | 'group'
+  final String name;
+  final List<String> memberIds;
+  final Map<String, String> memberNames;
+  final Map<String, String> memberRoles;
+  final String createdBy;
+  final String createdByName;
+  final DateTime? createdAt;
+  final String lastMessage;
+  final DateTime? lastMessageAt;
+  final String lastSenderId;
+  final String lastSenderName;
+  final Map<String, DateTime> lastReadAt;
+
+  const ChatThread({
+    required this.id,
+    required this.type,
+    this.name = '',
+    this.memberIds = const [],
+    this.memberNames = const {},
+    this.memberRoles = const {},
+    this.createdBy = '',
+    this.createdByName = '',
+    this.createdAt,
+    this.lastMessage = '',
+    this.lastMessageAt,
+    this.lastSenderId = '',
+    this.lastSenderName = '',
+    this.lastReadAt = const {},
+  });
+
+  bool get isGroup => type == 'group';
+
+  String otherPeerId(String myUid) =>
+      memberIds.where((id) => id != myUid).firstOrNull ?? '';
+
+  String displayTitle(String myUid) {
+    if (isGroup) return name.trim().isNotEmpty ? name.trim() : 'Group Chat';
+    final other = otherPeerId(myUid);
+    final n = memberNames[other] ?? '';
+    return n.isNotEmpty ? n : 'Direct Chat';
+  }
+
+  bool isUnreadFor(String myUid) {
+    if (lastMessageAt == null || lastSenderId.isEmpty || lastSenderId == myUid) {
+      return false;
+    }
+    final seen = lastReadAt[myUid];
+    if (seen == null) return true;
+    return lastMessageAt!.isAfter(seen);
+  }
+
+  factory ChatThread.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    final rawNames = m['memberNames'] is Map ? Map<String, dynamic>.from(m['memberNames'] as Map) : const <String, dynamic>{};
+    final rawRoles = m['memberRoles'] is Map ? Map<String, dynamic>.from(m['memberRoles'] as Map) : const <String, dynamic>{};
+    final rawReads = m['lastReadAt'] is Map ? Map<String, dynamic>.from(m['lastReadAt'] as Map) : const <String, dynamic>{};
+    final reads = <String, DateTime>{};
+    rawReads.forEach((k, v) {
+      final dt = _ts(v);
+      if (dt != null) reads[k] = dt;
+    });
+    final rawMembers = m['memberIds'] is List
+        ? (m['memberIds'] as List).map(_s).where((e) => e.isNotEmpty).toList()
+        : const <String>[];
+    final t = _s(m['type']);
+    return ChatThread(
+      id: d.id,
+      type: t.isEmpty ? 'dm' : t,
+      name: _s(m['name']),
+      memberIds: rawMembers,
+      memberNames: {for (final e in rawNames.entries) e.key: _s(e.value)},
+      memberRoles: {for (final e in rawRoles.entries) e.key: _s(e.value)},
+      createdBy: _s(m['createdBy']),
+      createdByName: _s(m['createdByName']),
+      createdAt: _ts(m['createdAt']),
+      lastMessage: _s(m['lastMessage']),
+      lastMessageAt: _ts(m['lastMessageAt']),
+      lastSenderId: _s(m['lastSenderId']),
+      lastSenderName: _s(m['lastSenderName']),
+      lastReadAt: reads,
+    );
+  }
+}
+
+class ChatMessage {
+  final String id;
+  final String text;
+  final String senderId;
+  final String senderName;
+  final String senderRole;
+  final DateTime createdAt;
+
+  const ChatMessage({
+    required this.id,
+    required this.text,
+    required this.senderId,
+    required this.senderName,
+    this.senderRole = '',
+    required this.createdAt,
+  });
+
+  factory ChatMessage.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    return ChatMessage(
+      id: d.id,
+      text: _s(m['text']),
+      senderId: _s(m['senderId']),
+      senderName: _s(m['senderName']),
+      senderRole: _s(m['senderRole']),
+      createdAt: _ts(m['createdAt']) ?? DateTime.now(),
+    );
+  }
+}

@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../data/models/models.dart';
 import '../../features/auth/login_screen.dart';
 import '../../features/auth/splash_screen.dart';
+import '../../features/chat/chat_screens.dart';
 import '../../features/dashboard/dashboard_screen.dart';
 import '../../features/doctors/doctor_detail_screen.dart';
 import '../../features/doctors/doctor_form_screen.dart';
@@ -92,6 +93,8 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(parentNavigatorKey: _shellKey, path: '/visits', pageBuilder: (c, s) => sharedAxisPage(s, VisitsHubScreen(initialTab: 2, doctorId: s.uri.queryParameters['doctorId']))),
           GoRoute(parentNavigatorKey: _shellKey, path: '/tour-plan', pageBuilder: (c, s) => sharedAxisPage(s, const VisitsHubScreen(initialTab: 1))),
           GoRoute(parentNavigatorKey: _shellKey, path: '/reminders', pageBuilder: (c, s) => sharedAxisPage(s, const RemindersScreen())),
+          GoRoute(parentNavigatorKey: _shellKey, path: '/chat', pageBuilder: (c, s) => sharedAxisPage(s, const ChatListScreen())),
+          GoRoute(parentNavigatorKey: _shellKey, path: '/chat/:id', pageBuilder: (c, s) => sharedAxisPage(s, ChatRoomScreen(chatId: s.pathParameters['id']!))),
 
           // ---------------- Parties & orders
           GoRoute(parentNavigatorKey: _shellKey, path: '/party/new', pageBuilder: (c, s) => slideUpPage(s, const PartyFormScreen())),

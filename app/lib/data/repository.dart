@@ -755,4 +755,139 @@ class Repo {
       });
 
   Future<void> deleteMrReminder(String id) => db.collection('mrReminders').doc(id).delete();
+
+  // ---------------------------------------------------------------- Team & Salesman Chat
+  Stream<List<ChatThread>> chatsForUser(String uid) => db
+      .collection('chats')
+      .where('memberIds', arrayContains: uid)
+      .snapshots()
+      .transform(
+        StreamTransformer<QuerySnapshot<Map<String, dynamic>>, List<ChatThread>>.fromHandlers(
+          handleData: (s, sink) {
+            final list = s.docs.map(ChatThread.fromDoc).toList()
+              ..sort((a, b) {
+                final ta = a.lastMessageAt ?? a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+                final tb = b.lastMessageAt ?? b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+                return tb.compareTo(ta);
+              });
+            sink.add(list);
+          },
+          handleError: (_, _, sink) => sink.add(const <ChatThread>[]),
+        ),
+      );
+
+  Stream<ChatThread?> chatStream(String chatId) =>
+      db.collection('chats').doc(chatId).snapshots().map((d) => d.exists ? ChatThread.fromDoc(d) : null);
+
+  Stream<List<ChatMessage>> chatMessages(String chatId) => db
+      .collection('chats')
+      .doc(chatId)
+      .collection('messages')
+      .orderBy('createdAt', descending: true)
+      .limit(150)
+      .snapshots()
+      .transform(
+        StreamTransformer<QuerySnapshot<Map<String, dynamic>>, List<ChatMessage>>.fromHandlers(
+          handleData: (s, sink) => sink.add(s.docs.map(ChatMessage.fromDoc).toList()),
+          handleError: (_, _, sink) => sink.add(const <ChatMessage>[]),
+        ),
+      );
+
+  Future<String> openOrCreateDm({required AppUser me, required AppUser peer}) async {
+    final chatId = dmChatId(me.id, peer.id);
+    final ref = db.collection('chats').doc(chatId);
+    final snap = await ref.get();
+    if (!snap.exists) {
+      final ids = [me.id, peer.id]..sort();
+      await ref.set({
+        'type': 'dm',
+        'name': '',
+        'memberIds': ids,
+        'memberNames': {me.id: me.name, peer.id: peer.name},
+        'memberRoles': {me.id: me.role.name, peer.id: peer.role.name},
+        'createdBy': me.id,
+        'createdByName': me.name,
+        'createdAt': FieldValue.serverTimestamp(),
+        'lastMessage': '',
+        'lastSenderId': '',
+        'lastSenderName': '',
+        'lastReadAt': {me.id: FieldValue.serverTimestamp()},
+      });
+    }
+    return chatId;
+  }
+
+  Future<String> createChatGroup({
+    required AppUser me,
+    required String name,
+    required List<AppUser> members,
+  }) async {
+    final unique = <String, AppUser>{me.id: me};
+    for (final m in members) {
+      if (m.id.isNotEmpty) unique[m.id] = m;
+    }
+    final ids = unique.keys.toList()..sort();
+    final ref = await db.collection('chats').add({
+      'type': 'group',
+      'name': name.trim(),
+      'memberIds': ids,
+      'memberNames': {for (final e in unique.entries) e.key: e.value.name},
+      'memberRoles': {for (final e in unique.entries) e.key: e.value.role.name},
+      'createdBy': me.id,
+      'createdByName': me.name,
+      'createdAt': FieldValue.serverTimestamp(),
+      'lastMessage': '',
+      'lastSenderId': '',
+      'lastSenderName': '',
+      'lastReadAt': {me.id: FieldValue.serverTimestamp()},
+    });
+    return ref.id;
+  }
+
+  Future<void> updateChatGroup(String chatId, {String? name, List<AppUser>? members}) async {
+    final patch = <String, dynamic>{};
+    if (name != null && name.trim().isNotEmpty) patch['name'] = name.trim();
+    if (members != null) {
+      final unique = <String, AppUser>{for (final m in members) if (m.id.isNotEmpty) m.id: m};
+      patch['memberIds'] = unique.keys.toList()..sort();
+      patch['memberNames'] = {for (final e in unique.entries) e.key: e.value.name};
+      patch['memberRoles'] = {for (final e in unique.entries) e.key: e.value.role.name};
+    }
+    if (patch.isNotEmpty) await db.collection('chats').doc(chatId).update(patch);
+  }
+
+  Future<void> sendChatMessage({
+    required String chatId,
+    required AppUser sender,
+    required String text,
+  }) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+    final chatRef = db.collection('chats').doc(chatId);
+    final msgRef = chatRef.collection('messages').doc();
+    final batch = db.batch();
+    batch.set(msgRef, {
+      'text': clean,
+      'senderId': sender.id,
+      'senderName': sender.name,
+      'senderRole': sender.role.name,
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    batch.update(chatRef, {
+      'lastMessage': clean,
+      'lastMessageAt': FieldValue.serverTimestamp(),
+      'lastSenderId': sender.id,
+      'lastSenderName': sender.name,
+      'lastReadAt.${sender.id}': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
+  }
+
+  Future<void> markChatRead(String chatId, String uid) async {
+    try {
+      await db.collection('chats').doc(chatId).update({
+        'lastReadAt.$uid': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+  }
 }

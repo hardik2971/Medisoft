@@ -1,5 +1,5 @@
 import {
-  Award, BarChart3, BellRing, Building2, CalendarCheck2, CalendarClock, ClipboardList, FlaskConical, Layers, MapPinCheck, RotateCcw, Settings2, ShoppingBag, Target, Truck, Wallet as WalletIcon, Database, FileSpreadsheet, HandCoins, LayoutDashboard, MapPinned, Package, Percent, Receipt, Stethoscope, Store, UserCog, Wallet, type LucideIcon,
+  Award, BarChart3, BellRing, Building2, CalendarCheck2, CalendarClock, ClipboardList, FlaskConical, Layers, MapPinCheck, MessageSquare, RotateCcw, Settings2, ShoppingBag, Target, Truck, Wallet as WalletIcon, Database, FileSpreadsheet, HandCoins, LayoutDashboard, MapPinned, Package, Percent, Receipt, Stethoscope, Store, UserCog, Wallet, type LucideIcon,
 } from "lucide-react";
 
 export interface NavItem {
@@ -15,6 +15,7 @@ export const NAV: { group: string; items: NavItem[] }[] = [
     items: [
       { to: "/", label: "Dashboard", icon: LayoutDashboard, desc: "KPIs, charts and data health" },
       { to: "/price-alerts", label: "Alerts", icon: BellRing, desc: "Orders, returns, collections & price changes" },
+      { to: "/chat", label: "Team Chat", icon: MessageSquare, desc: "Chat with all salesmen & groups" },
       { to: "/reports", label: "Reports", icon: BarChart3, desc: "9 analytical reports" },
     ],
   },

@@ -250,3 +250,29 @@ final mrRemindersProvider = StreamProvider.autoDispose<List<MrReminder>>((ref) {
     whenSignedOut: const [],
   );
 });
+
+final chatsProvider = StreamProvider.autoDispose<List<ChatThread>>((ref) {
+  final me = ref.watch(currentUserProvider).valueOrNull;
+  if (me == null) return Stream.value(const <ChatThread>[]);
+  return guardedAuthStream(
+    ref,
+    () => ref.watch(repoProvider).chatsForUser(me.id),
+    whenSignedOut: const [],
+  );
+});
+
+final chatThreadProvider = StreamProvider.autoDispose.family<ChatThread?, String>(
+  (ref, chatId) => guardedAuthStream(
+    ref,
+    () => ref.watch(repoProvider).chatStream(chatId),
+    whenSignedOut: null,
+  ),
+);
+
+final chatMessagesProvider = StreamProvider.autoDispose.family<List<ChatMessage>, String>(
+  (ref, chatId) => guardedAuthStream(
+    ref,
+    () => ref.watch(repoProvider).chatMessages(chatId),
+    whenSignedOut: const [],
+  ),
+);

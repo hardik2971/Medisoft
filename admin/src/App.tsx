@@ -13,6 +13,7 @@ const Dashboard = lazy(() => import("./pages/Dashboard"));
 const YearEndClosing = lazy(() => import("./pages/YearEndClosing"));
 const DrReward = lazy(() => import("./pages/DrReward"));
 const Reports = lazy(() => import("./pages/Reports"));
+const Chat = lazy(() => import("./pages/Chat"));
 const Sales = import("./pages/Sales");
 const Masters = import("./pages/Masters");
 const Explorer = import("./pages/Explorer");
@@ -82,6 +83,7 @@ export default function App() {
             <Route path="receipts" element={page(<Receipts />)} />
             <Route path="outstanding" element={page(<Outstanding />)} />
             <Route path="reports" element={page(<Reports />)} />
+            <Route path="chat" element={page(<Chat />)} />
             <Route path="parties" element={page(<Parties />)} />
             <Route path="products" element={page(<Products />)} />
             <Route path="batches" element={page(<Batches />)} />

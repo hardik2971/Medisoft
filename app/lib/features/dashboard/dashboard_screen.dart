@@ -29,6 +29,8 @@ class DashboardScreen extends ConsumerWidget {
     final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
     final notifications = ref.watch(notificationsProvider).valueOrNull ?? const <AppNotification>[];
     final mrReminders = ref.watch(mrRemindersProvider).valueOrNull ?? const <MrReminder>[];
+    final chats = ref.watch(chatsProvider).valueOrNull ?? const <ChatThread>[];
+    final unreadChatsCount = user == null ? 0 : chats.where((c) => c.isUnreadFor(user.id)).length;
     final todayDueReminders = mrReminders.where((r) => r.isDueOnOrBeforeEndOfToday()).toList();
     final activeNotifs = notifications.where((n) => n.isActive).toList()
       ..sort((a, b) {
@@ -88,6 +90,16 @@ class DashboardScreen extends ConsumerWidget {
                     const SizedBox(width: 4),
                     if (user != null) Pill(roleLabel(user.role), color: AppColors.primaryDeep),
                     const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'Team Chat',
+                      onPressed: () => context.push('/chat'),
+                      icon: Badge(
+                        isLabelVisible: unreadChatsCount > 0,
+                        backgroundColor: AppColors.primaryDeep,
+                        label: Text('$unreadChatsCount'),
+                        child: const Icon(Icons.chat_bubble_outline_rounded, size: 21),
+                      ),
+                    ),
                     IconButton(
                       tooltip: 'Reminders',
                       onPressed: () => context.push('/reminders'),
@@ -650,11 +662,11 @@ class _QuickActions extends StatelessWidget {
     final actions = <(IconData, String, Gradient, String)>[
       (Icons.add_shopping_cart_rounded, 'Place order', AppColors.primaryGradient, '/order/new'),
       (Icons.event_note_rounded, 'Visits & Plan', AppColors.violetGradient, '/visits'),
+      (Icons.chat_bubble_rounded, 'Team chat', AppColors.primaryGradient, '/chat'),
       (Icons.alarm_rounded, 'Reminders', AppColors.goldGradient, '/reminders'),
       (Icons.person_add_alt_1_rounded, 'New doctor', AppColors.roseGradient, '/doctor/new'),
       (Icons.add_business_rounded, 'New party', AppColors.primaryGradient, '/party/new'),
       (Icons.insights_rounded, 'Reports', AppColors.primaryGradient, '/reports'),
-      (Icons.flag_rounded, 'Targets', AppColors.goldGradient, '/targets'),
       (Icons.medication_rounded, 'Products', AppColors.primaryGradient, '/products'),
       if (isAdmin) (Icons.manage_accounts_rounded, 'Users', AppColors.primaryGradient, '/users'),
     ];

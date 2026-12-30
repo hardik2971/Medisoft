@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { collection, doc, getDocs, onSnapshot, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
 import { AnimatePresence, motion } from "framer-motion";
-import { Bell, CalendarClock, Check, ChevronsLeft, CornerDownLeft, Lock, LogOut, Menu, Search, Table2 } from "lucide-react";
+import { Bell, CalendarClock, Check, ChevronsLeft, CornerDownLeft, Lock, LogOut, Menu, MessageSquare, Search, Table2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 
@@ -159,6 +159,54 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
         </motion.div>
       )}
     </AnimatePresence>
+  );
+}
+
+function ChatHeaderButton() {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const [unread, setUnread] = useState(0);
+
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!uid) {
+      setUnread(0);
+      return;
+    }
+    const q = query(collection(db, "chats"), where("memberIds", "array-contains", uid));
+    return onSnapshot(q, (snap) => {
+      let count = 0;
+      snap.forEach((d) => {
+        const data = d.data() as Record<string, any>;
+        const lastAt = data.lastMessageAt?.toDate?.()?.getTime?.() ?? 0;
+        const sender = String(data.lastSenderId || "");
+        const seen = data.lastReadAt?.[uid]?.toDate?.()?.getTime?.() ?? 0;
+        if (lastAt > 0 && sender && sender !== uid && lastAt > seen) count += 1;
+      });
+      setUnread(count);
+    });
+  }, [user?.uid]);
+
+  return (
+    <button
+      type="button"
+      onClick={() => navigate("/chat")}
+      className={clsx(
+        "relative rounded-lg border p-1.5 transition",
+        unread > 0
+          ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+          : "border-line bg-white text-muted hover:bg-slate-50",
+      )}
+      title={unread > 0 ? `${unread} unread chat(s)` : "Team Chat"}
+      aria-label="Team Chat"
+    >
+      <MessageSquare className="size-4" />
+      {unread > 0 && (
+        <span className="absolute -top-1.5 -right-1.5 grid min-w-4 place-items-center rounded-full bg-emerald-600 px-1 text-[10px] leading-4 font-extrabold text-white shadow">
+          {unread}
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -362,6 +410,7 @@ export default function Layout() {
               ))}
             </select>
           </div>
+          <ChatHeaderButton />
           {!isClosedView && <PendingPartyBell onToast={setBellToast} />}
           {!isClosedView && <QuickCreate />}
           <div className="flex items-center gap-2 pl-1">
