@@ -178,10 +178,15 @@ function ChatHeaderButton() {
       let count = 0;
       snap.forEach((d) => {
         const data = d.data() as Record<string, any>;
-        const lastAt = data.lastMessageAt?.toDate?.()?.getTime?.() ?? 0;
-        const sender = String(data.lastSenderId || "");
-        const seen = data.lastReadAt?.[uid]?.toDate?.()?.getTime?.() ?? 0;
-        if (lastAt > 0 && sender && sender !== uid && lastAt > seen) count += 1;
+        const cnt = Number(data.unreadCounts?.[uid] ?? 0);
+        if (cnt > 0) {
+          count += cnt;
+        } else {
+          const lastAt = data.lastMessageAt?.toDate?.()?.getTime?.() ?? 0;
+          const sender = String(data.lastSenderId || "");
+          const seen = data.lastReadAt?.[uid]?.toDate?.()?.getTime?.() ?? 0;
+          if (lastAt > 0 && sender && sender !== uid && lastAt > seen) count += 1;
+        }
       });
       setUnread(count);
     });
@@ -202,7 +207,7 @@ function ChatHeaderButton() {
     >
       <MessageSquare className="size-4" />
       {unread > 0 && (
-        <span className="absolute -top-1.5 -right-1.5 grid min-w-4 place-items-center rounded-full bg-emerald-600 px-1 text-[10px] leading-4 font-extrabold text-white shadow">
+        <span className="absolute -top-1.5 -right-1.5 grid min-w-4 place-items-center rounded-full bg-rose-600 px-1 text-[10px] leading-4 font-extrabold text-white shadow">
           {unread}
         </span>
       )}

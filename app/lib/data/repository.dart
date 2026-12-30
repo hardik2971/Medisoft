@@ -860,25 +860,52 @@ class Repo {
     required String chatId,
     required AppUser sender,
     required String text,
+    String type = 'text',
+    String attachmentName = '',
+    String attachmentData = '',
+    int attachmentSize = 0,
+    List<String> memberIds = const [],
   }) async {
     final clean = text.trim();
-    if (clean.isEmpty) return;
+    if (clean.isEmpty && attachmentData.isEmpty) return;
+    final preview = clean.isNotEmpty
+        ? clean
+        : (type == 'image'
+            ? '📷 Image'
+            : '📄 ${attachmentName.isNotEmpty ? attachmentName : 'PDF'}');
     final chatRef = db.collection('chats').doc(chatId);
+    var recipients = memberIds;
+    if (recipients.isEmpty) {
+      final snap = await chatRef.get();
+      final raw = snap.data()?['memberIds'];
+      if (raw is List) {
+        recipients = raw.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+      }
+    }
     final msgRef = chatRef.collection('messages').doc();
     final batch = db.batch();
     batch.set(msgRef, {
+      'type': type,
       'text': clean,
+      if (attachmentData.isNotEmpty) ...{
+        'attachmentName': attachmentName,
+        'attachmentData': attachmentData,
+        'attachmentSize': attachmentSize,
+      },
       'senderId': sender.id,
       'senderName': sender.name,
       'senderRole': sender.role.name,
       'createdAt': FieldValue.serverTimestamp(),
     });
     batch.update(chatRef, {
-      'lastMessage': clean,
+      'lastMessage': preview,
       'lastMessageAt': FieldValue.serverTimestamp(),
       'lastSenderId': sender.id,
       'lastSenderName': sender.name,
       'lastReadAt.${sender.id}': FieldValue.serverTimestamp(),
+      'unreadCounts.${sender.id}': 0,
+      for (final uid in recipients)
+        if (uid.isNotEmpty && uid != sender.id) 'unreadCounts.$uid': FieldValue.increment(1),
     });
     await batch.commit();
   }
@@ -887,6 +914,7 @@ class Repo {
     try {
       await db.collection('chats').doc(chatId).update({
         'lastReadAt.$uid': FieldValue.serverTimestamp(),
+        'unreadCounts.$uid': 0,
       });
     } catch (_) {}
   }

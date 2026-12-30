@@ -53,6 +53,7 @@ dependencies:
   image: '>=4.8.0 <4.11.0'
   image_picker: ^1.2.4
   url_launcher: ^6.3.3
+  file_picker: ^13.6.3
 
 dev_dependencies:
   flutter_test:

@@ -4,6 +4,7 @@ import {
   collection,
   doc,
   getDoc,
+  increment,
   limitToLast,
   onSnapshot,
   orderBy,
@@ -14,10 +15,11 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
-import { ArrowLeft, Check, MessageSquare, Plus, Search, Send, Users, X } from "lucide-react";
+import { ArrowLeft, Check, Download, FileText, Image as ImageIcon, MessageSquare, Paperclip, Plus, Search, Send, Users, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "../auth";
+import { compressImageToDataUrl } from "../components/Forms";
 import { Avatar, Toast } from "../components/ui";
 import { db } from "../firebase";
 import { useCollection, type Doc } from "../lib/data";
@@ -36,10 +38,15 @@ interface ChatDoc extends Doc {
   lastSenderId?: string;
   lastSenderName?: string;
   lastReadAt?: Record<string, any>;
+  unreadCounts?: Record<string, number>;
 }
 
 interface ChatMsg extends Doc {
+  type?: "text" | "image" | "pdf";
   text: string;
+  attachmentName?: string;
+  attachmentData?: string;
+  attachmentSize?: number;
   senderId: string;
   senderName: string;
   senderRole?: string;
@@ -79,6 +86,52 @@ function isUnreadChat(c: ChatDoc, myUid: string): boolean {
   return lastAt.getTime() > seen.getTime();
 }
 
+function unreadCountForChat(c: ChatDoc, myUid: string): number {
+  const cnt = Number(c.unreadCounts?.[myUid] ?? 0);
+  if (cnt > 0) return cnt;
+  return isUnreadChat(c, myUid) ? 1 : 0;
+}
+
+function fmtBytes(n: number): string {
+  if (!n || n <= 0) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ""));
+    r.onerror = () => reject(new Error("Could not read file."));
+    r.readAsDataURL(file);
+  });
+}
+
+function openDataUrl(dataUrl: string, fileName: string, downloadOnly = false) {
+  const [header, b64] = dataUrl.split(",");
+  if (!b64) return;
+  const mimeMatch = header.match(/data:([^;]+)/);
+  const mime = mimeMatch ? mimeMatch[1] : "application/octet-stream";
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const blob = new Blob([bytes], { type: mime });
+  const url = URL.createObjectURL(blob);
+  if (downloadOnly) {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName || "attachment";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+}
+
 export default function Chat() {
   const { user, profile } = useAuth();
   const myUid = user?.uid ?? "";
@@ -94,8 +147,10 @@ export default function Chat() {
   const [sending, setSending] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [groupModal, setGroupModal] = useState<{ mode: "create" | "edit"; chat?: ChatDoc } | null>(null);
+  const [previewImg, setPreviewImg] = useState<{ src: string; name: string } | null>(null);
 
   const endRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   // Live chats subscription for signed-in user
   useEffect(() => {
@@ -141,8 +196,11 @@ export default function Chat() {
   }, [activeId, myUid]);
 
   useEffect(() => {
-    if (!activeChat || !myUid || !isUnreadChat(activeChat, myUid)) return;
-    updateDoc(doc(db, "chats", activeChat.id), { [`lastReadAt.${myUid}`]: serverTimestamp() }).catch(() => {});
+    if (!activeChat || !myUid || unreadCountForChat(activeChat, myUid) <= 0) return;
+    updateDoc(doc(db, "chats", activeChat.id), {
+      [`lastReadAt.${myUid}`]: serverTimestamp(),
+      [`unreadCounts.${myUid}`]: 0,
+    }).catch(() => {});
   }, [activeChat, myUid]);
 
   const dmByPeer = useMemo(() => {
@@ -219,18 +277,88 @@ export default function Chat() {
       const msgRef = doc(collection(db, "chats", activeId, "messages"));
       const batch = writeBatch(db);
       batch.set(msgRef, {
+        type: "text",
         text,
         senderId: myUid,
         senderName: myName,
         senderRole: myRole,
         createdAt: serverTimestamp(),
       });
+      const unreadPatch: Record<string, unknown> = { [`unreadCounts.${myUid}`]: 0 };
+      for (const uid of activeChat?.memberIds ?? []) {
+        if (uid && uid !== myUid) unreadPatch[`unreadCounts.${uid}`] = increment(1);
+      }
       batch.update(chatRef, {
         lastMessage: text,
         lastMessageAt: serverTimestamp(),
         lastSenderId: myUid,
         lastSenderName: myName,
         [`lastReadAt.${myUid}`]: serverTimestamp(),
+        ...unreadPatch,
+      });
+      await batch.commit();
+    } catch (err: unknown) {
+      setToastMsg(String((err as { message?: string })?.message ?? err));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleAttachment = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file || !activeId || !myUid || sending) return;
+    if (fileRef.current) fileRef.current.value = "";
+    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+    const isImg = file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+    if (!isPdf && !isImg) {
+      setToastMsg("Only Image or PDF files are supported.");
+      return;
+    }
+    setSending(true);
+    try {
+      let dataUrl = "";
+      let size = file.size;
+      if (isImg) {
+        dataUrl = await compressImageToDataUrl(file, 1080, 260_000);
+        size = Math.round((dataUrl.length * 3) / 4);
+      } else {
+        if (file.size > 700 * 1024) {
+          throw new Error("PDF must be 700 KB or smaller.");
+        }
+        dataUrl = await readAsDataUrl(file);
+        if (dataUrl.length > 960_000) {
+          throw new Error("PDF is too large to attach in chat.");
+        }
+      }
+      const caption = draft.trim();
+      setDraft("");
+      const type = isImg ? "image" : "pdf";
+      const preview = caption || (isImg ? "📷 Image" : `📄 ${file.name}`);
+      const chatRef = doc(db, "chats", activeId);
+      const msgRef = doc(collection(db, "chats", activeId, "messages"));
+      const batch = writeBatch(db);
+      batch.set(msgRef, {
+        type,
+        text: caption,
+        attachmentName: file.name,
+        attachmentData: dataUrl,
+        attachmentSize: size,
+        senderId: myUid,
+        senderName: myName,
+        senderRole: myRole,
+        createdAt: serverTimestamp(),
+      });
+      const unreadPatch: Record<string, unknown> = { [`unreadCounts.${myUid}`]: 0 };
+      for (const uid of activeChat?.memberIds ?? []) {
+        if (uid && uid !== myUid) unreadPatch[`unreadCounts.${uid}`] = increment(1);
+      }
+      batch.update(chatRef, {
+        lastMessage: preview,
+        lastMessageAt: serverTimestamp(),
+        lastSenderId: myUid,
+        lastSenderName: myName,
+        [`lastReadAt.${myUid}`]: serverTimestamp(),
+        ...unreadPatch,
       });
       await batch.commit();
     } catch (err: unknown) {
@@ -281,7 +409,8 @@ export default function Chat() {
               <div className="space-y-1">
                 {filteredChats.map((c) => {
                   const title = chatTitle(c, myUid);
-                  const unread = isUnreadChat(c, myUid);
+                  const unreadCount = unreadCountForChat(c, myUid);
+                  const unread = unreadCount > 0;
                   const isSel = c.id === activeId;
                   return (
                     <button
@@ -317,7 +446,11 @@ export default function Chat() {
                                 ? `${(c.memberIds ?? []).length} members`
                                 : "Tap to chat"}
                           </p>
-                          {unread && <span className="size-2 shrink-0 rounded-full bg-emerald-600" />}
+                          {unreadCount > 0 && (
+                            <span className="grid min-w-4 shrink-0 place-items-center rounded-full bg-rose-600 px-1.5 text-[10px] leading-4 font-extrabold text-white">
+                              {unreadCount}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </button>
@@ -334,7 +467,7 @@ export default function Chat() {
             <div className="space-y-1">
               {filteredTeammates.map((u) => {
                 const dm = dmByPeer.get(u.id);
-                const unread = dm ? isUnreadChat(dm, myUid) : false;
+                const unreadCount = dm ? unreadCountForChat(dm, myUid) : 0;
                 const isSel = dm?.id === activeId;
                 return (
                   <button
@@ -363,7 +496,11 @@ export default function Chat() {
                         {dm?.lastMessage ? dm.lastMessage : u.mobile || "Click to start chat"}
                       </p>
                     </div>
-                    {unread && <span className="size-2 shrink-0 rounded-full bg-emerald-600" />}
+                    {unreadCount > 0 && (
+                      <span className="grid min-w-4 shrink-0 place-items-center rounded-full bg-rose-600 px-1.5 text-[10px] leading-4 font-extrabold text-white">
+                        {unreadCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -442,7 +579,52 @@ export default function Chat() {
                         {!mine && activeChat.type === "group" && (
                           <div className="mb-0.5 text-[10.5px] font-extrabold text-emerald-700">{m.senderName}</div>
                         )}
-                        <div className="whitespace-pre-wrap break-words leading-relaxed">{m.text}</div>
+                        {m.type === "image" && m.attachmentData && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewImg({ src: m.attachmentData!, name: m.attachmentName || "photo.jpg" })}
+                            className="mb-1.5 block overflow-hidden rounded-xl border border-black/10"
+                          >
+                            <img src={m.attachmentData} alt={m.attachmentName || "Attachment"} className="max-h-60 max-w-[260px] object-cover" />
+                          </button>
+                        )}
+                        {m.type === "pdf" && m.attachmentData && (
+                          <div
+                            className={clsx(
+                              "mb-1.5 flex items-center gap-2.5 rounded-xl border px-3 py-2",
+                              mine ? "border-emerald-400/50 bg-emerald-700/60" : "border-slate-200 bg-slate-50",
+                            )}
+                          >
+                            <FileText className={clsx("size-6 shrink-0", mine ? "text-white" : "text-rose-600")} />
+                            <div className="min-w-0 flex-1">
+                              <div className={clsx("truncate text-xs font-bold", mine ? "text-white" : "text-ink")}>
+                                {m.attachmentName || "Document.pdf"}
+                              </div>
+                              <div className={clsx("text-[10px]", mine ? "text-emerald-100" : "text-muted")}>
+                                PDF {m.attachmentSize ? `· ${fmtBytes(m.attachmentSize)}` : ""}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openDataUrl(m.attachmentData!, m.attachmentName || "document.pdf", false)}
+                              className={clsx(
+                                "rounded-lg px-2 py-1 text-[11px] font-bold",
+                                mine ? "bg-white/20 text-white hover:bg-white/30" : "bg-white text-ink shadow-xs ring-1 ring-line hover:bg-slate-100",
+                              )}
+                            >
+                              Open
+                            </button>
+                            <button
+                              type="button"
+                              title="Download PDF"
+                              onClick={() => openDataUrl(m.attachmentData!, m.attachmentName || "document.pdf", true)}
+                              className={clsx("rounded-lg p-1", mine ? "text-white hover:bg-white/20" : "text-muted hover:bg-slate-200")}
+                            >
+                              <Download className="size-3.5" />
+                            </button>
+                          </div>
+                        )}
+                        {m.text && <div className="whitespace-pre-wrap break-words leading-relaxed">{m.text}</div>}
                         <div className={clsx("mt-1 text-[9.5px]", mine ? "text-right text-emerald-100" : "text-slate-400")}>
                           {fmtMsgStamp(m.createdAt)}
                         </div>
@@ -456,9 +638,27 @@ export default function Chat() {
 
             <form onSubmit={sendMessage} className="flex items-center gap-2 border-t border-line bg-white px-4 py-3">
               <input
+                ref={fileRef}
+                type="file"
+                accept="image/*,.pdf,application/pdf"
+                className="hidden"
+                onChange={(e) => handleAttachment(e.target.files)}
+              />
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => fileRef.current?.click()}
+                title="Attach Image or PDF"
+                className="inline-flex items-center gap-1 rounded-xl border border-line bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+              >
+                <Paperclip className="size-4" />
+                <ImageIcon className="hidden size-3.5 sm:block" />
+                <span className="hidden sm:inline">Image / PDF</span>
+              </button>
+              <input
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                placeholder="Type a message…"
+                placeholder="Type a message or caption…"
                 className="flex-1 rounded-xl border border-line bg-slate-50 px-3.5 py-2 text-sm outline-none focus:border-emerald-500 focus:bg-white"
               />
               <button
@@ -488,6 +688,36 @@ export default function Chat() {
             setToastMsg(msg);
           }}
         />
+      )}
+
+      {previewImg && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/80 p-4"
+          onClick={() => setPreviewImg(null)}
+        >
+          <div className="mb-3 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => openDataUrl(previewImg.src, previewImg.name, true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-ink shadow"
+            >
+              <Download className="size-3.5" /> Download
+            </button>
+            <button
+              type="button"
+              onClick={() => setPreviewImg(null)}
+              className="rounded-lg bg-white/15 p-1.5 text-white hover:bg-white/25"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+          <img
+            src={previewImg.src}
+            alt={previewImg.name}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[82vh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
+          />
+        </div>
       )}
 
       <Toast message={toastMsg} onDone={() => setToastMsg(null)} />

@@ -2227,6 +2227,7 @@ class ChatThread {
   final String lastSenderId;
   final String lastSenderName;
   final Map<String, DateTime> lastReadAt;
+  final Map<String, int> unreadCounts;
 
   const ChatThread({
     required this.id,
@@ -2243,6 +2244,7 @@ class ChatThread {
     this.lastSenderId = '',
     this.lastSenderName = '',
     this.lastReadAt = const {},
+    this.unreadCounts = const {},
   });
 
   bool get isGroup => type == 'group';
@@ -2266,16 +2268,26 @@ class ChatThread {
     return lastMessageAt!.isAfter(seen);
   }
 
+  int unreadCountFor(String myUid) {
+    final c = unreadCounts[myUid] ?? 0;
+    if (c > 0) return c;
+    return isUnreadFor(myUid) ? 1 : 0;
+  }
+
   factory ChatThread.fromDoc(DocumentSnapshot d) {
     final m = (d.data() as Map<String, dynamic>?) ?? {};
     final rawNames = m['memberNames'] is Map ? Map<String, dynamic>.from(m['memberNames'] as Map) : const <String, dynamic>{};
     final rawRoles = m['memberRoles'] is Map ? Map<String, dynamic>.from(m['memberRoles'] as Map) : const <String, dynamic>{};
     final rawReads = m['lastReadAt'] is Map ? Map<String, dynamic>.from(m['lastReadAt'] as Map) : const <String, dynamic>{};
+    final rawUnread = m['unreadCounts'] is Map ? Map<String, dynamic>.from(m['unreadCounts'] as Map) : const <String, dynamic>{};
     final reads = <String, DateTime>{};
     rawReads.forEach((k, v) {
       final dt = _ts(v);
       if (dt != null) reads[k] = dt;
     });
+    final readsCounts = <String, int>{
+      for (final e in rawUnread.entries) e.key: _i(e.value),
+    };
     final rawMembers = m['memberIds'] is List
         ? (m['memberIds'] as List).map(_s).where((e) => e.isNotEmpty).toList()
         : const <String>[];
@@ -2295,13 +2307,18 @@ class ChatThread {
       lastSenderId: _s(m['lastSenderId']),
       lastSenderName: _s(m['lastSenderName']),
       lastReadAt: reads,
+      unreadCounts: readsCounts,
     );
   }
 }
 
 class ChatMessage {
   final String id;
+  final String type; // 'text' | 'image' | 'pdf'
   final String text;
+  final String attachmentName;
+  final String attachmentData;
+  final int attachmentSize;
   final String senderId;
   final String senderName;
   final String senderRole;
@@ -2309,18 +2326,30 @@ class ChatMessage {
 
   const ChatMessage({
     required this.id,
+    this.type = 'text',
     required this.text,
+    this.attachmentName = '',
+    this.attachmentData = '',
+    this.attachmentSize = 0,
     required this.senderId,
     required this.senderName,
     this.senderRole = '',
     required this.createdAt,
   });
 
+  bool get isImage => type == 'image' && attachmentData.isNotEmpty;
+  bool get isPdf => type == 'pdf' && attachmentData.isNotEmpty;
+
   factory ChatMessage.fromDoc(DocumentSnapshot d) {
     final m = (d.data() as Map<String, dynamic>?) ?? {};
+    final t = _s(m['type']);
     return ChatMessage(
       id: d.id,
+      type: t.isEmpty ? 'text' : t,
       text: _s(m['text']),
+      attachmentName: _s(m['attachmentName']),
+      attachmentData: _s(m['attachmentData']),
+      attachmentSize: _i(m['attachmentSize']),
       senderId: _s(m['senderId']),
       senderName: _s(m['senderName']),
       senderRole: _s(m['senderRole']),

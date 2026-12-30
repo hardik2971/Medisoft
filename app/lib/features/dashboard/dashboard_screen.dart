@@ -30,7 +30,7 @@ class DashboardScreen extends ConsumerWidget {
     final notifications = ref.watch(notificationsProvider).valueOrNull ?? const <AppNotification>[];
     final mrReminders = ref.watch(mrRemindersProvider).valueOrNull ?? const <MrReminder>[];
     final chats = ref.watch(chatsProvider).valueOrNull ?? const <ChatThread>[];
-    final unreadChatsCount = user == null ? 0 : chats.where((c) => c.isUnreadFor(user.id)).length;
+    final unreadChatsCount = user == null ? 0 : chats.fold<int>(0, (sum, c) => sum + c.unreadCountFor(user.id));
     final todayDueReminders = mrReminders.where((r) => r.isDueOnOrBeforeEndOfToday()).toList();
     final activeNotifs = notifications.where((n) => n.isActive).toList()
       ..sort((a, b) {
@@ -95,7 +95,7 @@ class DashboardScreen extends ConsumerWidget {
                       onPressed: () => context.push('/chat'),
                       icon: Badge(
                         isLabelVisible: unreadChatsCount > 0,
-                        backgroundColor: AppColors.primaryDeep,
+                        backgroundColor: AppColors.danger,
                         label: Text('$unreadChatsCount'),
                         child: const Icon(Icons.chat_bubble_outline_rounded, size: 21),
                       ),
@@ -323,7 +323,7 @@ class DashboardScreen extends ConsumerWidget {
 
               // ---------------- Quick actions
               box(const SectionHeader('Quick actions')),
-              box(_QuickActions(canSeeAll: user?.canSeeAll == true, isAdmin: user?.isAdmin == true)),
+              box(_QuickActions(canSeeAll: user?.canSeeAll == true, isAdmin: user?.isAdmin == true, unreadChatCount: unreadChatsCount)),
 
               // ---------------- Scheduled calls due today
               ..._scheduledCallsToday(context, doctors, sideInset),
@@ -654,9 +654,10 @@ class _HeroCard extends StatelessWidget {
 }
 
 class _QuickActions extends StatelessWidget {
-  const _QuickActions({required this.canSeeAll, this.isAdmin = false});
+  const _QuickActions({required this.canSeeAll, this.isAdmin = false, this.unreadChatCount = 0});
   final bool canSeeAll;
   final bool isAdmin;
+  final int unreadChatCount;
   @override
   Widget build(BuildContext context) {
     final actions = <(IconData, String, Gradient, String)>[
@@ -690,7 +691,15 @@ class _QuickActions extends StatelessWidget {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                IconBubble(icon: a.$1, gradient: a.$3, size: 34),
+                if (a.$4 == '/chat')
+                  Badge(
+                    isLabelVisible: unreadChatCount > 0,
+                    backgroundColor: AppColors.danger,
+                    label: Text('$unreadChatCount'),
+                    child: IconBubble(icon: a.$1, gradient: a.$3, size: 34),
+                  )
+                else
+                  IconBubble(icon: a.$1, gradient: a.$3, size: 34),
                 const SizedBox(height: 6),
                 Text(
                   a.$2,

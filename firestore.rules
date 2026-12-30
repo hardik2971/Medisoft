@@ -184,8 +184,16 @@ service cloud.firestore {
         allow create: if chatMember()
           && request.resource.data.senderId == request.auth.uid
           && request.resource.data.text is string
-          && request.resource.data.text.size() > 0
-          && request.resource.data.text.size() <= 4000;
+          && request.resource.data.text.size() <= 4000
+          && (
+            (request.resource.data.text.size() > 0 && !request.resource.data.keys().hasAny(['attachmentData']))
+            || (
+              request.resource.data.type in ['image', 'pdf']
+              && request.resource.data.attachmentData is string
+              && request.resource.data.attachmentData.size() > 0
+              && request.resource.data.attachmentData.size() <= 960000
+            )
+          );
         allow update, delete: if false;
       }
     }

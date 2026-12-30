@@ -354,7 +354,7 @@ function useMasters() {
 }
 
 // ------------------------------------------------------------------ Doctor
-async function compressImageToDataUrl(file: File, maxDim = 1000, maxBytes = 240_000): Promise<string> {
+export async function compressImageToDataUrl(file: File, maxDim = 1000, maxBytes = 240_000): Promise<string> {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {

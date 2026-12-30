@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,12 +27,16 @@ void main() {
       lastSenderId: 'u2',
       lastSenderName: 'Manish',
       lastReadAt: {'u1': t1, 'u2': t2},
+      unreadCounts: const {'u1': 4, 'u2': 0, 'u3': 2},
     );
 
     expect(thread.displayTitle('u1'), 'Surat Team');
     expect(thread.isUnreadFor('u1'), isTrue);
+    expect(thread.unreadCountFor('u1'), 4);
     expect(thread.isUnreadFor('u2'), isFalse);
+    expect(thread.unreadCountFor('u2'), 0);
     expect(thread.isUnreadFor('u3'), isTrue);
+    expect(thread.unreadCountFor('u3'), 2);
   });
 
   testWidgets('ChatListScreen displays groups, all salesmen, and Create Group sheet', (tester) async {
@@ -71,5 +78,45 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Create Group'), findsOneWidget);
     expect(find.text('All Salesmen (1)'), findsOneWidget);
+  });
+
+  testWidgets('ChatRoomScreen renders PDF attachment message and attach button', (tester) async {
+    const me = AppUser(id: 'u1', name: 'Manish', username: 'manish', email: 'm@t.com', mobile: '', role: UserRole.mr, areaIds: [], companyList: [], active: true);
+    final chat = ChatThread(
+      id: 'g-1',
+      type: 'group',
+      name: 'Surat Team',
+      memberIds: const ['u0', 'u1'],
+      memberNames: const {'u0': 'Admin', 'u1': 'Manish'},
+    );
+    final pdfMsg = ChatMessage(
+      id: 'm-1',
+      type: 'pdf',
+      text: 'Price list attached',
+      attachmentName: 'RateCard.pdf',
+      attachmentData: 'data:application/pdf;base64,${base64Encode(Uint8List.fromList([37, 80, 68, 70]))}',
+      attachmentSize: 4096,
+      senderId: 'u0',
+      senderName: 'Admin',
+      createdAt: DateTime(2026, 12, 30, 15, 0),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          currentUserProvider.overrideWith((_) => Stream.value(me)),
+          usersProvider.overrideWith((_) => Stream.value(const [me])),
+          chatThreadProvider('g-1').overrideWith((_) => Stream.value(chat)),
+          chatMessagesProvider('g-1').overrideWith((_) => Stream.value([pdfMsg])),
+        ],
+        child: MaterialApp(theme: AppTheme.light, home: const ChatRoomScreen(chatId: 'g-1')),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('RateCard.pdf'), findsOneWidget);
+    expect(find.text('Price list attached'), findsOneWidget);
+    expect(find.byTooltip('Attach Image or PDF'), findsOneWidget);
   });
 }
