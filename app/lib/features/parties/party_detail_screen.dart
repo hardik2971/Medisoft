@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -421,11 +422,24 @@ Future<void> sharePaymentReceipt(
 }
 
 Future<void> shareOnWhatsApp(String text, {String mobile = '', String? subject}) async {
+  await Clipboard.setData(ClipboardData(text: text));
   if (!kIsWeb) {
+    if (mobile.trim().isEmpty) {
+      await SharePlus.instance.share(ShareParams(text: text, subject: subject));
+      return;
+    }
     final nativeUri = whatsappNativeUri(text, mobile: mobile);
     try {
       if (await launchUrl(nativeUri, mode: LaunchMode.externalApplication)) return;
     } catch (_) {}
+  } else {
+    final isMobileWeb = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+    if (!isMobileWeb) {
+      final webUri = whatsappWebUri(text, mobile: mobile);
+      try {
+        if (await launchUrl(webUri, mode: LaunchMode.externalApplication)) return;
+      } catch (_) {}
+    }
   }
   final uri = whatsappUri(text, mobile: mobile);
   try {

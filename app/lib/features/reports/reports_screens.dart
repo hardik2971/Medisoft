@@ -5,11 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
-import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/pdf_share.dart';
 import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
@@ -445,7 +445,14 @@ class _ReportBody extends StatelessWidget {
       );
       final bytes = await doc.save();
       final slug = title.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '_');
-      await Printing.sharePdf(bytes: bytes, filename: '$slug.pdf');
+      final sharedDirectly = await sharePdfFile(
+        bytes,
+        filename: '$slug.pdf',
+        subject: title,
+      );
+      if (!sharedDirectly && context.mounted) {
+        toast(context, 'PDF downloaded — attach in WhatsApp (browser share sheet unavailable on this device)');
+      }
     } catch (e) {
       if (context.mounted) toast(context, friendlyError(e), error: true);
     }

@@ -1,19 +1,19 @@
 import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
-import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/pdf_share.dart';
 import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
@@ -1772,7 +1772,14 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
       );
       final bytes = await doc.save();
       final slug = '${d.name}_$filterLabel'.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '_');
-      await Printing.sharePdf(bytes: bytes, filename: 'Ledger_$slug.pdf');
+      final sharedDirectly = await sharePdfFile(
+        bytes,
+        filename: 'Ledger_$slug.pdf',
+        subject: '${_drTitle(d)} Ledger ($filterLabel)',
+      );
+      if (!sharedDirectly && context.mounted) {
+        toast(context, 'PDF downloaded — attach in WhatsApp (browser share sheet unavailable on this device)');
+      }
     } catch (e) {
       if (context.mounted) toast(context, friendlyError(e), error: true);
     }
@@ -3096,15 +3103,20 @@ class _DoctorProductReminderSheetState
                         icon: const Icon(Icons.copy_rounded, size: 20),
                       ),
                     if (msg.isNotEmpty)
-                      IconButton(
-                        tooltip: 'Share message',
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 44),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
                         onPressed: () async {
                           await SharePlus.instance.share(
                             ShareParams(text: msg),
                           );
                         },
-                        icon: const Icon(Icons.share_rounded, size: 20),
+                        icon: const Icon(Icons.share_rounded, size: 18),
+                        label: const Text('Share'),
                       ),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: FilledButton.icon(
                         style: FilledButton.styleFrom(
@@ -3114,7 +3126,22 @@ class _DoctorProductReminderSheetState
                         onPressed: selectedItems.isEmpty
                             ? null
                             : () async {
+                                await Clipboard.setData(ClipboardData(text: msg));
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Copied with symbols — paste or use Share if WhatsApp shows ?'),
+                                      duration: Duration(seconds: 3),
+                                    ),
+                                  );
+                                }
                                 if (!kIsWeb) {
+                                  if (widget.doctor.mobile.trim().isEmpty) {
+                                    await SharePlus.instance.share(
+                                      ShareParams(text: msg),
+                                    );
+                                    return;
+                                  }
                                   final native = whatsappNativeUri(
                                     msg,
                                     mobile: widget.doctor.mobile,
@@ -3127,6 +3154,22 @@ class _DoctorProductReminderSheetState
                                       return;
                                     }
                                   } catch (_) {}
+                                } else {
+                                  final isMobileWeb = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+                                  if (!isMobileWeb) {
+                                    final web = whatsappWebUri(
+                                      msg,
+                                      mobile: widget.doctor.mobile,
+                                    );
+                                    try {
+                                      if (await launchUrl(
+                                        web,
+                                        mode: LaunchMode.externalApplication,
+                                      )) {
+                                        return;
+                                      }
+                                    } catch (_) {}
+                                  }
                                 }
                                 final uri = whatsappUri(
                                   msg,
@@ -3141,7 +3184,7 @@ class _DoctorProductReminderSheetState
                         label: Text(
                           selectedItems.isEmpty
                               ? 'Select products to send'
-                              : 'Send on WhatsApp (${selectedItems.length})',
+                              : 'WhatsApp (${selectedItems.length})',
                           style: const TextStyle(fontWeight: FontWeight.w800),
                         ),
                       ),

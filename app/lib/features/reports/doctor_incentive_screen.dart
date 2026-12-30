@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:share_plus/share_plus.dart';
-
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/pdf_share.dart';
 import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
@@ -137,56 +138,183 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
     return qNum == qNum.roundToDouble() ? '${qNum.toInt()}' : qNum.toStringAsFixed(2);
   }
 
-  void _appendDoctorLines(StringBuffer b, Map<String, dynamic> d) {
-    final parties = List<Map>.from(d['parties'] ?? const []);
-    final hasPartyProds = parties.any((pa) => (pa['products'] as List?)?.isNotEmpty == true);
-    if (hasPartyProds) {
-      for (final pa in parties) {
-        final pProds = List<Map>.from(pa['products'] ?? const []);
-        if (pProds.isEmpty) continue;
-        final paName = '${pa['partyName'] ?? ''}';
-        final paInc = (pa['incentive'] as num?)?.toDouble() ?? 0;
-        b.writeln('  *$paName*');
-        for (final p in pProds) {
-          final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
-          b.writeln('    • ${p['productName']} (${_fmtQty(p['qty'])}) = ${inr(pInc)}');
+  String _pdfRs(double v) => 'Rs. ${v.toStringAsFixed(2)}';
+
+  Future<void> _shareDoctorsPdf(
+    BuildContext context,
+    List<Map<String, dynamic>> doctors, {
+    required String heading,
+    required String filename,
+  }) async {
+    try {
+      final doc = pw.Document(title: heading);
+      final widgets = <pw.Widget>[
+        pw.Text('MEDIPORT PHARMA PVT. LTD.', style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold)),
+        pw.SizedBox(height: 2),
+        pw.Text('$heading · ${fmtDate(_from)} – ${fmtDate(_to)}', style: const pw.TextStyle(fontSize: 9.5, color: PdfColors.grey700)),
+        pw.SizedBox(height: 10),
+      ];
+
+      double grandSales = 0;
+      double grandInc = 0;
+      for (final d in doctors) {
+        final drName = '${d['drName'] ?? 'Doctor'}';
+        final drArea = '${d['drArea'] ?? ''}';
+        final sales = (d['sales'] as num?)?.toDouble() ?? 0;
+        final inc = (d['incentive'] as num?)?.toDouble() ?? 0;
+        final billCount = (d['billCount'] as num?)?.toInt() ?? 0;
+        grandSales += sales;
+        grandInc += inc;
+
+        widgets.add(
+          pw.Container(
+            padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: const pw.BoxDecoration(color: PdfColor.fromInt(0xFFECFDF5)),
+            child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Text(
+                  '$drName${drArea.isNotEmpty ? ' ($drArea)' : ''} · $billCount bills',
+                  style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold, color: const PdfColor.fromInt(0xFF065F46)),
+                ),
+                pw.Text(
+                  'Incentive: ${_pdfRs(inc)}',
+                  style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold, color: const PdfColor.fromInt(0xFF065F46)),
+                ),
+              ],
+            ),
+          ),
+        );
+
+        final parties = List<Map>.from(d['parties'] ?? const []);
+        final hasPartyProds = parties.any((pa) => (pa['products'] as List?)?.isNotEmpty == true);
+        if (hasPartyProds) {
+          for (final pa in parties) {
+            final pProds = List<Map>.from(pa['products'] ?? const []);
+            if (pProds.isEmpty) continue;
+            final paName = '${pa['partyName'] ?? ''}';
+            final paInc = (pa['incentive'] as num?)?.toDouble() ?? 0;
+            widgets.add(
+              pw.Padding(
+                padding: const pw.EdgeInsets.only(top: 6, bottom: 2, left: 4),
+                child: pw.Text(
+                  paName,
+                  style: pw.TextStyle(fontSize: 9.5, fontWeight: pw.FontWeight.bold, color: const PdfColor.fromInt(0xFF047857)),
+                ),
+              ),
+            );
+            widgets.add(
+              pw.TableHelper.fromTextArray(
+                headers: const ['Product', 'Qty', 'Incentive'],
+                data: [
+                  for (final p in pProds)
+                    [
+                      '${p['productName'] ?? ''}',
+                      _fmtQty(p['qty']),
+                      _pdfRs((p['incentive'] as num?)?.toDouble() ?? 0),
+                    ],
+                  ['$paName Total', '', _pdfRs(paInc)],
+                ],
+                headerStyle: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: PdfColors.grey800),
+                headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
+                cellStyle: const pw.TextStyle(fontSize: 8.5),
+                cellAlignments: {1: pw.Alignment.centerRight, 2: pw.Alignment.centerRight},
+              ),
+            );
+          }
+          widgets.add(
+            pw.Container(
+              padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              margin: const pw.EdgeInsets.only(top: 4, bottom: 10),
+              decoration: const pw.BoxDecoration(color: PdfColor.fromInt(0xFFD1FAE5)),
+              child: pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Text('Grand Total ($drName)', style: pw.TextStyle(fontSize: 9.5, fontWeight: pw.FontWeight.bold)),
+                  pw.Text(_pdfRs(inc), style: pw.TextStyle(fontSize: 9.5, fontWeight: pw.FontWeight.bold)),
+                ],
+              ),
+            ),
+          );
+        } else {
+          final prods = List<Map>.from(d['products'] ?? const []);
+          widgets.add(
+            pw.Padding(
+              padding: const pw.EdgeInsets.only(top: 4, bottom: 10),
+              child: pw.TableHelper.fromTextArray(
+                headers: const ['Product', 'Qty', 'Sales', 'Incentive'],
+                data: [
+                  for (final p in prods)
+                    [
+                      '${p['productName'] ?? ''}',
+                      _fmtQty(p['qty']),
+                      _pdfRs((p['taxable'] as num?)?.toDouble() ?? 0),
+                      _pdfRs((p['incentive'] as num?)?.toDouble() ?? 0),
+                    ],
+                ],
+                headerStyle: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: PdfColors.grey800),
+                headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
+                cellStyle: const pw.TextStyle(fontSize: 8.5),
+                cellAlignments: {1: pw.Alignment.centerRight, 2: pw.Alignment.centerRight, 3: pw.Alignment.centerRight},
+              ),
+            ),
+          );
         }
-        b.writeln('    _$paName Total_: ${inr(paInc)}');
       }
-      return;
-    }
-    final prods = List<Map>.from(d['products'] ?? const []);
-    for (final p in prods) {
-      final pSales = (p['taxable'] as num?)?.toDouble() ?? 0;
-      final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
-      b.writeln('  • ${p['productName']}: ${_fmtQty(p['qty'])} · ${inr(pSales)} = ${inr(pInc)}');
+
+      if (doctors.length > 1) {
+        widgets.add(
+          pw.Container(
+            padding: const pw.EdgeInsets.all(8),
+            decoration: const pw.BoxDecoration(color: PdfColor.fromInt(0xFF059669)),
+            child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Text('Total Sales: ${_pdfRs(grandSales)}', style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold, color: PdfColors.white)),
+                pw.Text('Total Incentive: ${_pdfRs(grandInc)}', style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold, color: PdfColors.white)),
+              ],
+            ),
+          ),
+        );
+      }
+
+      doc.addPage(
+        pw.MultiPage(
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.all(24),
+          build: (_) => widgets,
+        ),
+      );
+      final bytes = await doc.save();
+      final sharedDirectly = await sharePdfFile(
+        bytes,
+        filename: filename,
+        subject: heading,
+      );
+      if (!sharedDirectly && context.mounted) {
+        toast(context, 'PDF downloaded — attach in WhatsApp (browser share sheet unavailable on this device)');
+      }
+    } catch (e) {
+      if (context.mounted) toast(context, friendlyError(e), error: true);
     }
   }
 
-  void _shareAll(List<Map<String, dynamic>> doctors) {
-    final b = StringBuffer('*Doctor Incentive Report* (${fmtDate(_from)} – ${fmtDate(_to)})\n');
-    double grandSales = 0;
-    double grandInc = 0;
-    for (final d in doctors) {
-      final sales = (d['sales'] as num?)?.toDouble() ?? 0;
-      final inc = (d['incentive'] as num?)?.toDouble() ?? 0;
-      grandSales += sales;
-      grandInc += inc;
-      b.writeln('\n*${d['drName']}*${'${d['drArea']}'.isNotEmpty ? ' (${d['drArea']})' : ''}');
-      b.writeln('Sales: ${inr(sales)} · Incentive: *${inr(inc)}*');
-      _appendDoctorLines(b, d);
-    }
-    b.writeln('\nTotal Sales: ${inr(grandSales)} | Total Incentive: *${inr(grandInc)}*');
-    SharePlus.instance.share(ShareParams(text: b.toString(), subject: 'Doctor Incentive Report'));
-  }
+  void _shareAll(BuildContext context, List<Map<String, dynamic>> doctors) => _shareDoctorsPdf(
+        context,
+        doctors,
+        heading: 'Doctor Incentive Report',
+        filename: 'Doctor_Incentive_Report.pdf',
+      );
 
-  void _shareOne(Map<String, dynamic> d) {
-    final b = StringBuffer('*${d['drName']}* Incentive (${fmtDate(_from)} – ${fmtDate(_to)})\n');
-    final sales = (d['sales'] as num?)?.toDouble() ?? 0;
-    final inc = (d['incentive'] as num?)?.toDouble() ?? 0;
-    _appendDoctorLines(b, d);
-    b.writeln('\nTotal Sales: ${inr(sales)} | Total Incentive: *${inr(inc)}*');
-    SharePlus.instance.share(ShareParams(text: b.toString(), subject: '${d['drName']} Incentive'));
+  void _shareOne(BuildContext context, Map<String, dynamic> d) {
+    final name = '${d['drName'] ?? 'Doctor'}';
+    final slug = name.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '_');
+    _shareDoctorsPdf(
+      context,
+      [d],
+      heading: '$name Incentive',
+      filename: '${slug}_Incentive.pdf',
+    );
   }
 
   @override
@@ -376,9 +504,9 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
                     Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                       IconButton.filled(
                         style: IconButton.styleFrom(backgroundColor: Colors.white24),
-                        tooltip: 'Share report',
-                        icon: const Icon(Icons.ios_share_rounded, color: Colors.white),
-                        onPressed: doctors.isEmpty ? null : () => _shareAll(doctors),
+                        tooltip: 'Share PDF report',
+                        icon: const Icon(Icons.picture_as_pdf_rounded, color: Colors.white),
+                        onPressed: doctors.isEmpty ? null : () => _shareAll(context, doctors),
                       ),
                       const SizedBox(height: 4),
                       if (doctors.isNotEmpty)
@@ -423,7 +551,7 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
                         _collapsed.add(drId);
                       }
                     }),
-                    onShare: () => _shareOne(d),
+                    onShare: () => _shareOne(context, d),
                   ).stagger(i);
                 }(),
               const SizedBox(height: 24),

@@ -144,3 +144,11 @@ Uri whatsappNativeUri(String text, {String mobile = ''}) {
   final q = Uri.encodeComponent(text);
   return Uri.parse(phone.isNotEmpty ? 'whatsapp://send?phone=$phone&text=$q' : 'whatsapp://send?text=$q');
 }
+
+/// Direct WhatsApp Web URL (`https://web.whatsapp.com/send?...`) which avoids
+/// `wa.me`'s server-side redirect that corrupts 4-byte UTF-8 emojis into `?`.
+Uri whatsappWebUri(String text, {String mobile = ''}) {
+  final phone = whatsappPhone(mobile);
+  final q = Uri.encodeComponent(text);
+  return Uri.parse(phone.isNotEmpty ? 'https://web.whatsapp.com/send?phone=$phone&text=$q' : 'https://web.whatsapp.com/send?text=$q');
+}
