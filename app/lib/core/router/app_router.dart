@@ -23,12 +23,12 @@ import '../../features/parties/parties_screen.dart';
 import '../../features/parties/party_detail_screen.dart';
 import '../../features/parties/party_form_screen.dart';
 import '../../features/products/products_screens.dart';
+import '../../features/reminders/reminders_screen.dart';
 import '../../features/reports/doctor_incentive_screen.dart';
 import '../../features/reports/reports_screens.dart';
 import '../../features/samples/samples_screen.dart';
 import '../../features/shell/home_shell.dart';
 import '../../features/targets/targets_screen.dart';
-import '../../features/tour_plan/tour_plan_screen.dart';
 import '../../features/visits/visit_screens.dart';
 import 'transitions.dart';
 
@@ -80,7 +80,7 @@ final routerProvider = Provider<GoRouter>((ref) {
               StatefulShellBranch(routes: [GoRoute(path: '/orders', pageBuilder: (c, s) => fadeThroughPage(s, const OrdersScreen(mode: OrdersViewMode.orders)))]),
               StatefulShellBranch(routes: [GoRoute(path: '/delivery', pageBuilder: (c, s) => fadeThroughPage(s, const OrdersScreen(mode: OrdersViewMode.delivery)))]),
               StatefulShellBranch(routes: [GoRoute(path: '/parties', pageBuilder: (c, s) => fadeThroughPage(s, const PartiesScreen()))]),
-              StatefulShellBranch(routes: [GoRoute(path: '/dues', pageBuilder: (c, s) => fadeThroughPage(s, const SettleOutstandingScreen(showBack: false)))]),
+              StatefulShellBranch(routes: [GoRoute(path: '/dues', pageBuilder: (c, s) => fadeThroughPage(s, const OutstandingScreen(showBack: false)))]),
             ],
           ),
 
@@ -88,9 +88,10 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(parentNavigatorKey: _shellKey, path: '/doctor/new', pageBuilder: (c, s) => slideUpPage(s, const DoctorFormScreen())),
           GoRoute(parentNavigatorKey: _shellKey, path: '/doctor/:id', pageBuilder: (c, s) => sharedAxisPage(s, DoctorDetailScreen(id: s.pathParameters['id']!))),
           GoRoute(parentNavigatorKey: _shellKey, path: '/doctor/:id/edit', pageBuilder: (c, s) => slideUpPage(s, DoctorFormScreen(id: s.pathParameters['id']))),
-          GoRoute(parentNavigatorKey: _shellKey, path: '/visit/new', pageBuilder: (c, s) => slideUpPage(s, VisitFormScreen(doctorId: s.uri.queryParameters['doctorId']))),
-          GoRoute(parentNavigatorKey: _shellKey, path: '/visits', pageBuilder: (c, s) => sharedAxisPage(s, VisitHistoryScreen(doctorId: s.uri.queryParameters['doctorId']))),
-          GoRoute(parentNavigatorKey: _shellKey, path: '/tour-plan', pageBuilder: (c, s) => sharedAxisPage(s, const TourPlanScreen())),
+          GoRoute(parentNavigatorKey: _shellKey, path: '/visit/new', pageBuilder: (c, s) => slideUpPage(s, VisitsHubScreen(initialTab: 0, doctorId: s.uri.queryParameters['doctorId']))),
+          GoRoute(parentNavigatorKey: _shellKey, path: '/visits', pageBuilder: (c, s) => sharedAxisPage(s, VisitsHubScreen(initialTab: 2, doctorId: s.uri.queryParameters['doctorId']))),
+          GoRoute(parentNavigatorKey: _shellKey, path: '/tour-plan', pageBuilder: (c, s) => sharedAxisPage(s, const VisitsHubScreen(initialTab: 1))),
+          GoRoute(parentNavigatorKey: _shellKey, path: '/reminders', pageBuilder: (c, s) => sharedAxisPage(s, const RemindersScreen())),
 
           // ---------------- Parties & orders
           GoRoute(parentNavigatorKey: _shellKey, path: '/party/new', pageBuilder: (c, s) => slideUpPage(s, const PartyFormScreen())),

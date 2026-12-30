@@ -413,6 +413,29 @@ export const placeOrder = onCall(async (req) => {
     }
     const effectiveMrId = onBehalf?.mrId || str(party.mrId) || str(existing?.mrId) || me.uid;
     const effectiveMrName = onBehalf?.mrName || (str(party.mrId) ? str(party.mrName) : "") || str(existing?.mrName) || me.name;
+    const isSampleParty = str(party.partyType).toLowerCase() === "sample";
+    if (isSampleParty) {
+      const targetDt = reqBillDateMs > 0 ? reqEffectiveDate : (existing?.createdAt ? (existing.createdAt as Timestamp).toDate() : new Date());
+      const targetMk = istMonthKey(targetDt);
+      const [y, m] = targetMk.split("-").map(Number);
+      const mStart = new Date(Date.UTC(y, m - 1, 1, 0, 0, 0) - 5.5 * 3600e3);
+      const mEnd = new Date(Date.UTC(y, m, 0, 23, 59, 59, 999) - 5.5 * 3600e3);
+      const existingMonthSnap = await tx.get(
+        db.collection("orders")
+          .where("mrId", "==", effectiveMrId)
+          .where("createdAt", ">=", Timestamp.fromDate(mStart))
+          .where("createdAt", "<=", Timestamp.fromDate(mEnd)),
+      );
+      const duplicateSample = existingMonthSnap.docs.find((sd) => {
+        if (sd.id === orderRef.id) return false;
+        const sdata = sd.data();
+        if (sdata.status === "cancelled" || sdata.isReturn === true) return false;
+        return str(sdata.partyId) === partyId || sdata.isSampleParty === true;
+      });
+      if (duplicateSample) {
+        throw new HttpsError("failed-precondition", `Only 1 Sample bill per salesman per month (${targetMk}) is allowed.`);
+      }
+    }
     const sc = (saleControlSnap.data() ?? {}) as Record<string, any>;
     const globalMode = str(sc.mode) === "onlySelected" ? "onlySelected" : "all";
     const globalAllowed = new Set<string>(Array.isArray(sc.allowedProductIds) ? sc.allowedProductIds.map(String) : []);
@@ -465,9 +488,12 @@ export const placeOrder = onCall(async (req) => {
       const useCustom = rateType === "custom" || it.customRate === true;
       const underSchemeMin = schemeBuy > 0 && rawQty > 0 && rawQty < schemeBuy && !useCustom;
       const reqFree = Math.max(0, Math.floor(num(it.free)));
+      if (rawQty === 0 && reqFree === 0) {
+        throw new HttpsError("invalid-argument", `${str(p.name)}: Qty and Free cannot both be 0.`);
+      }
       const schAutoFree = schemeBuy > 0 && rawQty >= schemeBuy ? Math.floor(rawQty / schemeBuy) * schemeFree : 0;
       const free = (isPtrToNet || underSchemeMin) ? 0 : Math.max(reqFree, schAutoFree);
-      const qty = free > 0 ? rawQty : Math.max(1, rawQty || 1);
+      const qty = rawQty;
       const batchPtr = validBatch
         ? (num(validBatch.ptr) || (num(validBatch.mrp) > 0 && num(p.retailMarginPct) > 0 ? round2(num(validBatch.mrp) * (1 - num(p.retailMarginPct) / 100)) : 0) || num(p.ptr))
         : num(p.ptr);
@@ -512,7 +538,7 @@ export const placeOrder = onCall(async (req) => {
       const blockBelowMargin = sc.blockBelowMargin !== false;
       const minMarginPct = Math.max(0, num(sc.minMarginPct, 0));
       const baseCost = num(validBatch?.landingCost) || num(p.landingCost) || num(validBatch?.purchaseRate) || num(p.purchaseRate);
-      if (!me.isAdmin && blockBelowMargin && baseCost > 0) {
+      if (!me.isAdmin && blockBelowMargin && baseCost > 0 && qty > 0) {
         const stdFree = schemeBuy > 0 && !isPtrToNet && !underSchemeMin && !useCustom ? Math.floor(qty / schemeBuy) * schemeFree : 0;
         const extraFree = Math.max(0, free - stdFree);
         const effectiveUnitRate = round2((qty * rate * (1 - discPct / 100)) / (qty + extraFree));
@@ -659,6 +685,7 @@ export const placeOrder = onCall(async (req) => {
       items: finalLines,
       productIds: [...new Set(finalLines.map((l) => l.productId))],
       scheme: str(party.scheme),
+      ...(isSampleParty ? { isSampleParty: true } : {}),
       subTotal: round2(finalGross - finalDiscount),
       discount: finalDiscount,
       gst: finalGst,
@@ -843,8 +870,13 @@ export const setOrderStatus = onCall(async (req) => {
     const s = await tx.get(ref);
     if (!s.exists) throw new HttpsError("not-found", "Order not found.");
     const o = s.data()!;
-    if (!me.isAdmin && new Set(["ready", "dispatched", "delivered"]).has(status) && !mrCanAdvanceStage && str(o.deliveryMrId) !== me.uid) {
-      throw new HttpsError("permission-denied", "Admin permission required to advance order stages.");
+    if (!me.isAdmin && new Set(["ready", "dispatched", "delivered"]).has(status) && str(o.deliveryMrId) !== me.uid) {
+      throw new HttpsError(
+        "permission-denied",
+        str(o.deliveryMrId)
+          ? "Only the assigned delivery salesman or Admin can update post-bill stages."
+          : "Assign a delivery salesman first — only Admin or the assigned delivery salesman can mark Product Ready.",
+      );
     }
     resultBillNo = str(o.billNo);
 

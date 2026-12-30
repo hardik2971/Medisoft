@@ -17,7 +17,9 @@ class SamplesScreen extends ConsumerStatefulWidget {
 }
 
 class _SamplesScreenState extends ConsumerState<SamplesScreen> {
-  String _period = 'thisMonth'; // 'thisMonth' | 'lastMonth' | 'all'
+  String _period = 'thisMonth'; // 'today' | 'thisMonth' | 'lastMonth' | 'all' | 'custom'
+  DateTime _from = DateTime(DateTime.now().year, DateTime.now().month, 1);
+  DateTime _to = DateTime.now();
   String? _mrFilterId;
   String _search = '';
 
@@ -30,11 +32,21 @@ class _SamplesScreenState extends ConsumerState<SamplesScreen> {
     final all = samplesAsync.valueOrNull ?? const <SampleIssue>[];
 
     final now = DateTime.now();
+    final todayStr = dayKey(now);
     final thisMonth = _monthKeyOf(now);
     final prevDate = DateTime(now.year, now.month - 1, 1);
     final lastMonth = _monthKeyOf(prevDate);
+    final fromStart = DateTime(_from.year, _from.month, _from.day);
+    final toEnd = DateTime(_to.year, _to.month, _to.day, 23, 59, 59);
 
     final periodFiltered = all.where((s) {
+      if (_period == 'today') {
+        final dk = s.dateKey.isNotEmpty ? s.dateKey : dayKey(s.date);
+        return dk == todayStr;
+      }
+      if (_period == 'custom') {
+        return !s.date.isBefore(fromStart) && !s.date.isAfter(toEnd);
+      }
       final mk = s.monthKey.isNotEmpty ? s.monthKey : _monthKeyOf(s.date);
       if (_period == 'thisMonth') return mk == thisMonth;
       if (_period == 'lastMonth') return mk == lastMonth;
@@ -99,9 +111,11 @@ class _SamplesScreenState extends ConsumerState<SamplesScreen> {
                     child: Row(
                       children: [
                         for (final entry in const [
+                          ('today', 'Today'),
                           ('thisMonth', 'This Month'),
                           ('lastMonth', 'Last Month'),
                           ('all', 'All Months'),
+                          ('custom', 'Custom Date'),
                         ]) ...[
                           ChoiceChip(
                             label: Text(entry.$2),
@@ -113,6 +127,17 @@ class _SamplesScreenState extends ConsumerState<SamplesScreen> {
                       ],
                     ),
                   ),
+                  if (_period == 'custom') ...[
+                    const SizedBox(height: 6),
+                    DateRangeBar(
+                      from: _from,
+                      to: _to,
+                      onChanged: (f, t) => setState(() {
+                        _from = f;
+                        _to = t;
+                      }),
+                    ),
+                  ],
                   if (canSeeAll && mrSummary.length > 1) ...[
                     const SizedBox(height: 6),
                     SingleChildScrollView(

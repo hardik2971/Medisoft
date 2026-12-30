@@ -125,10 +125,22 @@ class V {
 
 /// Builds a direct WhatsApp share link (`https://wa.me/...`), normalizing 10-digit Indian mobile numbers with `91`.
 Uri whatsappUri(String text, {String mobile = ''}) {
-  final digits = mobile.replaceAll(RegExp(r'\D'), '');
-  final phone = digits.length == 10
-      ? '91$digits'
-      : (digits.length > 10 && digits.startsWith('0') ? '91${digits.substring(digits.length - 10)}' : digits);
+  final phone = whatsappPhone(mobile);
   final q = Uri.encodeComponent(text);
   return Uri.parse(phone.isNotEmpty ? 'https://wa.me/$phone?text=$q' : 'https://wa.me/?text=$q');
+}
+
+/// Normalizes a 10-digit Indian mobile number to `91XXXXXXXXXX`.
+String whatsappPhone(String mobile) {
+  final digits = mobile.replaceAll(RegExp(r'\D'), '');
+  return digits.length == 10
+      ? '91$digits'
+      : (digits.length > 10 && digits.startsWith('0') ? '91${digits.substring(digits.length - 10)}' : digits);
+}
+
+/// Native WhatsApp deep-link (`whatsapp://send?...`) that avoids browser/wa.me redirect stripping of emojis.
+Uri whatsappNativeUri(String text, {String mobile = ''}) {
+  final phone = whatsappPhone(mobile);
+  final q = Uri.encodeComponent(text);
+  return Uri.parse(phone.isNotEmpty ? 'whatsapp://send?phone=$phone&text=$q' : 'whatsapp://send?text=$q');
 }

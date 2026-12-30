@@ -7,7 +7,6 @@ import '../../core/utils/formatters.dart';
 import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
-import '../doctors/settle_incentive_screen.dart';
 
 enum _IncentiveFilter { advance, cash, pending }
 
@@ -133,6 +132,37 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
     return merged;
   }
 
+  String _fmtQty(dynamic v) {
+    final qNum = (v as num?)?.toDouble() ?? 0;
+    return qNum == qNum.roundToDouble() ? '${qNum.toInt()}' : qNum.toStringAsFixed(2);
+  }
+
+  void _appendDoctorLines(StringBuffer b, Map<String, dynamic> d) {
+    final parties = List<Map>.from(d['parties'] ?? const []);
+    final hasPartyProds = parties.any((pa) => (pa['products'] as List?)?.isNotEmpty == true);
+    if (hasPartyProds) {
+      for (final pa in parties) {
+        final pProds = List<Map>.from(pa['products'] ?? const []);
+        if (pProds.isEmpty) continue;
+        final paName = '${pa['partyName'] ?? ''}';
+        final paInc = (pa['incentive'] as num?)?.toDouble() ?? 0;
+        b.writeln('  *$paName*');
+        for (final p in pProds) {
+          final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
+          b.writeln('    • ${p['productName']} (${_fmtQty(p['qty'])}) = ${inr(pInc)}');
+        }
+        b.writeln('    _$paName Total_: ${inr(paInc)}');
+      }
+      return;
+    }
+    final prods = List<Map>.from(d['products'] ?? const []);
+    for (final p in prods) {
+      final pSales = (p['taxable'] as num?)?.toDouble() ?? 0;
+      final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
+      b.writeln('  • ${p['productName']}: ${_fmtQty(p['qty'])} · ${inr(pSales)} = ${inr(pInc)}');
+    }
+  }
+
   void _shareAll(List<Map<String, dynamic>> doctors) {
     final b = StringBuffer('*Doctor Incentive Report* (${fmtDate(_from)} – ${fmtDate(_to)})\n');
     double grandSales = 0;
@@ -144,14 +174,7 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
       grandInc += inc;
       b.writeln('\n*${d['drName']}*${'${d['drArea']}'.isNotEmpty ? ' (${d['drArea']})' : ''}');
       b.writeln('Sales: ${inr(sales)} · Incentive: *${inr(inc)}*');
-      final prods = List<Map>.from(d['products'] ?? const []);
-      for (final p in prods) {
-        final qNum = (p['qty'] as num?)?.toDouble() ?? 0;
-        final q = qNum == qNum.roundToDouble() ? '${qNum.toInt()}' : qNum.toStringAsFixed(2);
-        final pSales = (p['taxable'] as num?)?.toDouble() ?? 0;
-        final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
-        b.writeln('  • ${p['productName']}: $q · ${inr(pSales)} = ${inr(pInc)}');
-      }
+      _appendDoctorLines(b, d);
     }
     b.writeln('\nTotal Sales: ${inr(grandSales)} | Total Incentive: *${inr(grandInc)}*');
     SharePlus.instance.share(ShareParams(text: b.toString(), subject: 'Doctor Incentive Report'));
@@ -161,67 +184,9 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
     final b = StringBuffer('*${d['drName']}* Incentive (${fmtDate(_from)} – ${fmtDate(_to)})\n');
     final sales = (d['sales'] as num?)?.toDouble() ?? 0;
     final inc = (d['incentive'] as num?)?.toDouble() ?? 0;
-    final prods = List<Map>.from(d['products'] ?? const []);
-    for (final p in prods) {
-      final qNum = (p['qty'] as num?)?.toDouble() ?? 0;
-      final q = qNum == qNum.roundToDouble() ? '${qNum.toInt()}' : qNum.toStringAsFixed(2);
-      final pSales = (p['taxable'] as num?)?.toDouble() ?? 0;
-      final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
-      b.writeln('• ${p['productName']}: $q · ${inr(pSales)} = *${inr(pInc)}*');
-    }
+    _appendDoctorLines(b, d);
     b.writeln('\nTotal Sales: ${inr(sales)} | Total Incentive: *${inr(inc)}*');
     SharePlus.instance.share(ShareParams(text: b.toString(), subject: '${d['drName']} Incentive'));
-  }
-
-  static const _monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-  Future<void> _openSettle(Map<String, dynamic> d, List<Doctor> allDoctorsMeta) async {
-    final drId = '${d['drId'] ?? ''}';
-    if (drId.isEmpty) return;
-    final drName = '${d['drName'] ?? 'Doctor'}';
-    final drArea = '${d['drArea'] ?? ''}';
-    final doctor = allDoctorsMeta.where((x) => x.id == drId).firstOrNull ?? Doctor(id: drId, name: drName, areaId: '', areaName: drArea);
-    final earned = (d['incentive'] as num?)?.toDouble() ?? 0;
-    final adv = (d['advancePaid'] as num?)?.toDouble() ?? 0;
-    final cash = (d['cashPaid'] as num?)?.toDouble() ?? 0;
-    final pending = (d['pendingCash'] as num?)?.toDouble() ?? 0;
-    final bills = (d['billCount'] as num?)?.toInt() ?? 0;
-
-    final sameMonth = _from.year == _to.year && _from.month == _to.month;
-    final mk = '${_from.year}-${_from.month.toString().padLeft(2, '0')}';
-    final mkLabel = '${_monthNames[_from.month - 1]}-${(_from.year % 100).toString().padLeft(2, '0')}';
-    final monthRows = sameMonth
-        ? <MonthRewardSummary>[
-            (
-              monthKey: mk,
-              label: mkLabel,
-              bills: bills,
-              earned: earned,
-              paid: _r2(cash + adv),
-              pending: pending,
-            ),
-          ]
-        : const <MonthRewardSummary>[];
-
-    final settledAmt = await Navigator.of(context).push<double>(
-      MaterialPageRoute<double>(
-        builder: (_) => SettleIncentiveScreen(
-          doctor: doctor,
-          netPayable: pending,
-          periodReward: pending > 0.01 ? pending : earned,
-          totalEarned: earned,
-          totalAdvanceCut: adv,
-          remainingAdvance: 0,
-          totalSettled: cash,
-          monthRows: monthRows,
-          initialMonth: sameMonth ? mk : null,
-        ),
-      ),
-    );
-    if (settledAmt != null && mounted) {
-      toast(context, 'Settled ${inr(settledAmt)}');
-      _load();
-    }
   }
 
   @override
@@ -230,8 +195,6 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
     final users = me?.canSeeAll == true ? (ref.watch(usersProvider).valueOrNull ?? const <AppUser>[]) : const <AppUser>[];
     final allDoctorsMeta = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
     final allParties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
-    final sc = ref.watch(saleControlsProvider).valueOrNull ?? const SaleControls();
-    final isClosedFyView = ref.watch(activeFyProvider).isClosed;
 
     return PremiumPage(
       title: 'Dr. Incentive',
@@ -449,9 +412,6 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
               for (final (i, d) in doctors.indexed)
                 () {
                   final drId = '${d['drId'] ?? ''}';
-                  final drMeta = allDoctorsMeta.where((x) => x.id == drId).firstOrNull ??
-                      Doctor(id: drId, name: '${d['drName'] ?? 'Doctor'}', areaId: '', areaName: '${d['drArea'] ?? ''}');
-                  final canSettle = !isClosedFyView && drId.isNotEmpty && sc.isDoctorAssigned(drMeta, me, allParties);
                   return _DoctorIncentiveCard(
                     doctor: d,
                     filter: _filter,
@@ -464,7 +424,6 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
                       }
                     }),
                     onShare: () => _shareOne(d),
-                    onSettle: canSettle ? () => _openSettle(d, allDoctorsMeta) : null,
                   ).stagger(i);
                 }(),
               const SizedBox(height: 24),
@@ -483,7 +442,6 @@ class _DoctorIncentiveCard extends StatelessWidget {
     required this.expanded,
     required this.onToggle,
     required this.onShare,
-    this.onSettle,
   });
 
   final Map<String, dynamic> doctor;
@@ -491,7 +449,6 @@ class _DoctorIncentiveCard extends StatelessWidget {
   final bool expanded;
   final VoidCallback onToggle;
   final VoidCallback onShare;
-  final VoidCallback? onSettle;
 
   @override
   Widget build(BuildContext context) {
@@ -562,100 +519,179 @@ class _DoctorIncentiveCard extends StatelessWidget {
               Icon(expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, color: AppColors.textMuted),
             ]),
           ),
-          if (adv > 0.01 || cash > 0.01 || pending.abs() > 0.01 || onSettle != null) ...[
-            const SizedBox(height: 8),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      if (adv > 0.01) Pill('Adv ${inr(adv)}', color: AppColors.violet, icon: Icons.payments_outlined),
-                      if (cash > 0.01) Pill('Paid ${inr(cash)}', color: AppColors.primaryDeep, icon: Icons.check_circle_outline_rounded),
-                      if (pending > 0.01) Pill('Pending ${inr(pending)}', color: AppColors.danger, icon: Icons.schedule_rounded),
-                      if (pending < -0.01) Pill('Pending ${inr(pending)}', color: AppColors.violet, icon: Icons.auto_fix_high_rounded),
-                    ],
-                  ),
-                ),
-                if (onSettle != null) ...[
-                  const SizedBox(width: 8),
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(0, 32),
-                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                      backgroundColor: AppColors.primaryDeep,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    onPressed: onSettle,
-                    icon: const Icon(Icons.check_circle_outline_rounded, size: 14),
-                    label: Text(
-                      pending > 0.01 ? 'Settle ${inr(pending)}' : 'Settle',
-                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ],
-          if (expanded && products.isNotEmpty) ...[
-            const Divider(height: 18),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(color: AppColors.surfaceHigh, borderRadius: BorderRadius.circular(8)),
-              child: const Row(children: [
-                Expanded(flex: 5, child: Text('Product', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
-                Expanded(flex: 2, child: Text('Qty', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
-                Expanded(flex: 3, child: Text('Sales', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
-                Expanded(flex: 3, child: Text('Amount', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep))),
-              ]),
-            ),
-            const SizedBox(height: 4),
-            for (var idx = 0; idx < products.length; idx++) ...[
-              if (idx > 0) const Divider(height: 1, color: AppColors.line),
-              () {
-                final p = products[idx];
-                final qNum = (p['qty'] as num?)?.toDouble() ?? 0;
-                final q = qNum == qNum.roundToDouble() ? '${qNum.toInt()}' : qNum.toStringAsFixed(2);
-                final pSales = (p['taxable'] as num?)?.toDouble() ?? 0;
-                final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
-                return Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  child: Row(children: [
-                    Expanded(flex: 5, child: Text('${p['productName'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5))),
-                    Expanded(
-                      flex: 2,
-                      child: Text(q, textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
-                    ),
-                    Expanded(
-                      flex: 3,
-                      child: Text(inrCompact(pSales), textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                    ),
-                    Expanded(
-                      flex: 3,
-                      child: Text(
-                        inr(pInc),
-                        textAlign: TextAlign.right,
-                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: pInc >= 0 ? AppColors.primaryDeep : AppColors.danger),
-                      ),
-                    ),
-                  ]),
-                );
-              }(),
-            ],
-          ],
-          if (expanded && parties.isNotEmpty) ...[
+          if (adv > 0.01 || cash > 0.01 || pending.abs() > 0.01) ...[
             const SizedBox(height: 8),
             Wrap(
               spacing: 6,
               runSpacing: 6,
               children: [
-                for (final pa in parties)
-                  Pill('${pa['partyName'] ?? ''}', color: AppColors.accent, icon: Icons.storefront_outlined),
+                if (adv > 0.01) Pill('Adv ${inr(adv)}', color: AppColors.violet, icon: Icons.payments_outlined),
+                if (cash > 0.01) Pill('Paid ${inr(cash)}', color: AppColors.primaryDeep, icon: Icons.check_circle_outline_rounded),
+                if (pending > 0.01) Pill('Pending ${inr(pending)}', color: AppColors.danger, icon: Icons.schedule_rounded),
+                if (pending < -0.01) Pill('Pending ${inr(pending)}', color: AppColors.violet, icon: Icons.auto_fix_high_rounded),
               ],
             ),
+          ],
+          if (expanded && (parties.any((pa) => (pa['products'] as List?)?.isNotEmpty == true) || products.isNotEmpty)) ...[
+            const Divider(height: 14),
+            if (parties.any((pa) => (pa['products'] as List?)?.isNotEmpty == true)) ...[
+              for (final pa in parties)
+                if ((pa['products'] as List?)?.isNotEmpty == true) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4, top: 2),
+                    child: Text(
+                      '${pa['partyName'] ?? ''}',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.primaryDeep,
+                      ),
+                    ),
+                  ),
+                  for (final p in List<Map>.from(pa['products'] ?? const []))
+                    () {
+                      final qNum = (p['qty'] as num?)?.toDouble() ?? 0;
+                      final q = qNum == qNum.roundToDouble() ? '${qNum.toInt()}' : qNum.toStringAsFixed(2);
+                      final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
+                      return Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 2, 0, 2),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                qNum != 0 ? '• ${p['productName'] ?? ''} ($q)' : '• ${p['productName'] ?? ''}',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              inr(pInc),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: pInc >= 0 ? AppColors.text : AppColors.danger,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }(),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 0, 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${pa['partyName'] ?? ''} Total',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.textMuted,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          inr((pa['incentive'] as num?)?.toDouble() ?? 0),
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w900,
+                            color: AppColors.primaryDeep,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AppColors.primarySoft.withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Grand Total',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w900,
+                          color: AppColors.primaryDeep,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      inr(incentive),
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w900,
+                        color: AppColors.primaryDeep,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(color: AppColors.surfaceHigh, borderRadius: BorderRadius.circular(8)),
+                child: const Row(children: [
+                  Expanded(flex: 5, child: Text('Product', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
+                  Expanded(flex: 2, child: Text('Qty', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
+                  Expanded(flex: 3, child: Text('Sales', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted))),
+                  Expanded(flex: 3, child: Text('Amount', textAlign: TextAlign.right, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep))),
+                ]),
+              ),
+              const SizedBox(height: 4),
+              for (var idx = 0; idx < products.length; idx++) ...[
+                if (idx > 0) const Divider(height: 1, color: AppColors.line),
+                () {
+                  final p = products[idx];
+                  final qNum = (p['qty'] as num?)?.toDouble() ?? 0;
+                  final q = qNum == qNum.roundToDouble() ? '${qNum.toInt()}' : qNum.toStringAsFixed(2);
+                  final pSales = (p['taxable'] as num?)?.toDouble() ?? 0;
+                  final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    child: Row(children: [
+                      Expanded(flex: 5, child: Text('${p['productName'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5))),
+                      Expanded(
+                        flex: 2,
+                        child: Text(q, textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                      ),
+                      Expanded(
+                        flex: 3,
+                        child: Text(inrCompact(pSales), textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      ),
+                      Expanded(
+                        flex: 3,
+                        child: Text(
+                          inr(pInc),
+                          textAlign: TextAlign.right,
+                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: pInc >= 0 ? AppColors.primaryDeep : AppColors.danger),
+                        ),
+                      ),
+                    ]),
+                  );
+                }(),
+              ],
+              if (parties.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final pa in parties)
+                      Pill('${pa['partyName'] ?? ''}', color: AppColors.accent, icon: Icons.storefront_outlined),
+                  ],
+                ),
+              ],
+            ],
           ],
         ]),
       ),

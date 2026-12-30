@@ -173,9 +173,19 @@ void main() {
     await tester.tap(find.text('Incentive'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Bill-wise Incentive'), findsOneWidget);
-    expect(find.text('Give Advance'), findsOneWidget);
+    expect(find.text('Monthly Incentive Reward'), findsOneWidget);
+    expect(find.text('Give Advance'), findsNothing);
+    expect(find.textContaining('Bill-wise Compensation'), findsNothing);
     expect(find.textContaining('₹500.00 active — automatically cuts from future bill compensations'), findsOneWidget);
+
+    // Switch to Ledger tab: should only show Dr only and Medical only + Share PDF.
+    await tester.ensureVisible(find.text('Ledger'));
+    await tester.tap(find.text('Ledger'));
+    await tester.pumpAndSettle();
+    expect(find.text('Both Dr & Medical'), findsNothing);
+    expect(find.text('Dr only'), findsOneWidget);
+    expect(find.text('Medical only'), findsOneWidget);
+    expect(find.text('Share PDF'), findsOneWidget);
   });
 
   test('computeDoctorBillIncentives supports direct Biz (Excl. GST) mode and qty overrides', () {

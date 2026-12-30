@@ -143,14 +143,15 @@ void main() {
       mrName: 'Mohit',
       note: 'Weekly follow-up',
     );
-    expect(msg, contains('Namaste Dr. Hakeem Chichi,'));
-    expect(msg, contains('*Prescribed Products*'));
-    expect(msg, contains('Methyport-OK'));
-    expect(msg, contains('Contents: Methylcobalamin + Pregabalin'));
-    expect(msg, contains('*Other Available Products*'));
-    expect(msg, contains('Alpha Cap'));
-    expect(msg, contains('Contents: Omeprazole 20mg'));
+    expect(msg, contains('🙏 Namaste Dr. Hakeem Chichi,'));
+    expect(msg, contains('🌟 Greetings from Mediport Pharma Pvt. Ltd.'));
+    expect(msg, contains('📌 PRODUCT REMINDER'));
+    expect(msg, contains('1. Methyport-OK'));
+    expect(msg, contains('•  Methylcobalamin + Pregabalin'));
+    expect(msg, contains('2. Alpha Cap'));
+    expect(msg, contains('•  Omeprazole 20mg'));
     expect(msg, contains('Weekly follow-up'));
+    expect(msg, contains('Team Mediport Pharma Pvt. Ltd.'));
   });
 
   testWidgets('DashboardScreen keeps unresolved payment_reminder visible with Collect button and hides resolved ones', (tester) async {

@@ -687,4 +687,72 @@ class Repo {
       });
 
   Future<void> deleteSampleIssue(String id) => call('deleteSampleIssue', {'id': id});
+
+  // ---------------------------------------------------------------- MR Payment Submission History
+  Stream<List<Payment>> mrPayments({String? mrId}) {
+    Query<Map<String, dynamic>> q = _payments;
+    if (mrId != null && mrId.isNotEmpty) q = q.where('mrId', isEqualTo: mrId);
+    return q.snapshots().transform(
+          StreamTransformer<QuerySnapshot<Map<String, dynamic>>, List<Payment>>.fromHandlers(
+            handleData: (s, sink) {
+              final list = s.docs.map(Payment.fromDoc).where((p) => !p.isRejected).toList()
+                ..sort((a, b) => b.date.compareTo(a.date));
+              sink.add(list);
+            },
+            handleError: (_, _, sink) => sink.add(const <Payment>[]),
+          ),
+        );
+  }
+
+  // ---------------------------------------------------------------- MR Personal Reminders
+  Stream<List<MrReminder>> mrReminders({String? mrId}) {
+    Query<Map<String, dynamic>> q = db.collection('mrReminders');
+    if (mrId != null && mrId.isNotEmpty) q = q.where('mrId', isEqualTo: mrId);
+    return q.snapshots().transform(
+          StreamTransformer<QuerySnapshot<Map<String, dynamic>>, List<MrReminder>>.fromHandlers(
+            handleData: (s, sink) {
+              final list = s.docs.map(MrReminder.fromDoc).toList()
+                ..sort((a, b) => a.effectiveAt.compareTo(b.effectiveAt));
+              sink.add(list);
+            },
+            handleError: (_, _, sink) => sink.add(const <MrReminder>[]),
+          ),
+        );
+  }
+
+  Future<void> saveMrReminder(MrReminder r) async {
+    final col = db.collection('mrReminders');
+    if (r.id.isEmpty) {
+      await col.add(r.toMap());
+    } else {
+      await col.doc(r.id).set(r.toMap(), SetOptions(merge: true));
+    }
+  }
+
+  Future<void> completeMrReminder(MrReminder r) async {
+    final docRef = db.collection('mrReminders').doc(r.id);
+    if (r.repeat != 'none') {
+      await docRef.update({
+        'dueAt': Timestamp.fromDate(r.nextRepeatDueDate()),
+        'completed': false,
+        'snoozedUntil': FieldValue.delete(),
+        'lastCompletedAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } else {
+      await docRef.update({
+        'completed': true,
+        'completedAt': FieldValue.serverTimestamp(),
+        'snoozedUntil': FieldValue.delete(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+  }
+
+  Future<void> snoozeMrReminder(String id, DateTime until) => db.collection('mrReminders').doc(id).update({
+        'snoozedUntil': Timestamp.fromDate(until),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+  Future<void> deleteMrReminder(String id) => db.collection('mrReminders').doc(id).delete();
 }

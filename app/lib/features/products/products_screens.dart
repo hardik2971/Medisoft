@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -58,6 +61,21 @@ class _ProductsScreenState extends ConsumerState<ProductsScreen> {
                         ]),
                       ),
                       const SizedBox(width: 8),
+                      if (p.images.isNotEmpty) ...[
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            minimumSize: const Size(0, 30),
+                            foregroundColor: AppColors.accent,
+                            side: BorderSide(color: AppColors.accent.withValues(alpha: 0.4)),
+                          ),
+                          onPressed: () => openProductGallery(context, p),
+                          icon: const Icon(Icons.photo_library_outlined, size: 14),
+                          label: const Text('View Image', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
                       Pill('MRP ₹$mrpText', color: AppColors.primaryDeep),
                     ]),
                   ).stagger(i),
@@ -126,7 +144,96 @@ class _ProductSheet extends StatelessWidget {
               ),
             ]),
           ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: p.images.isNotEmpty ? AppColors.primaryDeep : AppColors.surfaceHigh,
+                foregroundColor: p.images.isNotEmpty ? Colors.white : AppColors.textMuted,
+              ),
+              onPressed: p.images.isNotEmpty
+                  ? () {
+                      Navigator.pop(context);
+                      openProductGallery(context, p);
+                    }
+                  : null,
+              icon: const Icon(Icons.photo_library_outlined, size: 18),
+              label: Text(
+                p.images.isNotEmpty ? 'View Image (${p.images.length})' : 'View Image (No photos uploaded)',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
         ]),
+      ),
+    );
+  }
+}
+
+void openProductGallery(BuildContext context, Product p) {
+  if (p.images.isEmpty) return;
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      fullscreenDialog: true,
+      builder: (_) => _ProductGalleryScreen(product: p),
+    ),
+  );
+}
+
+class _ProductGalleryScreen extends StatefulWidget {
+  const _ProductGalleryScreen({required this.product});
+  final Product product;
+  @override
+  State<_ProductGalleryScreen> createState() => _ProductGalleryScreenState();
+}
+
+class _ProductGalleryScreenState extends State<_ProductGalleryScreen> {
+  final _ctrl = PageController();
+  int _idx = 0;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Widget _buildImage(String src) {
+    if (src.startsWith('data:image')) {
+      final comma = src.indexOf(',');
+      if (comma > 0) {
+        try {
+          final Uint8List bytes = base64Decode(src.substring(comma + 1));
+          return Image.memory(bytes, fit: BoxFit.contain);
+        } catch (_) {}
+      }
+    }
+    return Image.network(
+      src,
+      fit: BoxFit.contain,
+      errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined, color: Colors.white54, size: 64),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final imgs = widget.product.images;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text('${widget.product.name} (${_idx + 1}/${imgs.length})', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+      ),
+      body: PageView.builder(
+        controller: _ctrl,
+        itemCount: imgs.length,
+        onPageChanged: (i) => setState(() => _idx = i),
+        itemBuilder: (_, i) => InteractiveViewer(
+          minScale: 0.8,
+          maxScale: 4.0,
+          child: Center(child: _buildImage(imgs[i])),
+        ),
       ),
     );
   }

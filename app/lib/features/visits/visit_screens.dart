@@ -8,11 +8,70 @@ import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
 import '../doctors/doctor_detail_screen.dart';
+import '../tour_plan/tour_plan_screen.dart';
+
+/// Unified Visits & Tour Plan screen: Log Visit, Tour Plan, and Visit History (Today by default).
+class VisitsHubScreen extends StatefulWidget {
+  const VisitsHubScreen({super.key, this.initialTab = 2, this.doctorId});
+  final int initialTab;
+  final String? doctorId;
+
+  @override
+  State<VisitsHubScreen> createState() => _VisitsHubScreenState();
+}
+
+class _VisitsHubScreenState extends State<VisitsHubScreen> {
+  late int _tab = widget.initialTab.clamp(0, 2);
+
+  @override
+  Widget build(BuildContext context) {
+    final canPop = Navigator.of(context).canPop();
+    return Scaffold(
+      backgroundColor: AppColors.bg,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        automaticallyImplyLeading: canPop,
+        title: const Text('Visits & Tour Plan', style: TextStyle(fontWeight: FontWeight.w800)),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(54),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: SegmentedButton<int>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: 0, label: Text('Add visit'), icon: Icon(Icons.add_location_alt_outlined, size: 16)),
+                ButtonSegment(value: 1, label: Text('Tour plan'), icon: Icon(Icons.calendar_month_outlined, size: 16)),
+                ButtonSegment(value: 2, label: Text('Visit history'), icon: Icon(Icons.history_rounded, size: 16)),
+              ],
+              selected: {_tab},
+              onSelectionChanged: (s) => setState(() => _tab = s.first),
+            ),
+          ),
+        ),
+      ),
+      body: IndexedStack(
+        index: _tab,
+        children: [
+          VisitFormScreen(
+            doctorId: widget.doctorId,
+            embedded: true,
+            onSaved: () => setState(() => _tab = 2),
+          ),
+          const TourPlanScreen(embedded: true),
+          VisitHistoryScreen(doctorId: widget.doctorId, embedded: true),
+        ],
+      ),
+    );
+  }
+}
 
 /// Add visit → Doctor, Date–Time, Note. Supports "Also add other DR" (unlisted doctor met on the round).
 class VisitFormScreen extends ConsumerStatefulWidget {
-  const VisitFormScreen({super.key, this.doctorId});
+  const VisitFormScreen({super.key, this.doctorId, this.embedded = false, this.onSaved});
   final String? doctorId;
+  final bool embedded;
+  final VoidCallback? onSaved;
   @override
   ConsumerState<VisitFormScreen> createState() => _VisitFormScreenState();
 }
@@ -54,7 +113,13 @@ class _VisitFormScreenState extends ConsumerState<VisitFormScreen> {
           ));
       if (!mounted) return;
       toast(context, 'Visit saved');
-      context.pop();
+      if (widget.embedded && widget.onSaved != null) {
+        _note.clear();
+        _products.clear();
+        widget.onSaved!();
+      } else {
+        context.pop();
+      }
     } catch (e) {
       if (mounted) toast(context, friendlyError(e), error: true);
     } finally {
@@ -72,6 +137,7 @@ class _VisitFormScreenState extends ConsumerState<VisitFormScreen> {
     }
 
     return PremiumPage(
+      embedded: widget.embedded,
       title: 'Add visit',
       subtitle: 'Log a doctor call',
       bottom: SafeArea(minimum: const EdgeInsets.fromLTRB(16, 0, 16, 12), child: GradientButton(label: 'Save visit', icon: Icons.check_rounded, loading: _busy, onPressed: _save)),
@@ -164,14 +230,15 @@ class _VisitFormScreenState extends ConsumerState<VisitFormScreen> {
 }
 
 class VisitHistoryScreen extends ConsumerStatefulWidget {
-  const VisitHistoryScreen({super.key, this.doctorId});
+  const VisitHistoryScreen({super.key, this.doctorId, this.embedded = false});
   final String? doctorId;
+  final bool embedded;
   @override
   ConsumerState<VisitHistoryScreen> createState() => _VisitHistoryScreenState();
 }
 
 class _VisitHistoryScreenState extends ConsumerState<VisitHistoryScreen> {
-  late DateTime _from = DateTime.now().subtract(const Duration(days: 6));
+  DateTime _from = DateTime.now();
   DateTime _to = DateTime.now();
   String? _mrId;
 
@@ -184,6 +251,7 @@ class _VisitHistoryScreenState extends ConsumerState<VisitHistoryScreen> {
     final visits = ref.watch(_visitsProvider((mrId: mrId, doctorId: widget.doctorId, from: dayKey(_from), to: dayKey(_to))));
 
     return PremiumPage(
+      embedded: widget.embedded,
       title: 'Visit history',
       subtitle: '${fmtDateShort(_from)} → ${fmtDateShort(_to)}',
       slivers: [

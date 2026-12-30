@@ -168,6 +168,7 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
                         ButtonSegment(value: 'Medical', label: Text('Medical')),
                         ButtonSegment(value: 'Doctor', label: Text('Doctor')),
                         ButtonSegment(value: 'Hospital', label: Text('Hospital')),
+                        ButtonSegment(value: 'Sample', label: Text('Sample')),
                       ],
                       selected: {_type},
                       onSelectionChanged: (s) => setState(() => _type = s.first),

@@ -102,6 +102,11 @@ service cloud.firestore {
       allow update: if active() && resource.data.userId == request.auth.uid && changes().hasOnly(['read', 'readAt']);
       allow create, delete: if isAdmin();
     }
+    match /mrReminders/{id} {
+      allow read: if canSeeAll() || (active() && resource.data.mrId == request.auth.uid);
+      allow create: if active() && request.resource.data.mrId == request.auth.uid;
+      allow update, delete: if canSeeAll() || (active() && resource.data.mrId == request.auth.uid);
+    }
     match /payments/{id}            { allow read: if active(); allow write: if false; }
     match /partyProductHistory/{id} { allow read: if active(); allow write: if false; }
     match /counters/{id}            { allow read, write: if false; }

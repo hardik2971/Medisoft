@@ -25,6 +25,7 @@ import {
   reportMonthProdPartyFY,
   reportMonthSalesmanSale,
   reportNoBillParties,
+  reportOutstandingCollection,
   reportProdPartyList,
   reportSaleReturnParty,
   reportSaleReturnProdParty,
@@ -92,6 +93,7 @@ const builders: Record<string, Builder> = {
   doctorIncentive: reportLegacyDoctorCommission,
   partyAnalysis: reportMonthPartySale,
   outstanding: (p) => reportOutstanding(p, true),
+  outstandingCollection: reportOutstandingCollection,
   visitSummary: reportLegacyVisitSummary,
 };
 

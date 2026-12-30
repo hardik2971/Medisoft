@@ -631,6 +631,7 @@ class Product {
   final bool active;
   final bool saleBlocked;
   final List<String> blockedMrIds;
+  final List<String> images;
 
   const Product({
     this.id = '',
@@ -657,6 +658,7 @@ class Product {
     this.active = true,
     this.saleBlocked = false,
     this.blockedMrIds = const [],
+    this.images = const [],
   });
 
   double rateFor(RateType t) => switch (t) { RateType.net => netRate, RateType.retail => ptr, RateType.pts => pts, RateType.custom => mrp };
@@ -690,6 +692,7 @@ class Product {
       active: m['active'] != false,
       saleBlocked: m['saleBlocked'] == true,
       blockedMrIds: List<String>.from(m['blockedMrIds'] ?? const []),
+      images: [for (final s in (m['images'] as List?) ?? const []) if (_s(s).isNotEmpty) _s(s)],
     );
   }
 
@@ -716,6 +719,7 @@ class Product {
         'active': active,
         'saleBlocked': saleBlocked,
         'blockedMrIds': blockedMrIds,
+        if (images.isNotEmpty) 'images': images,
         'updatedAt': FieldValue.serverTimestamp(),
       };
 }
@@ -2099,4 +2103,106 @@ class SampleIssue {
       history: [for (final h in rawHist) if (h is Map) SampleHistoryEntry.fromMap(Map<String, dynamic>.from(h))],
     );
   }
+}
+
+class MrReminder {
+  final String id;
+  final String mrId;
+  final String mrName;
+  final String title;
+  final String note;
+  final String partyId;
+  final String partyName;
+  final String doctorId;
+  final String doctorName;
+  final DateTime dueAt;
+  final String repeat; // 'none' | 'daily' | 'weekly' | 'monthly'
+  final bool completed;
+  final DateTime? completedAt;
+  final DateTime? snoozedUntil;
+  final DateTime? createdAt;
+
+  const MrReminder({
+    this.id = '',
+    required this.mrId,
+    this.mrName = '',
+    required this.title,
+    this.note = '',
+    this.partyId = '',
+    this.partyName = '',
+    this.doctorId = '',
+    this.doctorName = '',
+    required this.dueAt,
+    this.repeat = 'none',
+    this.completed = false,
+    this.completedAt,
+    this.snoozedUntil,
+    this.createdAt,
+  });
+
+  DateTime get effectiveAt => (snoozedUntil != null && snoozedUntil!.isAfter(dueAt)) ? snoozedUntil! : dueAt;
+
+  bool isDueOnOrBeforeEndOfToday([DateTime? now]) {
+    if (completed) return false;
+    final ref = now ?? DateTime.now();
+    final endOfToday = DateTime(ref.year, ref.month, ref.day, 23, 59, 59);
+    return !effectiveAt.isAfter(endOfToday);
+  }
+
+  DateTime nextRepeatDueDate() {
+    switch (repeat) {
+      case 'daily':
+        return dueAt.add(const Duration(days: 1));
+      case 'weekly':
+        return dueAt.add(const Duration(days: 7));
+      case 'monthly':
+        final targetMonth = dueAt.month + 1;
+        final targetYear = dueAt.year + (targetMonth - 1) ~/ 12;
+        final m = ((targetMonth - 1) % 12) + 1;
+        final maxDay = DateTime(targetYear, m + 1, 0).day;
+        return DateTime(targetYear, m, dueAt.day > maxDay ? maxDay : dueAt.day, dueAt.hour, dueAt.minute);
+      default:
+        return dueAt;
+    }
+  }
+
+  factory MrReminder.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    final rep = _s(m['repeat']);
+    return MrReminder(
+      id: d.id,
+      mrId: _s(m['mrId']),
+      mrName: _s(m['mrName']),
+      title: _s(m['title']),
+      note: _s(m['note']),
+      partyId: _s(m['partyId']),
+      partyName: _s(m['partyName']),
+      doctorId: _s(m['doctorId']),
+      doctorName: _s(m['doctorName']),
+      dueAt: _ts(m['dueAt']) ?? _ts(m['createdAt']) ?? DateTime.now(),
+      repeat: const {'none', 'daily', 'weekly', 'monthly'}.contains(rep) ? rep : 'none',
+      completed: m['completed'] == true,
+      completedAt: _ts(m['completedAt']),
+      snoozedUntil: _ts(m['snoozedUntil']),
+      createdAt: _ts(m['createdAt']),
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'mrId': mrId,
+        'mrName': mrName,
+        'title': title,
+        'note': note,
+        'partyId': partyId,
+        'partyName': partyName,
+        'doctorId': doctorId,
+        'doctorName': doctorName,
+        'dueAt': Timestamp.fromDate(dueAt),
+        'repeat': repeat,
+        'completed': completed,
+        if (completedAt != null) 'completedAt': Timestamp.fromDate(completedAt!),
+        if (snoozedUntil != null) 'snoozedUntil': Timestamp.fromDate(snoozedUntil!),
+        'updatedAt': FieldValue.serverTimestamp(),
+        if (id.isEmpty) 'createdAt': FieldValue.serverTimestamp(),
+      };
 }

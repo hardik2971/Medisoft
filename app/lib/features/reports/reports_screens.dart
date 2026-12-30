@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/theme/app_theme.dart';
@@ -21,15 +24,13 @@ class ReportDef {
 }
 
 const reportDefs = [
-  ReportDef('salesByDate', 'Date-wise sales', 'Daily sales, salesman-wise', Icons.calendar_view_day_rounded, AppColors.primaryGradient),
-  ReportDef('partyProduct', 'Product + party', 'What each party bought, salesman-wise', Icons.view_list_rounded, AppColors.violetGradient),
-  ReportDef('mrProduct', 'Salesman + product', 'Product sales per salesman', Icons.groups_rounded, AppColors.goldGradient),
-  ReportDef('mrManufacturer', 'Salesman + manufacturer', 'Manufacturer sales per salesman', Icons.business_rounded, AppColors.primaryGradient),
+  ReportDef('salesByDate', 'Date-wise sales', 'Daily sales summary', Icons.calendar_view_day_rounded, AppColors.primaryGradient),
+  ReportDef('partyProduct', 'Product + party', 'Product-wise party & quantity', Icons.view_list_rounded, AppColors.violetGradient),
   ReportDef('topProducts', 'Top selling products', 'Best sellers by value', Icons.emoji_events_rounded, AppColors.roseGradient),
   ReportDef('nonBilledParties', 'Non-billed parties', 'Parties with no order in range', Icons.person_off_rounded, AppColors.goldGradient),
   ReportDef('doctorCommission', 'Dr. Incentive', 'Doctor & product-wise incentive amount', Icons.volunteer_activism_rounded, AppColors.violetGradient),
-  ReportDef('partyAnalysis', 'Party analysis', 'Monthly sale per party, salesman-wise', Icons.analytics_rounded, AppColors.primaryGradient),
-  ReportDef('outstanding', 'Outstanding', 'Salesman-wise party balances', Icons.account_balance_wallet_rounded, AppColors.roseGradient),
+  ReportDef('partyAnalysis', 'Party analysis', 'Monthly sale per party', Icons.analytics_rounded, AppColors.primaryGradient),
+  ReportDef('outstandingCollection', 'Outstanding collection', 'Approved & pending O/S receipts', Icons.account_balance_wallet_rounded, AppColors.roseGradient),
   ReportDef('visitSummary', 'Visit summary', 'Doctor calls per salesman', Icons.how_to_reg_rounded, AppColors.primaryGradient),
 ];
 
@@ -91,7 +92,9 @@ class _ReportViewScreenState extends ConsumerState<ReportViewScreen> {
     final sc = ref.read(saleControlsProvider).valueOrNull;
     final scope = ref.read(scopeMrIdProvider);
     final allowAllOs = widget.type == 'outstanding' && (sc?.canViewAllOutstanding(me) ?? false);
-    setState(() => _future = ref.read(repoProvider).report(widget.type, from: _from, to: _to, mrId: allowAllOs ? _mrId : (scope ?? _mrId)));
+    setState(() {
+      _future = ref.read(repoProvider).report(widget.type, from: _from, to: _to, mrId: allowAllOs ? _mrId : (scope ?? _mrId));
+    });
   }
 
   @override
@@ -107,17 +110,18 @@ class _ReportViewScreenState extends ConsumerState<ReportViewScreen> {
         Hero(tag: 'rep-${_def.type}', child: IconBubble(icon: _def.icon, gradient: _def.gradient, size: 36)),
       ],
       slivers: [
-        SliverToBoxAdapter(
-          child: DateRangeBar(
-            from: _from,
-            to: _to,
-            onChanged: (f, t) {
-              _from = f;
-              _to = t;
-              _load();
-            },
+        if (widget.type != 'nonBilledParties')
+          SliverToBoxAdapter(
+            child: DateRangeBar(
+              from: _from,
+              to: _to,
+              onChanged: (f, t) {
+                _from = f;
+                _to = t;
+                _load();
+              },
+            ),
           ),
-        ),
         if (users.isNotEmpty)
           SliverToBoxAdapter(
             child: Padding(
@@ -165,6 +169,13 @@ class _ReportBody extends StatelessWidget {
   final DateTime from;
   final DateTime to;
 
+  static bool _isDateCol(Map c) {
+    final t = '${c['type'] ?? ''}'.toLowerCase();
+    final k = '${c['key'] ?? ''}'.toLowerCase();
+    final l = '${c['label'] ?? ''}'.toLowerCase();
+    return t == 'date' || k == 'date' || k == 'billdate' || k == 'lastbilldate' || l.contains('date');
+  }
+
   String _fmt(dynamic v, String? type) {
     if (v == null || '$v'.isEmpty) return '—';
     if (type == 'money' && v is num) return inr(v);
@@ -180,8 +191,8 @@ class _ReportBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cols = List<Map>.from(data['columns'] ?? const []);
-    final allRows = List<Map>.from(data['rows'] ?? const []);
-    final rows = allRows.where((r) => r['_kind'] != 'group').toList();
+    final rows = List<Map>.from(data['rows'] ?? const []);
+    final dataRowCount = rows.where((r) => r['_kind'] != 'group' && r['_kind'] != 'subtotal' && r['_kind'] != 'grand').length;
     final chart = List<Map>.from(data['chart'] ?? const []);
     final summary = List<Map>.from(data['summary'] ?? const []);
 
@@ -225,18 +236,55 @@ class _ReportBody extends StatelessWidget {
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
         child: Row(children: [
-          Text('${rows.length} rows', style: const TextStyle(color: AppColors.textMuted, fontWeight: FontWeight.w600, fontSize: 12.5)),
+          Text('$dataRowCount rows', style: const TextStyle(color: AppColors.textMuted, fontWeight: FontWeight.w600, fontSize: 12.5)),
           const Spacer(),
+          TextButton.icon(
+            icon: const Icon(Icons.picture_as_pdf_rounded, size: 17),
+            label: const Text('PDF'),
+            onPressed: () => _sharePdfReport(context, cols, rows),
+          ),
           TextButton.icon(
             icon: const Icon(Icons.ios_share_rounded, size: 18),
             label: const Text('Share'),
-            onPressed: () {
-              final b = StringBuffer('*$title* (${fmtDate(from)} – ${fmtDate(to)})\n\n');
-              b.writeln(cols.map((c) => c['label']).join(' | '));
-              for (final r in rows) {
-                b.writeln(cols.map((c) => _fmt(r[c['key']], c['type'])).join(' | '));
+            onPressed: () async {
+              final choice = await showModalBottomSheet<String>(
+                context: context,
+                showDragHandle: true,
+                builder: (ctx) => SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ListTile(
+                          leading: const Icon(Icons.picture_as_pdf_rounded, color: AppColors.danger),
+                          title: const Text('Share as PDF', style: TextStyle(fontWeight: FontWeight.w700)),
+                          onTap: () => Navigator.pop(ctx, 'pdf'),
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.text_snippet_outlined, color: AppColors.primaryDeep),
+                          title: const Text('Share as Text', style: TextStyle(fontWeight: FontWeight.w700)),
+                          onTap: () => Navigator.pop(ctx, 'text'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+              if (choice == 'pdf') {
+                if (context.mounted) await _sharePdfReport(context, cols, rows);
+              } else if (choice == 'text') {
+                final b = StringBuffer('*$title* (${fmtDate(from)} – ${fmtDate(to)})\n\n');
+                b.writeln(cols.map((c) => c['label']).join(' | '));
+                for (final r in rows) {
+                  if (r['_kind'] == 'group') {
+                    b.writeln('\n*${r['_groupTitle'] ?? ''}*');
+                  } else {
+                    b.writeln(cols.map((c) => _fmt(r[c['key']], c['type'])).join(' | '));
+                  }
+                }
+                SharePlus.instance.share(ShareParams(text: b.toString(), subject: title));
               }
-              SharePlus.instance.share(ShareParams(text: b.toString(), subject: title));
             },
           ),
         ]),
@@ -260,9 +308,11 @@ class _ReportBody extends StatelessWidget {
                   child: Table(
                     columnWidths: {
                       for (var ci = 0; ci < cols.length; ci++)
-                        ci: cols[ci]['type'] == 'money' || cols[ci]['type'] == 'qty' || cols[ci]['type'] == 'num' || cols[ci]['align'] == 'right'
-                            ? const FlexColumnWidth(1.15)
-                            : (ci == 0 ? const FlexColumnWidth(1.85) : const FlexColumnWidth(1.3)),
+                        ci: _isDateCol(cols[ci])
+                            ? const IntrinsicColumnWidth()
+                            : cols[ci]['type'] == 'money' || cols[ci]['type'] == 'qty' || cols[ci]['type'] == 'num' || cols[ci]['align'] == 'right'
+                                ? const FlexColumnWidth(1.15)
+                                : (ci == 0 ? const FlexColumnWidth(1.85) : const FlexColumnWidth(1.3)),
                     },
                     border: TableBorder.symmetric(
                       inside: BorderSide(color: AppColors.line.withValues(alpha: 0.75), width: 0.8),
@@ -277,6 +327,8 @@ class _ReportBody extends StatelessWidget {
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                               child: Text(
                                 '${c['label']}',
+                                maxLines: _isDateCol(c) ? 1 : null,
+                                softWrap: !_isDateCol(c),
                                 textAlign: c['type'] == 'money' || c['type'] == 'qty' || c['type'] == 'num' || c['type'] == 'pct' || c['align'] == 'right'
                                     ? TextAlign.right
                                     : TextAlign.left,
@@ -288,7 +340,23 @@ class _ReportBody extends StatelessWidget {
                       for (var ri = 0; ri < rows.length; ri++)
                         () {
                           final r = rows[ri];
+                          final isGroupRow = r['_kind'] == 'group';
                           final isSummaryRow = r['_kind'] == 'subtotal' || r['_kind'] == 'grand';
+                          if (isGroupRow) {
+                            return TableRow(
+                              decoration: BoxDecoration(color: AppColors.primarySoft.withValues(alpha: 0.65)),
+                              children: [
+                                for (var ci = 0; ci < cols.length; ci++)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    child: Text(
+                                      ci == 0 ? '${r['_groupTitle'] ?? ''}' : '',
+                                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: AppColors.primaryDeep),
+                                    ),
+                                  ),
+                              ],
+                            );
+                          }
                           return TableRow(
                             decoration: BoxDecoration(
                               color: r['_kind'] == 'grand'
@@ -303,6 +371,8 @@ class _ReportBody extends StatelessWidget {
                                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                                   child: Text(
                                     _fmt(r[c['key']], c['type']),
+                                    maxLines: _isDateCol(c) ? 1 : null,
+                                    softWrap: !_isDateCol(c),
                                     textAlign: c['type'] == 'money' || c['type'] == 'qty' || c['type'] == 'num' || c['type'] == 'pct' || c['align'] == 'right'
                                         ? TextAlign.right
                                         : TextAlign.left,
@@ -328,6 +398,57 @@ class _ReportBody extends StatelessWidget {
         ).animate().fadeIn(delay: 200.ms).slideY(begin: 0.04),
       ),
     ]);
+  }
+
+  Future<void> _sharePdfReport(BuildContext context, List<Map> cols, List<Map> rows) async {
+    try {
+      final doc = pw.Document(title: title);
+      final headers = [for (final c in cols) '${c['label'] ?? ''}'];
+      final dataRows = <List<String>>[
+        for (final r in rows)
+          r['_kind'] == 'group'
+              ? [
+                  '${r['_groupTitle'] ?? ''}',
+                  for (var ci = 1; ci < cols.length; ci++) '',
+                ]
+              : [
+                  for (final c in cols) _fmt(r[c['key']], c['type']),
+                ],
+      ];
+      doc.addPage(
+        pw.MultiPage(
+          pageFormat: cols.length > 5 ? PdfPageFormat.a4.landscape : PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.all(24),
+          build: (_) => [
+            pw.Text('MEDIPORT PHARMA PVT. LTD.', style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold)),
+            pw.SizedBox(height: 2),
+            pw.Text('$title · ${fmtDate(from)} – ${fmtDate(to)}', style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
+            pw.SizedBox(height: 10),
+            pw.TableHelper.fromTextArray(
+              headers: headers,
+              data: dataRows,
+              headerStyle: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: PdfColors.white),
+              headerDecoration: const pw.BoxDecoration(color: PdfColor.fromInt(0xFF059669)),
+              cellStyle: const pw.TextStyle(fontSize: 8),
+              cellAlignments: {
+                for (var ci = 0; ci < cols.length; ci++)
+                  if (cols[ci]['type'] == 'money' || cols[ci]['type'] == 'qty' || cols[ci]['type'] == 'num' || cols[ci]['type'] == 'pct' || cols[ci]['align'] == 'right')
+                    ci: pw.Alignment.centerRight,
+              },
+              columnWidths: {
+                for (var ci = 0; ci < cols.length; ci++)
+                  if (_isDateCol(cols[ci])) ci: const pw.IntrinsicColumnWidth(),
+              },
+            ),
+          ],
+        ),
+      );
+      final bytes = await doc.save();
+      final slug = title.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '_');
+      await Printing.sharePdf(bytes: bytes, filename: '$slug.pdf');
+    } catch (e) {
+      if (context.mounted) toast(context, friendlyError(e), error: true);
+    }
   }
 }
 

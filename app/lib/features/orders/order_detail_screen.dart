@@ -39,9 +39,11 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
     final canAdvance = o != null &&
         next != null &&
         (isAdmin ||
-            (deliveryOnly
-                ? (next == OrderStatus.ready || next == OrderStatus.dispatched || next == OrderStatus.delivered)
-                : (next == OrderStatus.billed ? myRule?.canGenerateBill == true : myRule?.canAdvanceStage == true)));
+            (next == OrderStatus.billed
+                ? (!deliveryOnly && myRule?.canGenerateBill == true)
+                : ((next == OrderStatus.ready || next == OrderStatus.dispatched || next == OrderStatus.delivered) &&
+                    me != null &&
+                    o.deliveryMrId == me.id)));
     final canCancel = o != null && isAdmin && o.status != OrderStatus.cancelled && o.status != OrderStatus.delivered;
 
     return PremiumPage(
@@ -153,6 +155,7 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                   child: GlassCard(
+                    onTap: _pdfBusy ? null : () => _invoice(o, share: false),
                     padding: const EdgeInsets.all(14),
                     child: Row(children: [
                       const IconBubble(icon: Icons.picture_as_pdf_rounded, gradient: AppColors.roseGradient, size: 42),
@@ -165,11 +168,8 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
                       ),
                       if (_pdfBusy)
                         const Padding(padding: EdgeInsets.all(12), child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4)))
-                      else ...[
-                        IconButton.filledTonal(tooltip: 'Share PDF', icon: const Icon(Icons.share_rounded, size: 20), onPressed: () => _invoice(o, share: true)),
-                        const SizedBox(width: 6),
-                        IconButton.filled(tooltip: 'Print / preview', icon: const Icon(Icons.print_rounded, size: 20), onPressed: () => _invoice(o, share: false)),
-                      ],
+                      else
+                        IconButton.filled(tooltip: 'Open / print PDF', icon: const Icon(Icons.picture_as_pdf_rounded, size: 20), onPressed: () => _invoice(o, share: false)),
                     ]),
                   ).animate().fadeIn(delay: 160.ms).slideY(begin: 0.08),
                 ),
@@ -346,10 +346,10 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
               FilledButton.icon(
                 onPressed: () {
                   Navigator.pop(dctx);
-                  _invoice(o, share: true);
+                  _invoice(o, share: false);
                 },
                 icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
-                label: const Text('Generate PDF'),
+                label: const Text('Open PDF'),
               ),
             ],
           ),

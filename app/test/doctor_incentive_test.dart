@@ -21,7 +21,16 @@ class _FakeIncentiveRepo implements Repo {
             'pct': 10.0,
             'incentive': 300,
             'parties': [
-              {'partyId': 'p-1', 'partyName': 'SHREE KRISHNA MEDICAL'},
+              {
+                'partyId': 'p-1',
+                'partyName': 'SHREE KRISHNA MEDICAL',
+                'sales': 3000,
+                'incentive': 300,
+                'products': [
+                  {'productId': 'pr-1', 'productName': 'PANTAPORT-DSR', 'qty': 30, 'free': 6, 'taxable': 2000, 'pct': 10.0, 'incentive': 200},
+                  {'productId': 'pr-2', 'productName': 'AZIPORT-250', 'qty': 20, 'free': 0, 'taxable': 1000, 'pct': 10.0, 'incentive': 100},
+                ],
+              },
             ],
             'products': [
               {'productId': 'pr-1', 'productName': 'PANTAPORT-DSR', 'qty': 30, 'free': 6, 'taxable': 2000, 'pct': 10.0, 'incentive': 200},
@@ -73,10 +82,12 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
 
     expect(find.text('Dr. Amit Chauhan'), findsOneWidget);
-    expect(find.text('PANTAPORT-DSR'), findsOneWidget);
-    expect(find.text('AZIPORT-250'), findsOneWidget);
-    expect(find.text('30'), findsOneWidget);
-    expect(find.textContaining('Settle ₹300'), findsOneWidget);
+    expect(find.text('SHREE KRISHNA MEDICAL'), findsOneWidget);
+    expect(find.text('• PANTAPORT-DSR (30)'), findsOneWidget);
+    expect(find.text('• AZIPORT-250 (20)'), findsOneWidget);
+    expect(find.text('SHREE KRISHNA MEDICAL Total'), findsOneWidget);
+    expect(find.text('Grand Total'), findsOneWidget);
+    expect(find.textContaining('Settle '), findsNothing);
     expect(find.textContaining('₹200'), findsAtLeastNWidgets(1));
     expect(find.textContaining('₹100'), findsAtLeastNWidgets(1));
     expect(find.textContaining('₹300'), findsAtLeastNWidgets(1));

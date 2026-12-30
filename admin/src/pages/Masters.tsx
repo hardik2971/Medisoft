@@ -393,6 +393,18 @@ export function Products() {
               <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Margins R / W</div><div className="font-extrabold">{view.retailMarginPct ?? "—"}% / {view.wholesaleMarginPct ?? "—"}%</div></div>
               <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">GST sale / purchase</div><div className="font-extrabold">{view.gstPct ?? 0}% / {view.purchaseGstPct ?? "—"}%</div></div>
             </div>
+            {Array.isArray(view.images) && view.images.length > 0 && (
+              <div>
+                <div className="mb-1.5 text-xs font-extrabold tracking-wide text-muted uppercase">Product Gallery ({view.images.length})</div>
+                <div className="grid grid-cols-3 gap-2">
+                  {view.images.map((src: string, idx: number) => (
+                    <a key={idx} href={src} target="_blank" rel="noreferrer" className="overflow-hidden rounded-xl border border-line bg-white">
+                      <img src={src} alt={`${view.name} ${idx + 1}`} className="h-24 w-full object-cover" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
             <button className="btn-ghost w-full" onClick={() => { const p = view; setView(null); openForm("product", p); }}><Pencil className="size-4" /> Edit product</button>
             <BatchList productId={view.id} />
           </div>

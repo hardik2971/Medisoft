@@ -620,19 +620,40 @@ export async function reportProdPartyList(p: ReportParams): Promise<ReportResult
   rows.push({ _kind: "grand", invDate: "Grand Total", saleQty: gQty, totalAmt: round2(gAmt) });
 
   if (p.mobile) {
-    const mobileRows = rows
-      .filter((r) => r._kind === "row")
-      .sort((a, b) => str(b.invDate).localeCompare(str(a.invDate)));
+    const byProd = new Map<string, Array<{ partyName: string; invDate: string; saleQty: number }>>();
+    for (const o of bills) {
+      for (const it of (o.items ?? []) as Array<Record<string, unknown>>) {
+        if (p.productId && str(it.productId) !== p.productId) continue;
+        if (!filterMfg(it, prods, p.manufacturer)) continue;
+        const prodName = str(it.productName) || "Product";
+        const arr = byProd.get(prodName) ?? [];
+        arr.push({
+          partyName: str(o.partyName),
+          invDate: fmtDmy(o.createdAt),
+          saleQty: num(it.qty) + num(it.free),
+        });
+        byProd.set(prodName, arr);
+      }
+    }
+    const mobileRows: ReportRow[] = [];
+    for (const [prodName, lines] of [...byProd.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      mobileRows.push({ _kind: "group", _groupTitle: prodName });
+      let prodQty = 0;
+      for (const l of lines) {
+        prodQty += l.saleQty;
+        mobileRows.push({ _kind: "row", partyName: l.partyName, saleQty: l.saleQty, invDate: l.invDate });
+      }
+      mobileRows.push({ _kind: "subtotal", partyName: `${prodName} Total`, saleQty: prodQty });
+    }
     return {
       columns: [
-        { key: "invDate", label: "Date" },
-        { key: "productName", label: "Product Name" },
         { key: "partyName", label: "Party Name" },
         { key: "saleQty", label: "Qty", type: "qty", align: "right" },
+        { key: "invDate", label: "Date" },
       ],
       rows: mobileRows,
       summary: [
-        { label: "Parties", value: byParty.size, type: "qty" },
+        { label: "Products", value: byProd.size, type: "qty" },
         { label: "Total Units", value: gQty, type: "qty" },
         { label: "Grand Total", value: round2(gAmt), type: "money" },
       ],
@@ -934,6 +955,30 @@ export async function reportNoBillParties(p: ReportParams): Promise<ReportResult
 
 export async function reportLegacySalesByDate(p: ReportParams): Promise<ReportResult> {
   const orders = await loadOrders(p.from, p.to, p.mrId);
+  if (p.mobile) {
+    const byDay = new Map<string, { date: string; bills: number; total: number }>();
+    for (const o of orders) {
+      const d = str(o.dateKey);
+      const cur = byDay.get(d) ?? { date: d, bills: 0, total: 0 };
+      cur.bills += 1;
+      cur.total = round2(cur.total + num(o.total));
+      byDay.set(d, cur);
+    }
+    const rows = [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date));
+    return {
+      columns: [
+        { key: "date", label: "Date", type: "date" },
+        { key: "bills", label: "Bills", type: "qty", align: "right" },
+        { key: "total", label: "Net Sales", type: "money", align: "right" },
+      ],
+      rows,
+      chart: [],
+      summary: [
+        { label: "Total sales", value: sumKey(rows, "total"), type: "money" },
+        { label: "Bills", value: sumKey(rows, "bills"), type: "qty" },
+      ],
+    };
+  }
   const byDayMr = new Map<string, { date: string; salesman: string; bills: number; total: number }>();
   const chartDay = new Map<string, number>();
   for (const o of orders) {
@@ -954,10 +999,61 @@ export async function reportLegacySalesByDate(p: ReportParams): Promise<ReportRe
       { key: "total", label: "Net Sales", type: "money", align: "right" },
     ],
     rows,
-    chart: p.mobile ? [] : [...chartDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([label, value]) => ({ label: `${label.slice(8, 10)}/${label.slice(5, 7)}`, value: round2(value) })),
+    chart: [...chartDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([label, value]) => ({ label: `${label.slice(8, 10)}/${label.slice(5, 7)}`, value: round2(value) })),
     summary: [
       { label: "Total sales", value: sumKey(rows, "total"), type: "money" },
       { label: "Bills", value: sumKey(rows, "bills"), type: "qty" },
+    ],
+  };
+}
+
+export async function reportOutstandingCollection(p: ReportParams): Promise<ReportResult> {
+  const q = db.collection("payments").where("date", ">=", ts(p.from)).where("date", "<=", ts(p.to));
+  const raw = snapDocs(await q.get()).filter((pay) => {
+    if (str(pay.approval) === "rejected") return false;
+    if (p.mrId && str(pay.mrId) !== p.mrId) return false;
+    if (p.partyId && str(pay.partyId) !== p.partyId) return false;
+    return true;
+  });
+  raw.sort((a, b) => tsToMs(b.date) - tsToMs(a.date));
+  let approvedAmt = 0;
+  let pendingAmt = 0;
+  const rows: ReportRow[] = raw.map((pay) => {
+    const amt = round2(num(pay.amount));
+    const status = str(pay.approval) === "pending" ? "Pending" : "Approved";
+    if (status === "Pending") pendingAmt = round2(pendingAmt + amt);
+    else approvedAmt = round2(approvedAmt + amt);
+    return {
+      date: fmtDmy(pay.date),
+      partyName: str(pay.partyName),
+      salesman: str(pay.mrName) || "Admin",
+      mode: str(pay.mode) || "Cash",
+      amount: amt,
+      status,
+    };
+  });
+  return {
+    columns: p.mobile
+      ? [
+          { key: "date", label: "Date" },
+          { key: "partyName", label: "Party Name" },
+          { key: "mode", label: "Mode" },
+          { key: "amount", label: "Amount", type: "money", align: "right" },
+          { key: "status", label: "Status" },
+        ]
+      : [
+          { key: "date", label: "Date" },
+          { key: "partyName", label: "Party Name" },
+          { key: "salesman", label: "Salesman" },
+          { key: "mode", label: "Mode" },
+          { key: "amount", label: "Amount", type: "money", align: "right" },
+          { key: "status", label: "Status" },
+        ],
+    rows,
+    summary: [
+      { label: "Total Collected", value: round2(approvedAmt + pendingAmt), type: "money" },
+      { label: "Approved", value: round2(approvedAmt), type: "money" },
+      { label: "Pending", value: round2(pendingAmt), type: "money" },
     ],
   };
 }
@@ -1119,11 +1215,13 @@ export async function reportLegacyDoctorCommission(p: ReportParams): Promise<Rep
     .map(([drId, a]) => {
       const dr = doctors.get(drId)!;
       const mergedProds = new Map<string, ProdAcc>();
+      const byParty = new Map<string, { partyId: string; partyName: string; sales: number; incentive: number; products: Map<string, ProdAcc> }>();
       let adjDrSales = 0;
       let adjDrCommission = 0;
 
       for (const [ppKey, pa] of a.partyProducts.entries()) {
         const partyId = ppKey.split("|")[0] ?? "";
+        const partyName = a.parties.get(partyId) ?? partyId;
         const ovList = ovByKey.get(`${drId}|${partyId}|${pa.productId}`) ?? [];
         const exactOv = ovList.find((o) => str(o.from) === fromKey && str(o.to) === toKey);
         let effQty = pa.qty;
@@ -1141,6 +1239,32 @@ export async function reportLegacyDoctorCommission(p: ReportParams): Promise<Rep
         const adjInc = isBizDr ? adjTaxable : pa.incentive * factor;
         adjDrSales += adjTaxable;
         adjDrCommission += adjInc;
+
+        const ptAcc = byParty.get(partyId) ?? {
+          partyId,
+          partyName,
+          sales: 0,
+          incentive: 0,
+          products: new Map<string, ProdAcc>(),
+        };
+        ptAcc.sales += adjTaxable;
+        ptAcc.incentive += adjInc;
+        const ppAcc = ptAcc.products.get(pa.productId) ?? {
+          productId: pa.productId,
+          productName: pa.productName,
+          qty: 0,
+          free: 0,
+          taxable: 0,
+          incentive: 0,
+          pctSet: new Set<number>(),
+        };
+        ppAcc.qty += effQty;
+        ppAcc.free += pa.free;
+        ppAcc.taxable += adjTaxable;
+        ppAcc.incentive += adjInc;
+        pa.pctSet.forEach((v) => ppAcc.pctSet.add(v));
+        ptAcc.products.set(pa.productId, ppAcc);
+        byParty.set(partyId, ptAcc);
 
         const m = mergedProds.get(pa.productId) ?? {
           productId: pa.productId,
@@ -1163,17 +1287,29 @@ export async function reportLegacyDoctorCommission(p: ReportParams): Promise<Rep
       const incentive = round2(adjDrCommission);
       const isBizDr = str(dr.rewardMode) === "biz";
       const pct = isBizDr ? 100 : (Math.abs(sales) > 0.01 ? round2((incentive / sales) * 100) : num(dr.commissionPct));
+      const mapProd = (pa: ProdAcc) => ({
+        productId: pa.productId,
+        productName: pa.productName,
+        qty: round2(pa.qty),
+        free: pa.free,
+        taxable: round2(pa.taxable),
+        pct: isBizDr ? 100 : (Math.abs(pa.taxable) > 0.01 ? round2((pa.incentive / pa.taxable) * 100) : ([...pa.pctSet][0] ?? 0)),
+        incentive: round2(pa.incentive),
+      });
       const products = [...mergedProds.values()]
-        .map((pa) => ({
-          productId: pa.productId,
-          productName: pa.productName,
-          qty: round2(pa.qty),
-          free: pa.free,
-          taxable: round2(pa.taxable),
-          pct: isBizDr ? 100 : (Math.abs(pa.taxable) > 0.01 ? round2((pa.incentive / pa.taxable) * 100) : ([...pa.pctSet][0] ?? 0)),
-          incentive: round2(pa.incentive),
-        }))
+        .map(mapProd)
         .sort((x, y) => Math.abs(y.incentive) - Math.abs(x.incentive) || x.productName.localeCompare(y.productName));
+      const parties = [...byParty.values()]
+        .map((pt) => ({
+          partyId: pt.partyId,
+          partyName: pt.partyName,
+          sales: round2(pt.sales),
+          incentive: round2(pt.incentive),
+          products: [...pt.products.values()]
+            .map(mapProd)
+            .sort((x, y) => x.productName.localeCompare(y.productName)),
+        }))
+        .sort((x, y) => x.partyName.localeCompare(y.partyName));
       return {
         drId,
         drName: str(dr.name),
@@ -1181,7 +1317,7 @@ export async function reportLegacyDoctorCommission(p: ReportParams): Promise<Rep
         defaultPct: num(dr.commissionPct),
         rewardMode: isBizDr ? "biz" : "pct",
         billCount: a.orderIds.size,
-        parties: [...a.parties.entries()].map(([partyId, partyName]) => ({ partyId, partyName })),
+        parties,
         sales,
         pct,
         incentive,

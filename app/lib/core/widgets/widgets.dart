@@ -62,6 +62,7 @@ class PremiumPage extends StatelessWidget {
     this.fab,
     this.showBack = true,
     this.bottom,
+    this.embedded = false,
   });
   final String title;
   final String? subtitle;
@@ -70,6 +71,7 @@ class PremiumPage extends StatelessWidget {
   final Widget? fab;
   final bool showBack;
   final Widget? bottom;
+  final bool embedded;
 
   static const double maxContentWidth = 960;
 
@@ -78,6 +80,83 @@ class PremiumPage extends StatelessWidget {
     final canPop = Navigator.of(context).canPop();
     final width = MediaQuery.sizeOf(context).width;
     final sideInset = math.max(0.0, (width - maxContentWidth) / 2);
+
+    final scroll = CustomScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        if (!embedded)
+          SliverAppBar(
+            pinned: true,
+            toolbarHeight: subtitle == null ? 58 : 64,
+            backgroundColor: Colors.white,
+            surfaceTintColor: Colors.transparent,
+            automaticallyImplyLeading: false,
+            titleSpacing: (showBack && canPop ? 0 : 16) + sideInset,
+            leading: showBack && canPop ? Padding(padding: EdgeInsets.only(left: sideInset), child: const _BackButton()) : null,
+            leadingWidth: showBack && canPop ? 54 + sideInset : null,
+            actions: [...?actions, SizedBox(width: 8 + sideInset)],
+            shape: const Border(bottom: BorderSide(color: AppColors.line)),
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18.5, letterSpacing: -0.4, color: AppColors.text),
+                ),
+                if (subtitle != null && subtitle!.isNotEmpty)
+                  Text(
+                    subtitle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5, fontWeight: FontWeight.w500),
+                  ),
+              ],
+            ),
+          ),
+        const SliverToBoxAdapter(child: SizedBox(height: 12)),
+        for (final s in slivers)
+          sideInset > 0
+              ? SliverPadding(padding: EdgeInsets.symmetric(horizontal: sideInset), sliver: s)
+              : s,
+        SliverToBoxAdapter(child: SizedBox(height: fab != null ? 84 : 24)),
+      ],
+    );
+
+    if (embedded) {
+      return AuroraBackground(
+        child: Column(
+          children: [
+            Expanded(
+              child: Stack(
+                children: [
+                  scroll,
+                  if (fab != null)
+                    Positioned(right: 16 + sideInset, bottom: 16, child: fab!),
+                ],
+              ),
+            ),
+            if (bottom != null)
+              Container(
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  border: Border(top: BorderSide(color: AppColors.line)),
+                ),
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  heightFactor: 1,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: maxContentWidth),
+                    child: bottom!,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
 
     return Scaffold(
       backgroundColor: AppColors.bg,
@@ -99,50 +178,7 @@ class PremiumPage extends StatelessWidget {
                 ),
               ),
             ),
-      body: AuroraBackground(
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            SliverAppBar(
-              pinned: true,
-              toolbarHeight: subtitle == null ? 58 : 64,
-              backgroundColor: Colors.white,
-              surfaceTintColor: Colors.transparent,
-              automaticallyImplyLeading: false,
-              titleSpacing: (showBack && canPop ? 0 : 16) + sideInset,
-              leading: showBack && canPop ? Padding(padding: EdgeInsets.only(left: sideInset), child: const _BackButton()) : null,
-              leadingWidth: showBack && canPop ? 54 + sideInset : null,
-              actions: [...?actions, SizedBox(width: 8 + sideInset)],
-              shape: const Border(bottom: BorderSide(color: AppColors.line)),
-              title: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18.5, letterSpacing: -0.4, color: AppColors.text),
-                  ),
-                  if (subtitle != null && subtitle!.isNotEmpty)
-                    Text(
-                      subtitle!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5, fontWeight: FontWeight.w500),
-                    ),
-                ],
-              ),
-            ),
-            const SliverToBoxAdapter(child: SizedBox(height: 12)),
-            for (final s in slivers)
-              sideInset > 0
-                  ? SliverPadding(padding: EdgeInsets.symmetric(horizontal: sideInset), sliver: s)
-                  : s,
-            SliverToBoxAdapter(child: SizedBox(height: fab != null ? 84 : 24)),
-          ],
-        ),
-      ),
+      body: AuroraBackground(child: scroll),
     );
   }
 }

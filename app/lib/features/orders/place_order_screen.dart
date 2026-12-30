@@ -30,6 +30,8 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
   RateType _rate = RateType.net;
   bool _ptrToNet = false;
   final List<OrderItem> _items = [];
+  final List<String> _lineKeys = [];
+  int _nextLineSeq = 0;
   final _remarks = TextEditingController();
   bool _busy = false;
   bool _init = false;
@@ -42,10 +44,18 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
   String _loadedHistPartyId = '';
   bool _histLoading = false;
   bool _histOpen = true;
-  String? _focusedProdId;
+  String? _focusedLineKey;
   int _focusSeq = 0;
-  final Set<String> _freeTouchedIds = {};
-  final Set<String> _manualRateIds = {};
+  final Set<String> _freeTouchedKeys = {};
+  final Set<String> _manualRateKeys = {};
+
+  String _allocLineKey() => 'ln_${_nextLineSeq++}';
+
+  void _syncKeysFromItems() {
+    _lineKeys
+      ..clear()
+      ..addAll(List.generate(_items.length, (_) => _allocLineKey()));
+  }
 
   String _draftKeyForParty(String partyId) => '${ref.read(authStateProvider).valueOrNull?.uid ?? 'local'}_party_$partyId';
 
@@ -136,6 +146,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
       _items
         ..clear()
         ..addAll(existingDraft.items);
+      _syncKeysFromItems();
       _remarks.text = existingDraft.remarks;
     } else {
       _rate = _sanitizeRate(p.rateType, isAdmin);
@@ -153,6 +164,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
       _rate = _sanitizeRate(e.rateType, isAdmin);
       _ptrToNet = e.items.any((it) => it.ptrToNet);
       _items.addAll(e.items);
+      _syncKeysFromItems();
       _remarks.text = e.remarks;
       if (_party != null) _loadPartyHistory(_party!, parties);
       return;
@@ -163,6 +175,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
       _rate = _sanitizeRate(d.rateType, isAdmin);
       _ptrToNet = d.ptrToNet;
       _items.addAll(d.items);
+      _syncKeysFromItems();
       _remarks.text = d.remarks;
       if (_party != null) _loadPartyHistory(_party!, parties);
       return;
@@ -197,14 +210,31 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
     }).toList();
   }
 
-  void _updateItem(String productId, OrderItem Function(OrderItem cur) fn) {
-    final idx = _items.indexWhere((e) => e.productId == productId);
-    if (idx < 0) return;
+  void _updateItemAt(int idx, OrderItem Function(OrderItem cur) fn) {
+    if (idx < 0 || idx >= _items.length) return;
     setState(() {
       _items[idx] = fn(_items[idx]);
-      _focusedProdId = productId;
+      if (idx < _lineKeys.length) _focusedLineKey = _lineKeys[idx];
     });
     _saveDraft();
+  }
+
+  void _removeItemAt(int idx) {
+    if (idx < 0 || idx >= _items.length) return;
+    final key = idx < _lineKeys.length ? _lineKeys[idx] : null;
+    setState(() {
+      _items.removeAt(idx);
+      if (idx < _lineKeys.length) _lineKeys.removeAt(idx);
+      if (key != null) {
+        _freeTouchedKeys.remove(key);
+        _manualRateKeys.remove(key);
+      }
+    });
+    if (_items.isEmpty) {
+      ref.read(localOrderDraftsProvider.notifier).remove(_draftId, partyId: _party?.id);
+    } else {
+      _saveDraft();
+    }
   }
 
   void _addProduct(
@@ -226,27 +256,6 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
     final allowed = sc?.isProductAllowed(p, isAdmin ? null : me?.id) ?? (p.active && !p.saleBlocked);
     if (!allowed) {
       toast(context, '${p.name} is blocked from sale', error: true);
-      return;
-    }
-
-    final existingIdx = _items.indexWhere((e) => e.productId == p.id);
-    if (existingIdx >= 0) {
-      HapticFeedback.selectionClick();
-      setState(() {
-        final cur = _items.removeAt(existingIdx);
-        var updated = cur;
-        if (rateOverride != null && rateOverride > 0) {
-          _manualRateIds.add(p.id);
-          _freeTouchedIds.add(p.id);
-          updated = cur.copyWith(qty: qty, free: free ?? cur.free, rate: rateOverride, customRate: true, ptrToNet: false);
-        } else if (qty > 1 || free != null) {
-          updated = cur.copyWith(qty: qty, free: free ?? cur.free);
-        }
-        _items.insert(0, updated);
-        _focusedProdId = p.id;
-        _focusSeq++;
-      });
-      _saveDraft();
       return;
     }
 
@@ -275,8 +284,9 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
             : (useAdjustedNet ? _ptrAdjustedNet(p, _party!, batch: defaultBatch) : (defaultBatch != null ? defaultBatch.rateFor(activeRateType, p) : p.rateFor(activeRateType)));
     final useScheme = !useAdjustedNet && !usePrevRate;
     final effFree = useAdjustedNet ? 0 : math.max(free ?? 0, useScheme ? schemeFreeFor(_party!.scheme, qty) : 0);
-    if (free != null || hasExplicitRate) _freeTouchedIds.add(p.id);
-    if (hasExplicitRate) _manualRateIds.add(p.id);
+    final newKey = _allocLineKey();
+    if (free != null || hasExplicitRate) _freeTouchedKeys.add(newKey);
+    if (hasExplicitRate) _manualRateKeys.add(newKey);
 
     final newItem = OrderItem(
       productId: p.id,
@@ -298,7 +308,8 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
     HapticFeedback.mediumImpact();
     setState(() {
       _items.insert(0, newItem);
-      _focusedProdId = p.id;
+      _lineKeys.insert(0, newKey);
+      _focusedLineKey = newKey;
       _focusSeq++;
     });
     _saveDraft();
@@ -309,8 +320,8 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
         if (!mounted || _party?.id != partyId) return;
         setState(() {
           _partyHistory = {..._partyHistory, p.id: hist};
-          if (!preferStandardRate && !_manualRateIds.contains(p.id) && hist.isNotEmpty && hist.first.rate > 0) {
-            final idx = _items.indexWhere((x) => x.productId == p.id);
+          if (!preferStandardRate && !_manualRateKeys.contains(newKey) && hist.isNotEmpty && hist.first.rate > 0) {
+            final idx = _lineKeys.indexOf(newKey);
             if (idx >= 0 && !_items[idx].customRate) {
               _items[idx] = _items[idx].copyWith(rate: hist.first.rate, customRate: true, ptrToNet: false);
               _saveDraft();
@@ -323,6 +334,12 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
 
   Future<void> _submit(List<OrderItem> priced) async {
     if (_party == null || priced.isEmpty) return;
+    for (final it in priced) {
+      if (it.qty <= 0 && it.free <= 0) {
+        toast(context, '${it.productName}: Qty and Free cannot both be 0', error: true);
+        return;
+      }
+    }
     final me = ref.read(currentUserProvider).valueOrNull;
     final isAdmin = me?.isAdmin == true;
     if (!isAdmin) {
@@ -333,6 +350,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
         final batches = ref.read(stockBatchesProvider).valueOrNull ?? const <Batch>[];
         final batchById = {for (final b in batches) b.id: b};
         for (final it in priced) {
+          if (it.qty <= 0) continue;
           final p = prodById[it.productId];
           if (p == null) continue;
           final b = it.batchId.isNotEmpty ? batchById[it.batchId] : null;
@@ -663,11 +681,12 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
               () {
                 final prod = prodById[it.productId];
                 final itemBatches = batchesByProd[it.productId] ?? const <Batch>[];
+                final lineKey = i < _lineKeys.length ? _lineKeys[i] : '${it.productId}_$i';
                 return Padding(
-                  key: ValueKey(it.productId),
+                  key: ValueKey(lineKey),
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Dismissible(
-                    key: ValueKey('d-${it.productId}'),
+                    key: ValueKey('d-$lineKey'),
                     direction: DismissDirection.endToStart,
                     background: Container(
                       alignment: Alignment.centerRight,
@@ -675,14 +694,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                       decoration: BoxDecoration(color: AppColors.danger.withValues(alpha: 0.25), borderRadius: BorderRadius.circular(22)),
                       child: const Icon(Icons.delete_outline_rounded, color: AppColors.danger),
                     ),
-                    onDismissed: (_) {
-                      setState(() => _items.removeWhere((e) => e.productId == it.productId));
-                      if (_items.isEmpty) {
-                        ref.read(localOrderDraftsProvider.notifier).remove(_draftId, partyId: _party?.id);
-                      } else {
-                        _saveDraft();
-                      }
-                    },
+                    onDismissed: (_) => _removeItemAt(i),
                     child: _OrderLineCard(
                       item: it,
                       product: prod,
@@ -691,28 +703,21 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                       ptrToNet: _ptrToNet,
                       isAdmin: isAdmin,
                       saleControls: saleControls,
-                      isSelected: _focusedProdId == it.productId,
-                      focusSeq: _focusedProdId == it.productId ? _focusSeq : 0,
+                      isSelected: _focusedLineKey == lineKey,
+                      focusSeq: _focusedLineKey == lineKey ? _focusSeq : 0,
                       batches: itemBatches,
                       stockCount: stockByProd[it.productId] ?? prod?.stock ?? 0,
                       history: _partyHistory[it.productId] ?? const [],
-                      freeTouched: _freeTouchedIds.contains(it.productId),
+                      freeTouched: _freeTouchedKeys.contains(lineKey),
                       onFocus: () {
-                        if (_focusedProdId != it.productId) {
-                          setState(() => _focusedProdId = it.productId);
+                        if (_focusedLineKey != lineKey) {
+                          setState(() => _focusedLineKey = lineKey);
                         }
                       },
-                      onFreeTouched: () => _freeTouchedIds.add(it.productId),
-                      onManualRate: () => _manualRateIds.add(it.productId),
-                      onChanged: (next) => _updateItem(it.productId, (_) => next),
-                      onDelete: () {
-                        setState(() => _items.removeWhere((e) => e.productId == it.productId));
-                        if (_items.isEmpty) {
-                          ref.read(localOrderDraftsProvider.notifier).remove(_draftId, partyId: _party?.id);
-                        } else {
-                          _saveDraft();
-                        }
-                      },
+                      onFreeTouched: () => _freeTouchedKeys.add(lineKey),
+                      onManualRate: () => _manualRateKeys.add(lineKey),
+                      onChanged: (next) => _updateItemAt(i, (_) => next),
+                      onDelete: () => _removeItemAt(i),
                     ),
                   ),
                 ).animate().fadeIn(duration: 240.ms).slideX(begin: 0.06, delay: (i * 15).ms);
@@ -760,6 +765,7 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
                               _items
                                 ..clear()
                                 ..addAll(d.items);
+                              _syncKeysFromItems();
                               _remarks.text = d.remarks;
                               _loadedHistPartyId = '';
                               _histOpen = true;
@@ -916,7 +922,7 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
   }
 
   void _applyQty(int v, {bool fromField = false}) {
-    final nextQty = v.clamp(1, 99999);
+    final nextQty = v.clamp(0, 99999);
     final sch = widget.party != null ? parseScheme(widget.party!.scheme) : null;
     final fallbackType = widget.rateType == RateType.custom ? (widget.party?.rateType ?? RateType.net) : widget.rateType;
     final underSchemeMin = fallbackType == RateType.retail && sch != null && nextQty < sch.buy && !widget.item.customRate;
@@ -1109,8 +1115,8 @@ class _OrderLineCardState extends ConsumerState<_OrderLineCard> {
                             filled: false,
                           ),
                           onChanged: (v) {
-                            final parsed = int.tryParse(v.trim());
-                            if (parsed != null && parsed > 0) _applyQty(parsed, fromField: true);
+                            final parsed = v.trim().isEmpty ? 0 : int.tryParse(v.trim());
+                            if (parsed != null && parsed >= 0) _applyQty(parsed, fromField: true);
                           },
                         ),
                       ),

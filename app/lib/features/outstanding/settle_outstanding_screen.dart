@@ -681,57 +681,71 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
               ),
             ),
       body: p == null
-          ? Column(
-              children: [
-                SearchBox(
-                  hint: 'Search Party',
-                  autofocus: true,
-                  onChanged: (v) => setState(() => _partyQuery = v.trim().toLowerCase()),
-                ),
-                Expanded(
-                  child: allowedParties.isEmpty
-                      ? const EmptyState(icon: Icons.storefront_outlined, title: 'No parties found')
-                      : ListView.separated(
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                          itemCount: allowedParties.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 8),
-                          itemBuilder: (_, i) {
-                            final pt = allowedParties[i];
-                            return GlassCard(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                              onTap: () => _selectParty(pt),
-                              child: Row(
-                                children: [
-                                  Avatar(name: pt.name, size: 38, gradient: AppColors.primaryGradient),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(pt.name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
-                                        Text(
-                                          [pt.areaName, pt.mrName].where((x) => x.isNotEmpty).join(' · '),
-                                          style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
-                                        ),
-                                      ],
+          ? () {
+              final allPays = ref.watch(mrPaymentsProvider).valueOrNull ?? const <Payment>[];
+              return Column(
+                children: [
+                  SearchBox(
+                    hint: 'Search Party',
+                    autofocus: true,
+                    onChanged: (v) => setState(() => _partyQuery = v.trim().toLowerCase()),
+                  ),
+                  Expanded(
+                    child: ListView(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                      children: [
+                        if (allowedParties.isEmpty)
+                          const EmptyState(icon: Icons.storefront_outlined, title: 'No parties found')
+                        else
+                          for (final pt in allowedParties)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: GlassCard(
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                onTap: () => _selectParty(pt),
+                                child: Row(
+                                  children: [
+                                    Avatar(name: pt.name, size: 38, gradient: AppColors.primaryGradient),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(pt.name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+                                          Text(
+                                            [pt.address.trim(), pt.areaName, pt.mrName].where((x) => x.isNotEmpty).join(' · '),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+                                          ),
+                                        ],
+                                      ),
                                     ),
-                                  ),
-                                  Text(
-                                    inr(pt.outstanding),
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w800,
-                                      fontSize: 14,
-                                      color: pt.outstanding > 0 ? AppColors.danger : AppColors.primaryDeep,
+                                    Text(
+                                      inr(pt.outstanding),
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 14,
+                                        color: pt.outstanding > 0 ? AppColors.danger : AppColors.primaryDeep,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            );
-                          },
-                        ),
-                ),
-              ],
-            )
+                            ),
+                        if (allPays.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          _OsHistorySection(
+                            payments: allPays.take(25).toList(),
+                            showPartyName: true,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            }()
           : ListView(
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
               children: [
@@ -1182,8 +1196,109 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
                       );
                     }(),
                   ],
+                () {
+                  final partyPays = (ref.watch(mrPaymentsProvider).valueOrNull ?? const <Payment>[])
+                      .where((pay) => pay.partyId == p.id)
+                      .toList();
+                  if (partyPays.isEmpty) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: _OsHistorySection(
+                      payments: partyPays.take(20).toList(),
+                      showPartyName: false,
+                    ),
+                  );
+                }(),
               ],
             ),
+    );
+  }
+
+  Widget _OsHistorySection({required List<Payment> payments, required bool showPartyName}) {
+    final approvedColor = const Color(0xFF15803D);
+    final pendingColor = const Color(0xFFDC2626);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(
+            'O/S SUBMISSION HISTORY (${payments.length})',
+            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted, letterSpacing: 0.4),
+          ),
+        ),
+        for (final pay in payments)
+          () {
+            final pending = pay.isPending;
+            final statusColor = pending ? pendingColor : approvedColor;
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 7),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.06),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: statusColor.withValues(alpha: 0.4)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      pending ? Icons.schedule_rounded : Icons.check_circle_rounded,
+                      size: 18,
+                      color: statusColor,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (showPartyName)
+                            Text(
+                              pay.partyName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                            ),
+                          Text(
+                            '${fmtDateShort(pay.date)} · ${pay.mode}${pay.reference.isNotEmpty ? ' · ${pay.reference}' : ''}',
+                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.textSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          inr(pay.amount),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            fontSize: 13.5,
+                            color: statusColor,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: statusColor,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            pending ? 'Pending' : 'Approved',
+                            style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }(),
+      ],
     );
   }
 

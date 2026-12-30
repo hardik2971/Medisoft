@@ -231,3 +231,22 @@ final sampleIssuesProvider = StreamProvider.autoDispose<List<SampleIssue>>((ref)
     whenSignedOut: const [],
   );
 });
+
+final mrPaymentsProvider = StreamProvider.autoDispose<List<Payment>>((ref) {
+  final scope = ref.watch(scopeMrIdProvider);
+  return guardedAuthStream(
+    ref,
+    () => ref.watch(repoProvider).mrPayments(mrId: scope),
+    whenSignedOut: const [],
+  );
+});
+
+final mrRemindersProvider = StreamProvider.autoDispose<List<MrReminder>>((ref) {
+  final me = ref.watch(currentUserProvider).valueOrNull;
+  if (me == null) return Stream.value(const <MrReminder>[]);
+  return guardedAuthStream(
+    ref,
+    () => ref.watch(repoProvider).mrReminders(mrId: me.id),
+    whenSignedOut: const [],
+  );
+});

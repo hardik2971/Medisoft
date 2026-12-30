@@ -18,7 +18,8 @@ final _monthPlanProvider = StreamProvider.autoDispose.family<List<TourPlanDay>, 
 /// Monthly TP: calendar → select areas for a day → area doctors auto-distributed → add/remove.
 /// Area panel shows how many doctors of each area are planned this month and how many are pending.
 class TourPlanScreen extends ConsumerStatefulWidget {
-  const TourPlanScreen({super.key});
+  const TourPlanScreen({super.key, this.embedded = false});
+  final bool embedded;
   @override
   ConsumerState<TourPlanScreen> createState() => _TourPlanScreenState();
 }
@@ -85,6 +86,7 @@ class _TourPlanScreenState extends ConsumerState<TourPlanScreen> {
     }).where((c) => c.total > 0).toList();
 
     return PremiumPage(
+      embedded: widget.embedded,
       title: 'Tour plan',
       subtitle: '${mr.name} · ${fmtMonth(_focused)}',
       actions: [

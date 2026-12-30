@@ -28,6 +28,8 @@ class DashboardScreen extends ConsumerWidget {
     final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
     final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
     final notifications = ref.watch(notificationsProvider).valueOrNull ?? const <AppNotification>[];
+    final mrReminders = ref.watch(mrRemindersProvider).valueOrNull ?? const <MrReminder>[];
+    final todayDueReminders = mrReminders.where((r) => r.isDueOnOrBeforeEndOfToday()).toList();
     final activeNotifs = notifications.where((n) => n.isActive).toList()
       ..sort((a, b) {
         if (a.isPaymentReminder != b.isPaymentReminder) return a.isPaymentReminder ? -1 : 1;
@@ -85,7 +87,17 @@ class DashboardScreen extends ConsumerWidget {
                     if (user != null) Pill(activeFy.label, color: AppColors.accent),
                     const SizedBox(width: 4),
                     if (user != null) Pill(roleLabel(user.role), color: AppColors.primaryDeep),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'Reminders',
+                      onPressed: () => context.push('/reminders'),
+                      icon: Badge(
+                        isLabelVisible: todayDueReminders.isNotEmpty,
+                        backgroundColor: AppColors.danger,
+                        label: Text('${todayDueReminders.length}'),
+                        child: const Icon(Icons.alarm_rounded, size: 22),
+                      ),
+                    ),
                     IconButton(
                       tooltip: 'Notifications',
                       onPressed: () => _showNotificationsSheet(context, ref, notifications),
@@ -270,21 +282,11 @@ class DashboardScreen extends ConsumerWidget {
                   ),
                 ),
 
-              // ---------------- Hero sales card + Target summary
+              // ---------------- Hero sales card + Target badge
               box(
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                   child: _HeroCard(stats: stats, loading: dash.isLoading),
-                ),
-              ),
-
-              box(
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                  child: _TargetCard(
-                    target: stats['target'] is Map ? Map<String, dynamic>.from(stats['target'] as Map) : null,
-                    loading: dash.isLoading,
-                  ),
                 ),
               ),
 
@@ -531,6 +533,12 @@ class _HeroCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final month = (stats['monthSales'] ?? 0) as num;
     final today = (stats['todaySales'] ?? 0) as num;
+    final target = stats['target'] is Map ? Map<String, dynamic>.from(stats['target'] as Map) : null;
+    final tAmt = ((target?['amount'] ?? 0) as num).toDouble();
+    final tAch = ((target?['achieved'] ?? 0) as num).toDouble();
+    final tPct = ((target?['pct'] ?? 0) as num).toDouble();
+    final tColor = pctColor(tPct);
+
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -565,19 +573,53 @@ class _HeroCard extends StatelessWidget {
               ],
             ),
           ),
-          Pressable(
-            onTap: () => context.push('/order/new'),
+          const SizedBox(width: 8),
+          InkWell(
+            onTap: () => context.push('/targets'),
+            borderRadius: BorderRadius.circular(12),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.add_rounded, size: 18, color: AppColors.primaryDeep),
-                  SizedBox(width: 4),
-                  Text('New order', style: TextStyle(color: AppColors.primaryDeep, fontWeight: FontWeight.w800, fontSize: 12.5)),
-                ],
-              ),
+              child: tAmt > 0
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(tPct >= 100 ? Icons.emoji_events_rounded : Icons.flag_rounded, size: 14, color: tColor),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Target ${tPct.toStringAsFixed(0)}%',
+                              style: TextStyle(color: tColor, fontWeight: FontWeight.w900, fontSize: 12.5),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${inrCompact(tAch)} / ${inrCompact(tAmt)}',
+                          style: const TextStyle(color: AppColors.textMuted, fontWeight: FontWeight.w700, fontSize: 10.5),
+                        ),
+                        const SizedBox(height: 4),
+                        SizedBox(width: 96, child: AnimatedBar(value: tAch / tAmt, height: 4)),
+                      ],
+                    )
+                  : const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.flag_outlined, size: 15, color: AppColors.primaryDeep),
+                        SizedBox(width: 5),
+                        Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Target', style: TextStyle(color: AppColors.primaryDeep, fontWeight: FontWeight.w800, fontSize: 12)),
+                            Text('Not set', style: TextStyle(color: AppColors.textMuted, fontWeight: FontWeight.w600, fontSize: 10.5)),
+                          ],
+                        ),
+                      ],
+                    ),
             ),
           ),
         ],
@@ -607,14 +649,10 @@ class _QuickActions extends StatelessWidget {
   Widget build(BuildContext context) {
     final actions = <(IconData, String, Gradient, String)>[
       (Icons.add_shopping_cart_rounded, 'Place order', AppColors.primaryGradient, '/order/new'),
-      (Icons.add_location_alt_rounded, 'Add visit', AppColors.violetGradient, '/visit/new'),
-      (Icons.science_rounded, 'Sample', AppColors.goldGradient, '/samples'),
-      (Icons.calendar_month_rounded, 'Tour plan', AppColors.goldGradient, '/tour-plan'),
-      (Icons.history_rounded, 'Visit history', AppColors.violetGradient, '/visits'),
+      (Icons.event_note_rounded, 'Visits & Plan', AppColors.violetGradient, '/visits'),
+      (Icons.alarm_rounded, 'Reminders', AppColors.goldGradient, '/reminders'),
       (Icons.person_add_alt_1_rounded, 'New doctor', AppColors.roseGradient, '/doctor/new'),
       (Icons.add_business_rounded, 'New party', AppColors.primaryGradient, '/party/new'),
-      (Icons.format_list_bulleted_rounded, 'Show O/S', AppColors.roseGradient, '/outstanding/list'),
-      (Icons.volunteer_activism_rounded, 'Dr. Incentive', AppColors.violetGradient, '/dr-incentive'),
       (Icons.insights_rounded, 'Reports', AppColors.primaryGradient, '/reports'),
       (Icons.flag_rounded, 'Targets', AppColors.goldGradient, '/targets'),
       (Icons.medication_rounded, 'Products', AppColors.primaryGradient, '/products'),
@@ -686,56 +724,6 @@ class _TpDoctorTile extends StatelessWidget {
                 ),
         ]),
       );
-}
-
-class _TargetCard extends StatelessWidget {
-  const _TargetCard({required this.target, required this.loading});
-  final Map<String, dynamic>? target;
-  final bool loading;
-
-  @override
-  Widget build(BuildContext context) {
-    if (loading && target == null) return const SizedBox.shrink();
-    final amount = ((target?['amount'] ?? 0) as num).toDouble();
-    final achieved = ((target?['achieved'] ?? 0) as num).toDouble();
-    final pct = ((target?['pct'] ?? 0) as num).toDouble();
-    if (amount <= 0) {
-      return GlassCard(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        onTap: () => context.push('/targets'),
-        child: Row(children: [
-          const Icon(Icons.flag_outlined, size: 17, color: AppColors.textMuted),
-          const SizedBox(width: 8),
-          Text('No target set for ${fmtMonth(DateTime.now())}', style: const TextStyle(color: AppColors.textMuted, fontSize: 12.5, fontWeight: FontWeight.w500)),
-          const Spacer(),
-          const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.textMuted),
-        ]),
-      );
-    }
-    final color = pctColor(pct);
-    final remaining = amount - achieved;
-    final now = DateTime.now();
-    final daysLeft = DateTime(now.year, now.month + 1, 0).day - now.day;
-    return GlassCard(
-      padding: const EdgeInsets.all(12),
-      onTap: () => context.push('/targets'),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          IconBubble(icon: pct >= 100 ? Icons.emoji_events_rounded : Icons.flag_rounded, gradient: pct >= 100 ? AppColors.goldGradient : AppColors.violetGradient, size: 34),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('Monthly target', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-              Text('${inrCompact(achieved)} of ${inrCompact(amount)} · ${remaining <= 0 ? 'Achieved!' : '${inrCompact(remaining)} left ($daysLeft d)'}', style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5)),
-            ]),
-          ),
-          Text('${pct.toStringAsFixed(0)}%', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: color)),
-        ]),
-        const SizedBox(height: 8),
-        AnimatedBar(value: amount == 0 ? 0 : achieved / amount, height: 7),
-      ]),
-    );
-  }
 }
 
 void _showNotificationsSheet(BuildContext context, WidgetRef ref, List<AppNotification> list) {

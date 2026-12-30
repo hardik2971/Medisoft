@@ -68,6 +68,7 @@ void main() {
           partiesProvider.overrideWith((_) => Stream.value(const <Party>[])),
           doctorsProvider.overrideWith((_) => Stream.value(const <Doctor>[])),
           notificationsProvider.overrideWith((_) => Stream.value(const <AppNotification>[])),
+          mrRemindersProvider.overrideWith((_) => Stream.value(const <MrReminder>[])),
         ],
         child: MaterialApp(theme: AppTheme.light, home: const DashboardScreen()),
       ),
@@ -75,8 +76,17 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.text('Sample'), findsOneWidget);
+    expect(find.text('Target'), findsOneWidget);
+    expect(find.text('Not set'), findsOneWidget);
+    expect(find.textContaining('No target set for'), findsNothing);
+    expect(find.text('Visits & Plan'), findsOneWidget);
+    expect(find.text('Reminders'), findsOneWidget);
+    // Outstanding KPI tile remains in the top 2x2 grid, while Quick Actions has no Outstanding button.
+    expect(find.text('Outstanding'), findsOneWidget);
     expect(find.text('Products'), findsOneWidget);
+    expect(find.text('Sample'), findsNothing);
+    expect(find.text('Show O/S'), findsNothing);
+    expect(find.text('Dr. Incentive'), findsNothing);
     expect(find.text('Areas'), findsNothing);
     expect(find.text('Expense'), findsNothing);
     expect(find.text('Companies'), findsNothing);

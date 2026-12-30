@@ -382,6 +382,66 @@ async function compressImageToDataUrl(file: File, maxDim = 1000, maxBytes = 240_
   }
 }
 
+function ProductGallerySlot({ values, onChange, onError }: { values: string[]; onChange: (v: string[]) => void; onError: (m: string) => void }) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [loading, setLoading] = useState(false);
+  const pick = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setLoading(true);
+    try {
+      const next = [...values];
+      for (const file of Array.from(files)) {
+        if (next.length >= 6) break;
+        const dataUrl = await compressImageToDataUrl(file, 960, 0.72);
+        next.push(dataUrl);
+      }
+      onChange(next);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+      if (inputRef.current) inputRef.current.value = "";
+    }
+  };
+  return (
+    <div className="rounded-xl border border-line bg-slate-50/70 p-2.5">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="text-[10.5px] font-extrabold tracking-[0.12em] text-brand-700 uppercase">Product Gallery ({values.length}/6)</span>
+        <button
+          type="button"
+          disabled={loading || values.length >= 6}
+          onClick={() => inputRef.current?.click()}
+          className="inline-flex items-center gap-1 rounded-lg border border-brand-200 bg-white px-2.5 py-1 text-xs font-bold text-brand-700 hover:bg-brand-50 disabled:opacity-50"
+        >
+          <Upload className="size-3.5" /> {loading ? "Uploading…" : "Add Images"}
+        </button>
+      </div>
+      <input ref={inputRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => pick(e.target.files)} />
+      {values.length > 0 ? (
+        <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+          {values.map((src, idx) => (
+            <div key={idx} className="group relative overflow-hidden rounded-lg border border-line bg-white">
+              <a href={src} target="_blank" rel="noreferrer" title={`Preview image ${idx + 1}`}>
+                <img src={src} alt={`Product ${idx + 1}`} className="h-20 w-full object-cover" />
+              </a>
+              <button
+                type="button"
+                title="Remove image"
+                onClick={() => onChange(values.filter((_, i) => i !== idx))}
+                className="absolute top-1 right-1 rounded bg-white/90 p-0.5 text-rose-600 shadow hover:bg-rose-50"
+              >
+                <Trash2 className="size-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="text-xs text-muted">Upload product photos (shown via “View Image” in MR app).</div>
+      )}
+    </div>
+  );
+}
+
 function DoctorPhotoSlot({ label, value, onChange, onError }: { label: string; value: string; onChange: (v: string) => void; onError: (m: string) => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
@@ -731,7 +791,7 @@ function PartyForm({ initial, preset, onClose, onDone, onSaved }: FormProps) {
           <input name="name" defaultValue={p.name} disabled={!!initial} className={clsx("input", initial && "bg-slate-50 font-semibold text-muted")} autoFocus={!initial} />
         </Field>
         <Field label="Party type">
-          <select name="partyType" defaultValue={p.partyType ?? "Medical"} className="input"><option>Medical</option><option>Doctor</option><option>Hospital</option></select>
+          <select name="partyType" defaultValue={p.partyType ?? "Medical"} className="input"><option>Medical</option><option>Doctor</option><option>Hospital</option><option>Sample</option></select>
         </Field>
         <Field label="Contact person"><input name="contactPerson" defaultValue={p.contactPerson} className="input" /></Field>
         <Field label="Mobile"><input name="mobile" defaultValue={p.mobile} className="input" inputMode="tel" /></Field>
@@ -826,6 +886,7 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
   const [transportStr, setTransportStr] = useState("1.5");
   const [numBuf, setNumBuf] = useState<Record<string, string>>({});
   const [blockedMrIds, setBlockedMrIds] = useState<string[]>(() => (Array.isArray(p.blockedMrIds) ? p.blockedMrIds.map(String) : []));
+  const [images, setImages] = useState<string[]>(() => (Array.isArray(p.images) ? p.images.map(String).filter(Boolean) : []));
   const [landingManual, setLandingManual] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -885,7 +946,7 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
         name, nameLower: name.toLowerCase(), company: s("company"), packing: s("packing"), category: s("category"), hsn: s("hsn"), drugName: s("drugName"),
         mrp: v.mrp, retailMarginPct: v.rm, ptr: v.ptr, wholesaleMarginPct: v.wm, pts: v.pts, netRate: v.netRate,
         purchaseRate: v.purchaseRate, discountPct: v.discountPct, purchaseGstPct: v.gstPct, gstPct: v.gstPct, landingCost: v.landingCost,
-        minStock: Number(s("minStock")) || 0, active: f.get("active") !== null, saleBlocked: f.get("saleBlocked") !== null, blockedMrIds, updatedAt: serverTimestamp(),
+        minStock: Number(s("minStock")) || 0, active: f.get("active") !== null, saleBlocked: f.get("saleBlocked") !== null, blockedMrIds, images, updatedAt: serverTimestamp(),
       };
       let savedId = initial?.id as string | undefined;
       if (initial) await updateDoc(doc(db, "products", initial.id), data);
@@ -989,6 +1050,9 @@ export function ProductForm({ initial, onClose, onDone, onSaved }: FormProps) {
             </div>
           </div>
         )}
+        <div className="mt-2">
+          <ProductGallerySlot values={images} onChange={setImages} onError={setErr} />
+        </div>
       </div>
       <Footer busy={busy} label={initial ? "Save product" : "Add product"} onClose={onClose} error={err} />
     </form>
@@ -1509,13 +1573,10 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
     const effFree = ptrToNet ? 0 : Math.max(free, schemeFree(qty));
     const usePtrToNet = ptrToNet;
     const defaultBatchId = canPickBatch ? computeFifoAlloc(prodBatchesOf(productId), Math.max(1, qty) + effFree)[0]?.batchId : undefined;
-    setLines((ls) => {
-      const idx = ls.findIndex((l) => l.productId === productId && (!defaultBatchId || !l.batchId || l.batchId === defaultBatchId));
-      const nextLine: Line = idx >= 0
-        ? { ...ls[idx], qty, free: usePtrToNet ? 0 : (free > 0 ? free : ls[idx].free), freeCustom: free > 0 || ls[idx].freeCustom, ...(defaultBatchId && !ls[idx].batchId ? { batchId: defaultBatchId } : {}) }
-        : { productId, qty, free: effFree, freeCustom: free > 0 && schBuy === 0, discPct: Number(party?.discountPct) || 0, gstPct: prod.gstPct != null ? Number(prod.gstPct) : 5, customRate: isCustom, rate: nr, ptrToNet: usePtrToNet, ...(defaultBatchId ? { batchId: defaultBatchId } : {}) };
-      return [nextLine, ...ls.filter((_, j) => j !== idx)];
-    });
+    setLines((ls) => [
+      { productId, qty, free: effFree, freeCustom: free > 0 && schBuy === 0, discPct: Number(party?.discountPct) || 0, gstPct: prod.gstPct != null ? Number(prod.gstPct) : 5, customRate: isCustom, rate: nr, ptrToNet: usePtrToNet, ...(defaultBatchId ? { batchId: defaultBatchId } : {}) },
+      ...ls,
+    ]);
     setSelectedIdx(0);
     setPicker("");
   };
@@ -1554,7 +1615,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
       if (j !== i) return l;
       if (key === "qtyStr") {
         const parsed = Number(raw);
-        if (raw.trim() === "" || !Number.isFinite(parsed) || parsed <= 0) return { ...l, qtyStr: raw };
+        if (raw.trim() === "" || !Number.isFinite(parsed) || parsed < 0) return { ...l, qtyStr: raw };
         const q = Math.floor(parsed);
         const useScheme = schBuy > 0 && !ptrToNet && !l.freeCustom && !l.customRate && rateType !== "custom";
         const nextFree = ptrToNet ? 0 : (useScheme ? (q < schBuy ? 0 : schemeFree(q)) : l.free);
@@ -1582,6 +1643,14 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
   const submit = async (andGenerateBill = false, andPrint = false) => {
     if (!partyId) return setErr("Select a party.");
     if (!lines.length) return setErr("Add at least one product.");
+    for (const l of lines) {
+      const qVal = Math.max(0, Number(l.qty) || 0);
+      const fVal = l.freeStr === "" ? 0 : Math.max(0, Number(l.free) || 0);
+      if (qVal <= 0 && fVal <= 0) {
+        const pName = prodMap.get(l.productId)?.name ?? "Product";
+        return setErr(`${pName}: Qty and Free cannot both be 0.`);
+      }
+    }
     if (hardBlocked) return setErr(hardBlocked);
     const shouldBill = (!initial && directBill) || (andGenerateBill && isPendingOrder);
     if (partyPendingApproval && shouldBill) {
@@ -1629,7 +1698,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
         const keepSavedRate = l.savedRate != null && l.savedRate > 0 && Math.abs(l.savedRate - stdRate) > 0.01;
         const useCustom = !!l.customRate || rateType === "custom" || keepSavedRate;
         const freeVal = l.freeStr === "" ? 0 : Math.max(0, Number(l.free) || 0);
-        const qtyVal = freeVal > 0 ? Math.max(0, Number(l.qty) || 0) : Math.max(1, Number(l.qty) || 1);
+        const qtyVal = Math.max(0, Number(l.qty) || 0);
         return {
           productId: l.productId,
           qty: qtyVal,
@@ -1732,7 +1801,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
           : (rateType === "pts" ? Number(p.pts) || 0 : rateType === "retail" ? Number(p.ptr) || 0 : Number(p.netRate) || 0);
         setLines((ls) => [
           { productId: pid, qty: 1, free: schemeFree(1), discPct: Number(party?.discountPct) || 0, gstPct: p.gstPct != null ? Number(p.gstPct) : 5, customRate: rateType === "custom", rate: rateType === "custom" ? (Number(p.mrp) || 0) : (r || undefined), ptrToNet },
-          ...ls.filter((l) => l.productId !== pid),
+          ...ls,
         ]);
       }
     }
@@ -1978,13 +2047,13 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       <div className="flex items-center rounded-md border border-line bg-slate-50/50">
-                        <button type="button" tabIndex={-1} className="px-1.5 py-1 text-muted hover:text-ink" onClick={() => set(i, "qty", Math.max(1, l.qty - 1))}><Minus className="size-3" /></button>
+                        <button type="button" tabIndex={-1} className="px-1.5 py-1 text-muted hover:text-ink" onClick={() => set(i, "qty", Math.max(0, l.qty - 1))}><Minus className="size-3" /></button>
                         <input
                           type="number"
-                          min={1}
+                          min={0}
                           value={l.qtyStr !== undefined ? l.qtyStr : String(l.qty)}
                           onChange={(e) => setRaw(i, "qtyStr", e.target.value)}
-                          onBlur={() => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, qty: Math.max(1, Number(x.qtyStr ?? x.qty) || 1), qtyStr: undefined } : x)))}
+                          onBlur={() => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, qty: Math.max(0, Math.floor(Number(x.qtyStr ?? x.qty) || 0)), qtyStr: undefined } : x)))}
                           className="w-11 bg-transparent text-center text-xs font-bold outline-none tabular-nums"
                         />
                         <button type="button" tabIndex={-1} className="px-1.5 py-1 text-muted hover:text-ink" onClick={() => set(i, "qty", l.qty + 1)}><Plus className="size-3" /></button>
@@ -2111,7 +2180,7 @@ function OrderForm({ initial, preset, onClose, onDone }: FormProps) {
                     </div>
                   </div>
                   {canPickBatch && (() => {
-                    const needQty = Math.max(1, l.qty) + Math.max(0, l.free);
+                    const needQty = Math.max(0, l.qty) + Math.max(0, l.free);
                     const now = Date.now();
                     const prodBatches = prodBatchesOf(l.productId);
                     const effectiveAlloc = resolveLineAlloc(l, prodBatches);

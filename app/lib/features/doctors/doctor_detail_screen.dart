@@ -1,11 +1,15 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/theme/app_theme.dart';
@@ -14,7 +18,6 @@ import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
 import 'doctor_incentive_ledger.dart';
-import 'settle_incentive_screen.dart';
 
 final _doctorVisitsProvider = StreamProvider.autoDispose
     .family<List<Visit>, String>((ref, id) {
@@ -119,11 +122,10 @@ class DoctorDetailScreen extends ConsumerStatefulWidget {
 class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
   int _tab =
       0; // 0: Overview & Month Biz, 1: Product History, 2: 90d Inactive, 3: Ledger, 4: Visits, 5: Incentive
-  String _ledgerFilter = 'all'; // 'all', 'dr', 'medical'
+  String _ledgerFilter = 'dr'; // 'dr', 'medical'
   String? _selectedFyCode;
   bool _showPrevFyHistory = false;
-  bool _reverseBills = false;
-  final Set<String> _expandedIncBills = {};
+  final Set<String> _expandedIncMonths = {};
 
   @override
   Widget build(BuildContext context) {
@@ -632,6 +634,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
           if (_tab == 3)
             ..._buildPartyLedger(
               context,
+              d,
               biz,
               drIdSet,
               allLinkedParties,
@@ -1437,6 +1440,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
 
   List<Widget> _buildPartyLedger(
     BuildContext context,
+    Doctor d,
     _DocBizData biz,
     Set<String> drIdSet,
     List<Party> allLinked,
@@ -1447,6 +1451,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     if (loading)
       return const [SliverToBoxAdapter(child: ShimmerList(count: 3))];
 
+    final activeFilter = _ledgerFilter == 'medical' ? 'medical' : 'dr';
     double openingBf = 0.0;
     final entries =
         <
@@ -1465,8 +1470,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
       if (o.status == OrderStatus.cancelled || !o.status.isSold) continue;
       final dt = o.billedAt ?? o.createdAt;
       final isDr = drIdSet.contains(o.partyId);
-      final matchesFilter =
-          _ledgerFilter == 'all' || (_ledgerFilter == 'dr' ? isDr : !isDr);
+      final matchesFilter = activeFilter == 'dr' ? isDr : !isDr;
       if (multiFy && dt.isBefore(viewedFy.startDate)) {
         if (matchesFilter)
           openingBf += o.isReturn ? -o.roundedTotal.abs() : o.roundedTotal;
@@ -1487,8 +1491,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     for (final p in biz.payments) {
       if (p.isRejected) continue;
       final isDr = drIdSet.contains(p.partyId);
-      final matchesFilter =
-          _ledgerFilter == 'all' || (_ledgerFilter == 'dr' ? isDr : !isDr);
+      final matchesFilter = activeFilter == 'dr' ? isDr : !isDr;
       if (multiFy && p.date.isBefore(viewedFy.startDate)) {
         if (matchesFilter && !p.isPending) openingBf -= p.amount;
         continue;
@@ -1507,33 +1510,56 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     }
     entries.sort((a, b) => b.date.compareTo(a.date));
 
-    final filtered = entries.where((e) {
-      if (_ledgerFilter == 'dr') return e.isDr;
-      if (_ledgerFilter == 'medical') return !e.isDr;
-      return true;
-    }).toList();
+    final filtered = entries.where((e) => activeFilter == 'dr' ? e.isDr : !e.isDr).toList();
+    final filterLabel = activeFilter == 'dr' ? 'Dr only' : 'Medical only';
+    final hasLedgerData = filtered.isNotEmpty || openingBf.abs() > 0.01;
 
     return [
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Wrap(
-            spacing: 8,
+          child: Row(
             children: [
-              ChoiceChip(
-                label: const Text('Both Dr & Medical'),
-                selected: _ledgerFilter == 'all',
-                onSelected: (_) => setState(() => _ledgerFilter = 'all'),
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Dr only'),
+                      selected: activeFilter == 'dr',
+                      onSelected: (_) => setState(() => _ledgerFilter = 'dr'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Medical only'),
+                      selected: activeFilter == 'medical',
+                      onSelected: (_) => setState(() => _ledgerFilter = 'medical'),
+                    ),
+                  ],
+                ),
               ),
-              ChoiceChip(
-                label: const Text('Dr only'),
-                selected: _ledgerFilter == 'dr',
-                onSelected: (_) => setState(() => _ledgerFilter = 'dr'),
-              ),
-              ChoiceChip(
-                label: const Text('Medical only'),
-                selected: _ledgerFilter == 'medical',
-                onSelected: (_) => setState(() => _ledgerFilter = 'medical'),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 36),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  foregroundColor: AppColors.primaryDeep,
+                  side: BorderSide(color: AppColors.primary.withValues(alpha: 0.4)),
+                ),
+                onPressed: hasLedgerData
+                    ? () => _shareLedgerPdf(
+                          context,
+                          d,
+                          filtered,
+                          openingBf,
+                          filterLabel,
+                          viewedFy,
+                        )
+                    : null,
+                icon: const Icon(Icons.picture_as_pdf_rounded, size: 16),
+                label: const Text(
+                  'Share PDF',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
               ),
             ],
           ),
@@ -1651,6 +1677,105 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
           },
         ),
     ];
+  }
+
+  Future<void> _shareLedgerPdf(
+    BuildContext context,
+    Doctor d,
+    List<
+      ({
+        DateTime date,
+        String title,
+        String partyName,
+        String partyId,
+        bool isDr,
+        double debit,
+        double credit,
+        String status,
+      })
+    >
+    entries,
+    double openingBf,
+    String filterLabel,
+    FinancialYear viewedFy,
+  ) async {
+    String pdfRs(double v) => 'Rs. ${v.toStringAsFixed(2)}';
+    try {
+      final totalDebit = entries.fold<double>(0, (s, e) => s + e.debit);
+      final totalCredit = entries.fold<double>(0, (s, e) => s + e.credit);
+      final closing = openingBf + totalDebit - totalCredit;
+
+      final doc = pw.Document(title: '${_drTitle(d)} Ledger ($filterLabel)');
+      doc.addPage(
+        pw.MultiPage(
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.all(24),
+          build: (_) => [
+            pw.Text(
+              'MEDIPORT PHARMA PVT. LTD.',
+              style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold),
+            ),
+            pw.SizedBox(height: 2),
+            pw.Text(
+              '${_drTitle(d)} · Party Ledger ($filterLabel)',
+              style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold),
+            ),
+            pw.Text(
+              'FY: ${viewedFy.label} · ${entries.length} entries · Opening B/F: ${pdfRs(openingBf)} · Closing: ${pdfRs(closing)}',
+              style: const pw.TextStyle(fontSize: 9.5, color: PdfColors.grey700),
+            ),
+            pw.SizedBox(height: 10),
+            pw.TableHelper.fromTextArray(
+              headers: const ['Date', 'Particular', 'Party', 'Status', 'Debit', 'Credit'],
+              data: [
+                if (openingBf.abs() > 0.01)
+                  [
+                    fmtDateShort(viewedFy.startDate),
+                    'Opening B/F',
+                    '-',
+                    '-',
+                    openingBf > 0 ? pdfRs(openingBf) : '',
+                    openingBf < 0 ? pdfRs(openingBf.abs()) : '',
+                  ],
+                for (final e in entries)
+                  [
+                    fmtDateShort(e.date),
+                    e.title,
+                    e.partyName,
+                    e.status,
+                    e.debit > 0 ? pdfRs(e.debit) : '',
+                    e.credit > 0 ? pdfRs(e.credit) : '',
+                  ],
+                [
+                  '',
+                  'Total',
+                  '',
+                  '',
+                  pdfRs(totalDebit),
+                  pdfRs(totalCredit),
+                ],
+              ],
+              headerStyle: pw.TextStyle(
+                fontSize: 8.5,
+                fontWeight: pw.FontWeight.bold,
+                color: PdfColors.white,
+              ),
+              headerDecoration: const pw.BoxDecoration(color: PdfColor.fromInt(0xFF059669)),
+              cellStyle: const pw.TextStyle(fontSize: 8),
+              cellAlignments: {
+                4: pw.Alignment.centerRight,
+                5: pw.Alignment.centerRight,
+              },
+            ),
+          ],
+        ),
+      );
+      final bytes = await doc.save();
+      final slug = '${d.name}_$filterLabel'.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '_');
+      await Printing.sharePdf(bytes: bytes, filename: 'Ledger_$slug.pdf');
+    } catch (e) {
+      if (context.mounted) toast(context, friendlyError(e), error: true);
+    }
   }
 
   Future<void> _callDoctor(BuildContext context, String mobile) async {
@@ -1887,7 +2012,14 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
       }
     }
     final sortedKeys = mEarnedMap.keys.toList()..sort();
-    final monthRowsChron = <MonthRewardSummary>[];
+    final monthRowsChron = <({
+      String monthKey,
+      String label,
+      int bills,
+      double earned,
+      double paid,
+      double pending,
+    })>[];
     for (final mk in sortedKeys) {
       final entry = mEarnedMap[mk]!;
       final direct = explicitMonthPaid[mk] ?? 0.0;
@@ -1909,212 +2041,180 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     }
     final monthRows = monthRowsChron.reversed.toList();
 
+    // Group bills into Month -> Party -> Product -> Party Total -> Month Grand Total.
+    final monthPartyProd = <
+      String,
+      Map<
+        String,
+        ({
+          String partyName,
+          double total,
+          Map<String, ({String productName, int qty, double incentive})> products,
+        })
+      >
+    >{};
+    for (final b in summary.bills) {
+      final mk = '${b.date.year}-${b.date.month.toString().padLeft(2, '0')}';
+      final pMap = monthPartyProd.putIfAbsent(mk, () => {});
+      final pKey = b.order.partyId.isNotEmpty ? b.order.partyId : b.order.partyName;
+      final existingParty = pMap[pKey] ??
+          (
+            partyName: b.order.partyName.isNotEmpty ? b.order.partyName : 'Linked Party',
+            total: 0.0,
+            products: <String, ({String productName, int qty, double incentive})>{},
+          );
+      final prodMap = existingParty.products;
+      if (b.products.isNotEmpty) {
+        for (final pl in b.products) {
+          final prKey = pl.productId.isNotEmpty ? pl.productId : pl.productName;
+          final prevPr = prodMap[prKey] ??
+              (productName: pl.productName, qty: 0, incentive: 0.0);
+          prodMap[prKey] = (
+            productName: pl.productName,
+            qty: prevPr.qty + pl.qty,
+            incentive: r2(prevPr.incentive + pl.incentive),
+          );
+        }
+      } else {
+        final fallbackKey = 'bill_${b.order.id}';
+        final prevPr = prodMap[fallbackKey] ??
+            (productName: b.order.invoiceNo, qty: 0, incentive: 0.0);
+        prodMap[fallbackKey] = (
+          productName: b.order.invoiceNo,
+          qty: prevPr.qty,
+          incentive: r2(prevPr.incentive + b.earned),
+        );
+      }
+      pMap[pKey] = (
+        partyName: existingParty.partyName,
+        total: r2(existingParty.total + b.earned),
+        products: prodMap,
+      );
+    }
+
     return [
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
           child: GlassCard(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final wide = constraints.maxWidth >= 540;
-                final advBtn = OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: Size(0, wide ? 34 : 36),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 7,
-                    ),
-                    foregroundColor: AppColors.violet,
-                    side: BorderSide(
-                      color: AppColors.violet.withValues(alpha: 0.45),
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  onPressed: (isClosedFyView || !canManageDoctor)
-                      ? null
-                      : () => _openAdvanceSheet(context, d),
-                  icon: const Icon(Icons.payments_outlined, size: 15),
-                  label: const Text(
-                    'Give Advance',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
-                  ),
-                );
-                final settleBtn = FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    minimumSize: Size(0, wide ? 34 : 36),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 13,
-                      vertical: 7,
-                    ),
-                    backgroundColor: AppColors.primaryDeep,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  onPressed: (isClosedFyView || !canManageDoctor)
-                      ? null
-                      : () => _openSettleSheet(
-                          context,
-                          d,
-                          summary,
-                          creditLeft,
-                          monthRows: monthRows,
-                        ),
-                  icon: const Icon(
-                    Icons.check_circle_outline_rounded,
-                    size: 15,
-                  ),
-                  label: Text(
-                    summary.signedNetPending > 0.01
-                        ? 'Settle ${inr(summary.signedNetPending)}'
-                        : summary.signedNetPending < -0.01
-                        ? 'Settle (${inr(summary.signedNetPending)})'
-                        : 'Settle',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                );
-
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
                   children: [
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(6),
-                          decoration: BoxDecoration(
-                            color: AppColors.primarySoft,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Icon(
-                            Icons.account_balance_wallet_rounded,
-                            size: 16,
-                            color: AppColors.primaryDeep,
-                          ),
-                        ),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Bill-wise Incentive',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 13.5,
-                                ),
-                              ),
-                              Text(
-                                '${d.rewardMode == 'biz' ? 'Biz (Excl. GST)' : 'Default ${d.commissionPct.toStringAsFixed(1)}%'} · ${summary.bills.length} bills · ${summary.signedNetPending < -0.01 ? 'Net Pending ${inr(summary.signedNetPending)}' : 'Payable ${inr(summary.signedNetPending)}'}',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: AppColors.textMuted,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (wide) ...[
-                          advBtn,
-                          const SizedBox(width: 8),
-                          settleBtn,
-                        ],
-                      ],
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: AppColors.primarySoft,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Icon(
+                        Icons.account_balance_wallet_rounded,
+                        size: 16,
+                        color: AppColors.primaryDeep,
+                      ),
                     ),
-                    if (hasPrevBal) ...[
-                      const SizedBox(height: 7),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFFF7ED),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: AppColors.warning.withValues(alpha: 0.4),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Monthly Incentive Reward',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13.5,
+                            ),
                           ),
+                          Text(
+                            '${d.rewardMode == 'biz' ? 'Biz (Excl. GST)' : 'Default ${d.commissionPct.toStringAsFixed(1)}%'} · ${monthRows.length} months · ${summary.signedNetPending < -0.01 ? 'Net Pending ${inr(summary.signedNetPending)}' : 'Payable ${inr(summary.signedNetPending)}'}',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: AppColors.textMuted,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                if (hasPrevBal) ...[
+                  const SizedBox(height: 7),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF7ED),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: AppColors.warning.withValues(alpha: 0.4),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.history_rounded,
+                          size: 15,
+                          color: AppColors.warning,
                         ),
-                        child: Row(
-                          children: [
-                            const Icon(
-                              Icons.history_rounded,
-                              size: 15,
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            'Year-End B/F (${activeFy.prevFyCode}) Payable: ${inr(summary.prevFyPayable > 0.01 ? summary.prevFyPayable : (prevYeBal?.closingPayable ?? 0))} · Settlements post strictly in ${activeFy.label}',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
                               color: AppColors.warning,
                             ),
-                            const SizedBox(width: 7),
-                            Expanded(
-                              child: Text(
-                                'Year-End B/F (${activeFy.prevFyCode}) Payable: ${inr(summary.prevFyPayable > 0.01 ? summary.prevFyPayable : (prevYeBal?.closingPayable ?? 0))} · Settlements post strictly in ${activeFy.label}',
-                                style: const TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppColors.warning,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                    if (creditLeft > 0.01) ...[
-                      const SizedBox(height: 7),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF5F3FF),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: AppColors.violet.withValues(alpha: 0.35),
                           ),
                         ),
-                        child: Row(
-                          children: [
-                            const Icon(
-                              Icons.auto_fix_high_rounded,
-                              size: 15,
+                      ],
+                    ),
+                  ),
+                ],
+                if (creditLeft > 0.01) ...[
+                  const SizedBox(height: 7),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF5F3FF),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: AppColors.violet.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.auto_fix_high_rounded,
+                          size: 15,
+                          color: AppColors.violet,
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            prevAdvBf > 0.01
+                                ? 'Advance B/F ${inr(creditLeft)} active — automatically cuts from future bill compensations.'
+                                : 'Advance balance ${inr(creditLeft)} active — automatically cuts from future bill compensations.',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
                               color: AppColors.violet,
                             ),
-                            const SizedBox(width: 7),
-                            Expanded(
-                              child: Text(
-                                prevAdvBf > 0.01
-                                    ? 'Advance B/F ${inr(creditLeft)} active — automatically cuts from future bill compensations.'
-                                    : 'Advance balance ${inr(creditLeft)} active — automatically cuts from future bill compensations.',
-                                style: const TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppColors.violet,
-                                ),
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
-                      ),
-                    ],
-                    if (!wide) ...[
-                      const SizedBox(height: 7),
-                      Row(
-                        children: [
-                          Expanded(child: advBtn),
-                          const SizedBox(width: 8),
-                          Expanded(child: settleBtn),
-                        ],
-                      ),
-                    ],
-                  ],
-                );
-              },
+                      ],
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
         ),
@@ -2127,815 +2227,209 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
           ),
         )
       else ...[
-        if (monthRows.isNotEmpty) ...[
-          SliverToBoxAdapter(
-            child: SectionHeader('Month-Wise Reward (${monthRows.length})'),
-          ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: Container(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.line),
-                  ),
-                  child: Table(
-                    columnWidths: const {
-                      0: FlexColumnWidth(1.6),
-                      1: FlexColumnWidth(1.5),
-                      2: FlexColumnWidth(1.4),
-                      3: FlexColumnWidth(1.8),
-                    },
-                    border: TableBorder.symmetric(
-                      inside: BorderSide(
-                        color: AppColors.line.withValues(alpha: 0.7),
-                        width: 0.8,
-                      ),
-                    ),
-                    defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-                    children: [
-                      const TableRow(
-                        decoration: BoxDecoration(color: AppColors.primarySoft),
-                        children: [
-                          Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 8,
-                            ),
-                            child: Text(
-                              'Month',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                                color: AppColors.primaryDeep,
-                              ),
-                            ),
-                          ),
-                          Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 8,
-                            ),
-                            child: Text(
-                              'Earned',
-                              textAlign: TextAlign.right,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                                color: AppColors.primaryDeep,
-                              ),
-                            ),
-                          ),
-                          Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 8,
-                            ),
-                            child: Text(
-                              'Paid',
-                              textAlign: TextAlign.right,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                                color: AppColors.primaryDeep,
-                              ),
-                            ),
-                          ),
-                          Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 8,
-                            ),
-                            child: Text(
-                              'Balance',
-                              textAlign: TextAlign.right,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                                color: AppColors.primaryDeep,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      for (final (i, m) in monthRows.indexed)
-                        TableRow(
-                          decoration: BoxDecoration(
-                            color: i.isEven
-                                ? Colors.white
-                                : const Color(0xFFF8FAFC),
-                          ),
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 7,
-                              ),
-                              child: Text(
-                                '${m.label} (${m.bills})',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppColors.text,
-                                ),
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 7,
-                              ),
-                              child: Text(
-                                inr(m.earned),
-                                textAlign: TextAlign.right,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 7,
-                              ),
-                              child: Text(
-                                m.paid > 0.01 ? inr(m.paid) : '—',
-                                textAlign: TextAlign.right,
-                                style: const TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppColors.primaryDeep,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 6,
-                              ),
-                              child: m.pending > 0.01
-                                  ? Wrap(
-                                      alignment: WrapAlignment.end,
-                                      crossAxisAlignment:
-                                          WrapCrossAlignment.center,
-                                      spacing: 5,
-                                      children: [
-                                        Text(
-                                          inr(m.pending),
-                                          style: const TextStyle(
-                                            fontSize: 11.5,
-                                            fontWeight: FontWeight.w900,
-                                            color: AppColors.danger,
-                                            fontFeatures: [
-                                              FontFeature.tabularFigures(),
-                                            ],
-                                          ),
-                                        ),
-                                        if (!isClosedFyView && canManageDoctor)
-                                          InkWell(
-                                            onTap: () => _openSettleSheet(
-                                              context,
-                                              d,
-                                              summary,
-                                              creditLeft,
-                                              monthRows: monthRows,
-                                              initialMonth: m.monthKey,
-                                            ),
-                                            borderRadius: BorderRadius.circular(
-                                              6,
-                                            ),
-                                            child: Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 7,
-                                                    vertical: 2,
-                                                  ),
-                                              decoration: BoxDecoration(
-                                                color: AppColors.primarySoft,
-                                                borderRadius:
-                                                    BorderRadius.circular(6),
-                                                border: Border.all(
-                                                  color: AppColors.primary
-                                                      .withValues(alpha: 0.45),
-                                                ),
-                                              ),
-                                              child: const Text(
-                                                'Settle',
-                                                style: TextStyle(
-                                                  fontSize: 10,
-                                                  fontWeight: FontWeight.w800,
-                                                  color: AppColors.primaryDeep,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                      ],
-                                    )
-                                  : Align(
-                                      alignment: Alignment.centerRight,
-                                      child: Text(
-                                        m.pending < -0.01
-                                            ? inr(m.pending)
-                                            : 'Settled',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w800,
-                                          color: m.pending < -0.01
-                                              ? AppColors.violet
-                                              : AppColors.primaryDeep,
-                                        ),
-                                      ),
-                                    ),
-                            ),
-                          ],
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Bill-wise Compensation (${summary.bills.length})',
-                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
-                  ),
-                ),
-                if (summary.bills.length > 1)
-                  InkWell(
-                    onTap: () => setState(() => _reverseBills = !_reverseBills),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceHigh,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppColors.line),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.swap_vert_rounded, size: 14, color: AppColors.primaryDeep),
-                          const SizedBox(width: 4),
-                          Text(
-                            _reverseBills ? 'Oldest first' : 'Newest first',
-                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.primaryDeep),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        if (summary.bills.isEmpty)
+        if (monthRows.isEmpty)
           const SliverToBoxAdapter(
             child: EmptyState(
               icon: Icons.receipt_long_outlined,
-              title: 'No billed orders yet',
+              title: 'No monthly rewards yet',
               message:
-                  'Incentive compensation per bill appears once orders for linked parties are billed. Any given advance will auto-cut from future bills.',
+                  'Monthly incentive rewards appear once orders for linked parties are billed.',
             ),
           )
-        else
+        else ...[
           SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: Container(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.line),
-                  ),
-                  child: Table(
-                    columnWidths: const {
-                      0: FlexColumnWidth(2.1),
-                      1: FlexColumnWidth(1.45),
-                      2: FlexColumnWidth(1.55),
-                      3: FlexColumnWidth(1.7),
-                    },
-                    border: TableBorder.symmetric(
-                      inside: BorderSide(
-                        color: AppColors.line.withValues(alpha: 0.7),
-                        width: 0.8,
-                      ),
-                    ),
-                    defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+            child: SectionHeader('Month-Wise Reward (${monthRows.length})'),
+          ),
+          SliverList.builder(
+            itemCount: monthRows.length,
+            itemBuilder: (_, i) {
+              final m = monthRows[i];
+              final expanded = _expandedIncMonths.contains(m.monthKey);
+              final partyMap = monthPartyProd[m.monthKey] ?? const {};
+              final partiesList = partyMap.values.toList()
+                ..sort((a, b) => a.partyName.compareTo(b.partyName));
+              final monthGrandTotal = r2(
+                partiesList.fold<double>(0, (s, p) => s + p.total),
+              );
+
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: GlassCard(
+                  padding: const EdgeInsets.all(12),
+                  borderColor: expanded ? AppColors.primary.withValues(alpha: 0.45) : null,
+                  onTap: () => setState(() {
+                    if (expanded) {
+                      _expandedIncMonths.remove(m.monthKey);
+                    } else {
+                      _expandedIncMonths.add(m.monthKey);
+                    }
+                  }),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const TableRow(
-                        decoration: BoxDecoration(color: AppColors.primarySoft),
+                      Row(
                         children: [
-                          Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 9,
-                            ),
+                          Icon(
+                            expanded
+                                ? Icons.expand_less_rounded
+                                : Icons.expand_more_rounded,
+                            size: 18,
+                            color: AppColors.primaryDeep,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
                             child: Text(
-                              'Bill / Date',
-                              style: TextStyle(
-                                fontSize: 11.5,
+                              '${m.label} (${m.bills} bills)',
+                              style: const TextStyle(
+                                fontSize: 13.5,
                                 fontWeight: FontWeight.w800,
-                                color: AppColors.primaryDeep,
+                                color: AppColors.text,
                               ),
                             ),
                           ),
-                          Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 9,
-                            ),
-                            child: Text(
-                              'Earned',
-                              textAlign: TextAlign.right,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                                color: AppColors.primaryDeep,
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                'Earned ${inr(m.earned)}',
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.text,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
                               ),
-                            ),
-                          ),
-                          Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 9,
-                            ),
-                            child: Text(
-                              'Adv / Paid',
-                              textAlign: TextAlign.right,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                                color: AppColors.primaryDeep,
+                              Text(
+                                m.pending > 0.01
+                                    ? 'Paid ${inr(m.paid)} · Bal ${inr(m.pending)}'
+                                    : m.pending < -0.01
+                                        ? 'Paid ${inr(m.paid)} · Adv ${inr(m.pending)}'
+                                        : 'Settled (${inr(m.paid)})',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: m.pending > 0.01
+                                      ? AppColors.danger
+                                      : m.pending < -0.01
+                                          ? AppColors.violet
+                                          : AppColors.primaryDeep,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
                               ),
-                            ),
-                          ),
-                          Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 9,
-                            ),
-                            child: Text(
-                              'Balance',
-                              textAlign: TextAlign.right,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                                color: AppColors.primaryDeep,
-                              ),
-                            ),
+                            ],
                           ),
                         ],
                       ),
-                      for (final (idx, b) in (_reverseBills ? summary.bills.reversed.toList() : summary.bills).indexed) ...[
-                        () {
-                          final expanded = _expandedIncBills.contains(
-                            b.order.id,
-                          );
-                          final hasCut = b.advanceCut > 0.01;
-                          final hasPaid = b.settledAmount > 0.01;
-                          final cutPaidParts = <String>[
-                            if (hasCut) 'Adv -${inr(b.advanceCut)}',
-                            if (hasPaid) 'Paid ${inr(b.settledAmount)}',
-                            if (b.returnAdjusted > 0.01)
-                              'Ret -${inr(b.returnAdjusted)}',
-                          ];
-                          void toggleExpand() => setState(() {
-                            if (expanded) {
-                              _expandedIncBills.remove(b.order.id);
-                            } else {
-                              _expandedIncBills.add(b.order.id);
-                            }
-                          });
-                          return TableRow(
-                            decoration: BoxDecoration(
-                              color: expanded
-                                  ? const Color(0xFFF0FDF4)
-                                  : (idx.isEven
-                                        ? Colors.white
-                                        : const Color(0xFFF8FAFC)),
+                      if (expanded && partiesList.isNotEmpty) ...[
+                        const Divider(height: 14),
+                        for (final party in partiesList) ...[
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4, top: 2),
+                            child: Text(
+                              party.partyName,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.primaryDeep,
+                              ),
                             ),
-                            children: [
-                              TableRowInkWell(
-                                onTap: toggleExpand,
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 6,
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Flexible(
-                                            child: GestureDetector(
-                                              onTap: () => context.push(
-                                                '/order/${b.order.id}',
-                                              ),
-                                              child: Text(
-                                                b.order.invoiceNo,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  fontSize: 12,
-                                                  fontWeight: FontWeight.w800,
-                                                  color: AppColors.primaryDeep,
-                                                  decoration:
-                                                      TextDecoration.underline,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                          if (b.isPrevFy) ...[
-                                            const SizedBox(width: 4),
-                                            Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 4,
-                                                    vertical: 1,
-                                                  ),
-                                              decoration: BoxDecoration(
-                                                color: AppColors.warning
-                                                    .withValues(alpha: 0.14),
-                                                borderRadius:
-                                                    BorderRadius.circular(4),
-                                              ),
-                                              child: const Text(
-                                                'Prev FY',
-                                                style: TextStyle(
-                                                  fontSize: 9,
-                                                  fontWeight: FontWeight.w800,
-                                                  color: AppColors.warning,
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                          Text(
-                                            ' · ${fmtDateShort(b.date)}',
-                                            style: const TextStyle(
-                                              fontSize: 10.5,
-                                              color: AppColors.textMuted,
-                                            ),
-                                          ),
-                                          Icon(
-                                            expanded
-                                                ? Icons.expand_less_rounded
-                                                : Icons.expand_more_rounded,
-                                            size: 15,
-                                            color: AppColors.textMuted,
-                                          ),
-                                        ],
-                                      ),
-                                      if (b.order.partyName.isNotEmpty)
-                                        Text(
-                                          '${b.order.partyName} · ${b.effectivePct.toStringAsFixed(1)}%',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 10,
-                                            color: AppColors.textSecondary,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        )
-                                      else
-                                        Text(
-                                          '${b.effectivePct.toStringAsFixed(1)}%',
-                                          style: const TextStyle(
-                                            fontSize: 10,
-                                            color: AppColors.textMuted,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              TableRowInkWell(
-                                onTap: toggleExpand,
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 6,
-                                  ),
-                                  child: Text(
-                                    inr(b.earned),
-                                    textAlign: TextAlign.right,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
-                                      color: b.isReturn
-                                          ? AppColors.danger
-                                          : AppColors.text,
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              TableRowInkWell(
-                                onTap: toggleExpand,
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 6,
-                                  ),
-                                  child: cutPaidParts.isEmpty
-                                      ? const Text(
-                                          '—',
-                                          textAlign: TextAlign.right,
-                                          style: TextStyle(
-                                            fontSize: 11.5,
-                                            color: AppColors.textMuted,
-                                          ),
-                                        )
-                                      : Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.end,
-                                          children: [
-                                            for (final part in cutPaidParts)
-                                              Text(
-                                                part,
-                                                textAlign: TextAlign.right,
-                                                style: TextStyle(
-                                                  fontSize: 10.5,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: part.startsWith('Adv')
-                                                      ? AppColors.violet
-                                                      : AppColors.primaryDeep,
-                                                  fontFeatures: const [
-                                                    FontFeature.tabularFigures(),
-                                                  ],
-                                                ),
-                                              ),
-                                          ],
-                                        ),
-                                ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 6,
-                                ),
-                                child: b.isReturn
-                                    ? const Text(
-                                        'Return',
-                                        textAlign: TextAlign.right,
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w700,
-                                          color: AppColors.danger,
-                                        ),
-                                      )
-                                    : b.isSettled
-                                    ? Align(
-                                        alignment: Alignment.centerRight,
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 6,
-                                            vertical: 3,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: hasCut && !hasPaid
-                                                ? const Color(0xFFF5F3FF)
-                                                : AppColors.primarySoft,
-                                            borderRadius: BorderRadius.circular(
-                                              8,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            hasCut && !hasPaid
-                                                ? 'Adv Cut'
-                                                : 'Settled',
-                                            style: TextStyle(
-                                              fontSize: 10.5,
-                                              fontWeight: FontWeight.w800,
-                                              color: hasCut && !hasPaid
-                                                  ? AppColors.violet
-                                                  : AppColors.primaryDeep,
-                                            ),
-                                          ),
-                                        ),
-                                      )
-                                    : Text(
-                                        inr(b.netPayable),
-                                        textAlign: TextAlign.right,
-                                        style: const TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w900,
-                                          color: AppColors.danger,
-                                          fontFeatures: [
-                                            FontFeature.tabularFigures(),
-                                          ],
-                                        ),
-                                      ),
-                              ),
-                            ],
-                          );
-                        }(),
-                        if (_expandedIncBills.contains(b.order.id))
-                          TableRow(
-                            decoration: const BoxDecoration(
-                              color: Color(0xFFF8FAFC),
-                            ),
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(10, 6, 4, 8),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Sale (Pre-GST): ${inr(b.taxableSales)}',
+                          ),
+                          for (final prod in (party.products.values.toList()
+                            ..sort((a, b) => a.productName.compareTo(b.productName))))
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 2, 0, 2),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      prod.qty > 0
+                                          ? '• ${prod.productName} (${prod.qty})'
+                                          : '• ${prod.productName}',
                                       style: const TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w700,
+                                        fontSize: 12,
                                         color: AppColors.textSecondary,
                                       ),
                                     ),
-                                    for (final pl in b.products)
-                                      Padding(
-                                        padding: const EdgeInsets.only(top: 3),
-                                        child: Text(
-                                          '• ${pl.productName} (${pl.qty})',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 10.5,
-                                            color: AppColors.textMuted,
-                                          ),
-                                        ),
-                                      ),
-                                  ],
+                                  ),
+                                  Text(
+                                    inr(prod.incentive),
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      fontFeatures: [FontFeature.tabularFigures()],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 4, 0, 8),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${party.partyName} Total',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppColors.textMuted,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  inr(party.total),
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w900,
+                                    color: AppColors.primaryDeep,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.primarySoft.withValues(alpha: 0.7),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${m.label} Grand Total',
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w900,
+                                    color: AppColors.primaryDeep,
+                                  ),
                                 ),
                               ),
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(4, 6, 6, 8),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.end,
-                                  children: [
-                                    const Text(
-                                      'Rate%',
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppColors.textSecondary,
-                                      ),
-                                    ),
-                                    for (final pl in b.products)
-                                      Padding(
-                                        padding: const EdgeInsets.only(top: 3),
-                                        child: Text(
-                                          '${pl.pct.toStringAsFixed(1)}%',
-                                          style: const TextStyle(
-                                            fontSize: 10.5,
-                                            color: AppColors.textMuted,
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              const Padding(
-                                padding: EdgeInsets.all(4),
-                                child: SizedBox.shrink(),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(4, 6, 8, 8),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.end,
-                                  children: [
-                                    const Text(
-                                      'Inc.',
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppColors.textSecondary,
-                                      ),
-                                    ),
-                                    for (final pl in b.products)
-                                      Padding(
-                                        padding: const EdgeInsets.only(top: 3),
-                                        child: Text(
-                                          inr(pl.incentive),
-                                          style: const TextStyle(
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w700,
-                                            color: AppColors.primaryDeep,
-                                          ),
-                                        ),
-                                      ),
-                                  ],
+                              Text(
+                                inr(monthGrandTotal),
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w900,
+                                  color: AppColors.primaryDeep,
+                                  fontFeatures: [FontFeature.tabularFigures()],
                                 ),
                               ),
                             ],
                           ),
-                      ],
-                      if (summary.bills.isNotEmpty)
-                        TableRow(
-                          decoration: BoxDecoration(
-                            color: AppColors.primarySoft.withValues(
-                              alpha: 0.65,
-                            ),
-                          ),
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 8,
-                              ),
-                              child: Text(
-                                'Total (${summary.bills.length})',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppColors.primaryDeep,
-                                ),
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 8,
-                              ),
-                              child: Text(
-                                inr(summary.totalEarned),
-                                textAlign: TextAlign.right,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w900,
-                                  color: AppColors.primaryDeep,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 8,
-                              ),
-                              child: Text(
-                                summary.totalAdvanceCut +
-                                            summary.totalSettled <=
-                                        0.01
-                                    ? '—'
-                                    : [
-                                        if (summary.totalAdvanceCut > 0.01)
-                                          'Adv ${inr(summary.totalAdvanceCut)}',
-                                        if (summary.totalSettled > 0.01)
-                                          'Paid ${inr(summary.totalSettled)}',
-                                      ].join(' · '),
-                                textAlign: TextAlign.right,
-                                style: const TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppColors.primaryDeep,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 8,
-                              ),
-                              child: Text(
-                                inr(summary.signedNetPending),
-                                textAlign: TextAlign.right,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w900,
-                                  color: summary.signedNetPending > 0.01
-                                      ? AppColors.danger
-                                      : summary.signedNetPending < -0.01
-                                      ? AppColors.violet
-                                      : AppColors.primaryDeep,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
                         ),
+                      ],
                     ],
                   ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
+        ],
         SliverToBoxAdapter(
           child: SectionHeader(
             'Advance & Settlement History (${visibleSettlements.length})',
@@ -2963,10 +2457,6 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
             itemBuilder: (_, i) {
               final s = visibleSettlements[i];
               final isAdv = s.isAdvance;
-              final canDelete =
-                  !isClosedFyView &&
-                  canManageDoctor &&
-                  (me?.isAdmin == true || (me != null && s.createdBy == me.id));
               return Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                 child: GlassCard(
@@ -3015,36 +2505,15 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                           ],
                         ),
                       ),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text(
-                            inr(s.amount),
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 14,
-                              color: isAdv
-                                  ? AppColors.violet
-                                  : AppColors.primaryDeep,
-                            ),
-                          ),
-                          if (canDelete)
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(
-                                minWidth: 28,
-                                minHeight: 28,
-                              ),
-                              tooltip: 'Delete entry',
-                              icon: const Icon(
-                                Icons.delete_outline_rounded,
-                                size: 17,
-                                color: AppColors.danger,
-                              ),
-                              onPressed: () => _deleteSettlement(context, s),
-                            ),
-                        ],
+                      Text(
+                        inr(s.amount),
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 14,
+                          color: isAdv
+                              ? AppColors.violet
+                              : AppColors.primaryDeep,
+                        ),
                       ),
                     ],
                   ),
@@ -3059,177 +2528,6 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
   String _drTitle(Doctor d) {
     final n = d.name.trim();
     return RegExp(r'^dr\.?\s', caseSensitive: false).hasMatch(n) ? n : 'Dr. $n';
-  }
-
-  Future<void> _openAdvanceSheet(BuildContext context, Doctor d) async {
-    final amt = TextEditingController();
-    final note = TextEditingController();
-    final refNo = TextEditingController();
-    var mode = 'Cash';
-
-    final res =
-        await showModalBottomSheet<
-          ({double amount, String mode, String reference, String note})
-        >(
-          context: context,
-          isScrollControlled: true,
-          builder: (ctx) => StatefulBuilder(
-            builder: (ctx, setS) => SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(
-                20,
-                8,
-                20,
-                MediaQuery.viewInsetsOf(ctx).bottom + 20,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'Give Advance · ${_drTitle(d)}',
-                    style: Theme.of(ctx).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Advance automatically deducts from unsettled & future bill compensations.',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: AppColors.textMuted,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  AppField(
-                    label: 'Advance amount',
-                    controller: amt,
-                    icon: Icons.currency_rupee_rounded,
-                    keyboard: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
-                  ),
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'Cash', label: Text('Cash')),
-                      ButtonSegment(value: 'UPI', label: Text('UPI')),
-                      ButtonSegment(value: 'Bank', label: Text('Bank')),
-                    ],
-                    selected: {mode},
-                    onSelectionChanged: (s) => setS(() => mode = s.first),
-                  ),
-                  const SizedBox(height: 12),
-                  AppField(
-                    label: 'Reference (optional)',
-                    controller: refNo,
-                    icon: Icons.tag_rounded,
-                  ),
-                  AppField(
-                    label: 'Note (optional)',
-                    controller: note,
-                    icon: Icons.notes_rounded,
-                  ),
-                  const SizedBox(height: 12),
-                  GradientButton(
-                    label: 'Record Advance',
-                    icon: Icons.payments_outlined,
-                    onPressed: () {
-                      final v = double.tryParse(amt.text.trim()) ?? 0;
-                      if (v <= 0) {
-                        toast(ctx, 'Enter a valid advance amount', error: true);
-                        return;
-                      }
-                      Navigator.pop(ctx, (
-                        amount: v,
-                        mode: mode,
-                        reference: refNo.text.trim(),
-                        note: note.text.trim(),
-                      ));
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-
-    if (res == null) return;
-    try {
-      await ref
-          .read(repoProvider)
-          .recordDoctorSettlement(
-            doctorId: d.id,
-            type: 'advance',
-            amount: res.amount,
-            mode: res.mode,
-            reference: res.reference,
-            note: res.note,
-          );
-      if (context.mounted)
-        toast(context, 'Advance ${inr(res.amount)} recorded');
-    } catch (e) {
-      if (context.mounted) toast(context, friendlyError(e), error: true);
-    }
-  }
-
-  Future<void> _openSettleSheet(
-    BuildContext context,
-    Doctor d,
-    DoctorIncentiveSummary summary,
-    double creditLeft, {
-    List<MonthRewardSummary> monthRows = const [],
-    String? initialMonth,
-  }) async {
-    final settledAmt = await Navigator.of(context).push<double>(
-      MaterialPageRoute<double>(
-        builder: (_) => SettleIncentiveScreen(
-          doctor: d,
-          pendingBills: summary.bills,
-          netPayable: summary.signedNetPending,
-          totalEarned: summary.totalEarned,
-          totalAdvanceCut: summary.totalAdvanceCut,
-          remainingAdvance: creditLeft,
-          totalSettled: summary.totalSettled,
-          monthRows: monthRows,
-          initialMonth: initialMonth,
-        ),
-      ),
-    );
-    if (settledAmt != null && context.mounted) {
-      toast(context, 'Settled ${inr(settledAmt)}');
-    }
-  }
-
-  Future<void> _deleteSettlement(
-    BuildContext context,
-    DoctorSettlement s,
-  ) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Delete ${s.isAdvance ? 'advance' : 'settlement'}?'),
-        content: Text(
-          'Remove ${inr(s.amount)} recorded on ${fmtDateShort(s.date)}?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: AppColors.danger),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    try {
-      await ref.read(repoProvider).deleteDoctorSettlement(s.id);
-      if (context.mounted) toast(context, 'Entry deleted');
-    } catch (e) {
-      if (context.mounted) toast(context, friendlyError(e), error: true);
-    }
   }
 }
 
@@ -3436,46 +2734,41 @@ String buildDoctorProductWhatsAppMessage({
       ? doctor.name
       : 'Dr. ${doctor.name}';
   final buf = StringBuffer()
-    ..writeln('Namaste $docLabel,')
+    ..writeln('🙏 Namaste $docLabel,')
     ..writeln()
-    ..writeln(
-      'Product reminder${mrName.trim().isNotEmpty ? ' from ${mrName.trim()}' : ''}:',
-    );
+    ..writeln('🌟 Greetings from Mediport Pharma Pvt. Ltd.')
+    ..writeln('📌 PRODUCT REMINDER')
+    ..writeln('A gentle reminder of our products for your kind consideration:')
+    ..writeln();
   if (note.trim().isNotEmpty) {
     buf
       ..writeln(note.trim())
       ..writeln();
-  } else {
-    buf.writeln();
   }
 
-  final prescribed = selected.where((e) => e.isPrescribed).toList();
-  final other = selected.where((e) => !e.isPrescribed).toList();
-  var idx = 1;
+  final ordered = [
+    ...selected.where((e) => e.isPrescribed),
+    ...selected.where((e) => !e.isPrescribed),
+  ];
 
-  void writeGroup(String title, List<DoctorReminderProduct> items) {
-    if (items.isEmpty) return;
-    buf.writeln('*$title*');
-    for (final e in items) {
-      final p = e.product;
-      final pack = p.packing.trim().isNotEmpty ? ' (${p.packing.trim()})' : '';
-      buf.writeln('${idx++}. *${p.name}*$pack');
-      if (p.drugName.trim().isNotEmpty) {
-        buf.writeln('   Contents: ${p.drugName.trim()}');
-      } else if (p.company.trim().isNotEmpty) {
-        buf.writeln('   Company: ${p.company.trim()}');
-      }
+  for (var i = 0; i < ordered.length; i++) {
+    final p = ordered[i].product;
+    final pack = p.packing.trim().isNotEmpty ? ' (${p.packing.trim()})' : '';
+    buf.writeln('${i + 1}. ${p.name}$pack');
+    final sub = p.drugName.trim().isNotEmpty ? p.drugName.trim() : p.company.trim();
+    if (sub.isNotEmpty) {
+      buf.writeln('•  $sub');
     }
     buf.writeln();
   }
 
-  writeGroup('Prescribed Products', prescribed);
-  writeGroup(
-    prescribed.isNotEmpty ? 'Other Available Products' : 'Selected Products',
-    other,
-  );
-
-  buf.write('Please share your requirement or order. Thank you!');
+  buf
+    ..writeln('🤝 We sincerely appreciate your valuable support and trust.')
+    ..writeln()
+    ..writeln('Thank you for your time, Doctor!')
+    ..writeln()
+    ..writeln('Warm Regards,')
+    ..write('Team Mediport Pharma Pvt. Ltd.');
   return buf.toString().trim();
 }
 
@@ -3802,6 +3095,16 @@ class _DoctorProductReminderSheetState
                         },
                         icon: const Icon(Icons.copy_rounded, size: 20),
                       ),
+                    if (msg.isNotEmpty)
+                      IconButton(
+                        tooltip: 'Share message',
+                        onPressed: () async {
+                          await SharePlus.instance.share(
+                            ShareParams(text: msg),
+                          );
+                        },
+                        icon: const Icon(Icons.share_rounded, size: 20),
+                      ),
                     Expanded(
                       child: FilledButton.icon(
                         style: FilledButton.styleFrom(
@@ -3811,6 +3114,20 @@ class _DoctorProductReminderSheetState
                         onPressed: selectedItems.isEmpty
                             ? null
                             : () async {
+                                if (!kIsWeb) {
+                                  final native = whatsappNativeUri(
+                                    msg,
+                                    mobile: widget.doctor.mobile,
+                                  );
+                                  try {
+                                    if (await launchUrl(
+                                      native,
+                                      mode: LaunchMode.externalApplication,
+                                    )) {
+                                      return;
+                                    }
+                                  } catch (_) {}
+                                }
                                 final uri = whatsappUri(
                                   msg,
                                   mobile: widget.doctor.mobile,

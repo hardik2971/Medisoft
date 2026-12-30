@@ -30,7 +30,9 @@ class OrdersScreen extends ConsumerStatefulWidget {
 }
 
 class _OrdersScreenState extends ConsumerState<OrdersScreen> {
-  DateTime _from = DateTime(DateTime.now().year, DateTime.now().month, 1);
+  late DateTime _from = widget.mode == OrdersViewMode.orders
+      ? DateTime.now()
+      : DateTime(DateTime.now().year, DateTime.now().month, 1);
   DateTime _to = DateTime.now();
   OrderStatus? _status;
   String? _mrId;
