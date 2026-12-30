@@ -918,4 +918,32 @@ class Repo {
       });
     } catch (_) {}
   }
+
+  Future<void> editChatMessage({
+    required String chatId,
+    required String messageId,
+    required String text,
+    bool isLatest = false,
+  }) async {
+    final clean = text.trim();
+    final msgRef = db.collection('chats').doc(chatId).collection('messages').doc(messageId);
+    await msgRef.update({
+      'text': clean,
+      'editedAt': FieldValue.serverTimestamp(),
+    });
+    if (isLatest && clean.isNotEmpty) {
+      await db.collection('chats').doc(chatId).update({'lastMessage': clean});
+    }
+  }
+
+  Future<void> deleteChatGroup(String chatId) async {
+    final chatRef = db.collection('chats').doc(chatId);
+    final msgsSnap = await chatRef.collection('messages').limit(300).get();
+    final batch = db.batch();
+    for (final d in msgsSnap.docs) {
+      batch.delete(d.reference);
+    }
+    batch.delete(chatRef);
+    await batch.commit();
+  }
 }

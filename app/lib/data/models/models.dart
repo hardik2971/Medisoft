@@ -2323,6 +2323,7 @@ class ChatMessage {
   final String senderName;
   final String senderRole;
   final DateTime createdAt;
+  final DateTime? editedAt;
 
   const ChatMessage({
     required this.id,
@@ -2335,10 +2336,12 @@ class ChatMessage {
     required this.senderName,
     this.senderRole = '',
     required this.createdAt,
+    this.editedAt,
   });
 
   bool get isImage => type == 'image' && attachmentData.isNotEmpty;
   bool get isPdf => type == 'pdf' && attachmentData.isNotEmpty;
+  bool get isEdited => editedAt != null;
 
   factory ChatMessage.fromDoc(DocumentSnapshot d) {
     final m = (d.data() as Map<String, dynamic>?) ?? {};
@@ -2354,6 +2357,7 @@ class ChatMessage {
       senderName: _s(m['senderName']),
       senderRole: _s(m['senderRole']),
       createdAt: _ts(m['createdAt']) ?? DateTime.now(),
+      editedAt: _ts(m['editedAt']),
     );
   }
 }

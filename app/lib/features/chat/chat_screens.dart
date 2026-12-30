@@ -690,8 +690,86 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (ctx) => _GroupMembersSheet(chat: chat, me: me, allUsers: allUsers, canManage: canManage),
+      builder: (ctx) => _GroupMembersSheet(
+        chat: chat,
+        me: me,
+        allUsers: allUsers,
+        canManage: canManage,
+        onDeleted: () {
+          if (mounted) Navigator.of(context).maybePop();
+        },
+      ),
     );
+  }
+
+  Future<void> _confirmAndDeleteGroup(BuildContext context, ChatThread chat) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete group?'),
+        content: Text('Delete "${chat.name}" and all its messages? This cannot be undone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await ref.read(repoProvider).deleteChatGroup(chat.id);
+      if (context.mounted) {
+        toast(context, 'Group deleted');
+        Navigator.of(context).maybePop();
+      }
+    } catch (e) {
+      if (context.mounted) toast(context, friendlyError(e), error: true);
+    }
+  }
+
+  Future<void> _editMessageDialog(ChatMessage m, {required bool isLatest}) async {
+    final ctrl = TextEditingController(text: m.text);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit message'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          minLines: 1,
+          maxLines: 5,
+          decoration: const InputDecoration(hintText: 'Message text…'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              final next = ctrl.text.trim();
+              if (!m.isImage && !m.isPdf && next.isEmpty) {
+                toast(ctx, 'Message cannot be empty', error: true);
+                return;
+              }
+              Navigator.pop(ctx, next);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (updated == null || updated == m.text.trim()) return;
+    try {
+      await ref.read(repoProvider).editChatMessage(
+            chatId: widget.chatId,
+            messageId: m.id,
+            text: updated,
+            isLatest: isLatest,
+          );
+    } catch (e) {
+      if (mounted) toast(context, friendlyError(e), error: true);
+    }
   }
 
   @override
@@ -730,12 +808,19 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
           ],
         ),
         actions: [
-          if (chat != null && chat.isGroup && me != null)
+          if (chat != null && chat.isGroup && me != null) ...[
             IconButton(
               tooltip: 'Group members',
               icon: const Icon(Icons.groups_rounded),
               onPressed: () => _openGroupInfo(context, chat, me, allUsers),
             ),
+            if (me.isAdmin || chat.createdBy == me.id)
+              IconButton(
+                tooltip: 'Delete group',
+                icon: const Icon(Icons.delete_outline_rounded, color: AppColors.danger),
+                onPressed: () => _confirmAndDeleteGroup(context, chat),
+              ),
+          ],
         ],
       ),
       body: Column(
@@ -896,12 +981,28 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
                                       ),
                                     ),
                                   const SizedBox(height: 3),
-                                  Text(
-                                    '${fmtDateShort(m.createdAt)}, ${fmtTime(m.createdAt)}',
-                                    style: TextStyle(
-                                      fontSize: 9.5,
-                                      color: isMine ? Colors.white70 : AppColors.textMuted,
-                                    ),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        '${fmtDateShort(m.createdAt)}, ${fmtTime(m.createdAt)}${m.isEdited ? ' · edited' : ''}',
+                                        style: TextStyle(
+                                          fontSize: 9.5,
+                                          color: isMine ? Colors.white70 : AppColors.textMuted,
+                                        ),
+                                      ),
+                                      if (isMine) ...[
+                                        const SizedBox(width: 6),
+                                        InkWell(
+                                          onTap: () => _editMessageDialog(m, isLatest: i == 0),
+                                          borderRadius: BorderRadius.circular(4),
+                                          child: const Padding(
+                                            padding: EdgeInsets.all(2),
+                                            child: Icon(Icons.edit_outlined, size: 13, color: Colors.white70),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
                                   ),
                                 ],
                               ),
@@ -974,11 +1075,13 @@ class _GroupMembersSheet extends ConsumerStatefulWidget {
     required this.me,
     required this.allUsers,
     required this.canManage,
+    this.onDeleted,
   });
   final ChatThread chat;
   final AppUser me;
   final List<AppUser> allUsers;
   final bool canManage;
+  final VoidCallback? onDeleted;
 
   @override
   ConsumerState<_GroupMembersSheet> createState() => _GroupMembersSheetState();
@@ -1068,10 +1171,60 @@ class _GroupMembersSheetState extends ConsumerState<_GroupMembersSheet> {
               ),
               if (widget.canManage) ...[
                 const SizedBox(height: 8),
-                GradientButton(
-                  label: _saving ? 'Saving…' : 'Save Changes',
-                  icon: Icons.save_rounded,
-                  onPressed: _saving ? null : _save,
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 46),
+                          foregroundColor: AppColors.danger,
+                          side: const BorderSide(color: AppColors.danger),
+                        ),
+                        onPressed: _saving
+                            ? null
+                            : () async {
+                                final ok = await showDialog<bool>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    title: const Text('Delete group?'),
+                                    content: Text('Delete "${widget.chat.name}" and all its messages?'),
+                                    actions: [
+                                      TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                                      FilledButton(
+                                        style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+                                        onPressed: () => Navigator.pop(ctx, true),
+                                        child: const Text('Delete'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (ok != true) return;
+                                setState(() => _saving = true);
+                                try {
+                                  await ref.read(repoProvider).deleteChatGroup(widget.chat.id);
+                                  if (mounted) {
+                                    toast(context, 'Group deleted');
+                                    Navigator.pop(context);
+                                    widget.onDeleted?.call();
+                                  }
+                                } catch (e) {
+                                  if (mounted) toast(context, friendlyError(e), error: true);
+                                  if (mounted) setState(() => _saving = false);
+                                }
+                              },
+                        icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                        label: const Text('Delete Group', style: TextStyle(fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: GradientButton(
+                        label: _saving ? 'Saving…' : 'Save Changes',
+                        icon: Icons.save_rounded,
+                        onPressed: _saving ? null : _save,
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ],

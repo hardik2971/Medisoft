@@ -100,6 +100,16 @@ void main() {
       senderName: 'Admin',
       createdAt: DateTime(2026, 12, 30, 15, 0),
     );
+    final ownMsg = ChatMessage(
+      id: 'm-2',
+      type: 'text',
+      text: 'Updated stock list',
+      senderId: 'u1',
+      senderName: 'Manish',
+      createdAt: DateTime(2026, 12, 30, 15, 5),
+      editedAt: DateTime(2026, 12, 30, 15, 6),
+    );
+    expect(ownMsg.isEdited, isTrue);
 
     await tester.pumpWidget(
       ProviderScope(
@@ -107,7 +117,7 @@ void main() {
           currentUserProvider.overrideWith((_) => Stream.value(me)),
           usersProvider.overrideWith((_) => Stream.value(const [me])),
           chatThreadProvider('g-1').overrideWith((_) => Stream.value(chat)),
-          chatMessagesProvider('g-1').overrideWith((_) => Stream.value([pdfMsg])),
+          chatMessagesProvider('g-1').overrideWith((_) => Stream.value([ownMsg, pdfMsg])),
         ],
         child: MaterialApp(theme: AppTheme.light, home: const ChatRoomScreen(chatId: 'g-1')),
       ),
@@ -117,6 +127,8 @@ void main() {
 
     expect(find.text('RateCard.pdf'), findsOneWidget);
     expect(find.text('Price list attached'), findsOneWidget);
+    expect(find.textContaining('edited'), findsOneWidget);
+    expect(find.byIcon(Icons.edit_outlined), findsOneWidget);
     expect(find.byTooltip('Attach Image or PDF'), findsOneWidget);
   });
 }

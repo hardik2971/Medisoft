@@ -4,7 +4,9 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   increment,
+  limit,
   limitToLast,
   onSnapshot,
   orderBy,
@@ -15,7 +17,7 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
-import { ArrowLeft, Check, Download, FileText, Image as ImageIcon, MessageSquare, Paperclip, Plus, Search, Send, Users, X } from "lucide-react";
+import { ArrowLeft, Check, Download, FileText, Image as ImageIcon, MessageSquare, Paperclip, Pencil, Plus, Search, Send, Trash2, Users, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "../auth";
@@ -51,6 +53,7 @@ interface ChatMsg extends Doc {
   senderName: string;
   senderRole?: string;
   createdAt?: any;
+  editedAt?: any;
 }
 
 const dmIdFor = (a: string, b: string) => {
@@ -148,6 +151,7 @@ export default function Chat() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [groupModal, setGroupModal] = useState<{ mode: "create" | "edit"; chat?: ChatDoc } | null>(null);
   const [previewImg, setPreviewImg] = useState<{ src: string; name: string } | null>(null);
+  const [editingMsg, setEditingMsg] = useState<{ id: string; text: string; isLatest: boolean } | null>(null);
 
   const endRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -368,6 +372,46 @@ export default function Chat() {
     }
   };
 
+  const saveEditedMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMsg || !activeId || !myUid) return;
+    const clean = editingMsg.text.trim();
+    const targetMsg = messages.find((x) => x.id === editingMsg.id);
+    if (!targetMsg) return;
+    if (!targetMsg.attachmentData && !clean) {
+      setToastMsg("Message cannot be empty.");
+      return;
+    }
+    try {
+      await updateDoc(doc(db, "chats", activeId, "messages", editingMsg.id), {
+        text: clean,
+        editedAt: serverTimestamp(),
+      });
+      if (editingMsg.isLatest && clean) {
+        await updateDoc(doc(db, "chats", activeId), { lastMessage: clean });
+      }
+      setEditingMsg(null);
+      setToastMsg("Message updated ✓");
+    } catch (err: unknown) {
+      setToastMsg(String((err as { message?: string })?.message ?? err));
+    }
+  };
+
+  const deleteGroup = async (chat: ChatDoc) => {
+    if (!window.confirm(`Delete group "${chatTitle(chat, myUid)}" and all its messages?`)) return;
+    try {
+      const msgsSnap = await getDocs(query(collection(db, "chats", chat.id, "messages"), limit(300)));
+      const batch = writeBatch(db);
+      msgsSnap.forEach((d) => batch.delete(d.ref));
+      batch.delete(doc(db, "chats", chat.id));
+      await batch.commit();
+      if (activeId === chat.id) setActiveId("");
+      setToastMsg("Group deleted ✓");
+    } catch (err: unknown) {
+      setToastMsg(String((err as { message?: string })?.message ?? err));
+    }
+  };
+
   const salesmenCount = teammates.filter((u) => u.role === "mr").length;
 
   return (
@@ -552,13 +596,25 @@ export default function Chat() {
                 </div>
               </div>
               {activeChat.type === "group" && (
-                <button
-                  type="button"
-                  onClick={() => setGroupModal({ mode: "edit", chat: activeChat })}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                >
-                  <Users className="size-3.5" /> Members ({(activeChat.memberIds ?? []).length})
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setGroupModal({ mode: "edit", chat: activeChat })}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Users className="size-3.5" /> Members ({(activeChat.memberIds ?? []).length})
+                  </button>
+                  {(myRole === "admin" || myRole === "superadmin" || activeChat.createdBy === myUid) && (
+                    <button
+                      type="button"
+                      onClick={() => deleteGroup(activeChat)}
+                      title="Delete group"
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                    >
+                      <Trash2 className="size-3.5" /> Delete
+                    </button>
+                  )}
+                </div>
               )}
             </div>
 
@@ -566,10 +622,11 @@ export default function Chat() {
               {messages.length === 0 ? (
                 <div className="py-16 text-center text-xs text-muted">No messages yet. Say hello!</div>
               ) : (
-                messages.map((m) => {
+                messages.map((m, idx) => {
                   const mine = m.senderId === myUid;
+                  const isEditingThis = editingMsg?.id === m.id;
                   return (
-                    <div key={m.id} className={clsx("flex flex-col", mine ? "items-end" : "items-start")}>
+                    <div key={m.id} className={clsx("group flex flex-col", mine ? "items-end" : "items-start")}>
                       <div
                         className={clsx(
                           "max-w-[75%] rounded-2xl px-3.5 py-2 text-[13px] shadow-xs",
@@ -624,9 +681,48 @@ export default function Chat() {
                             </button>
                           </div>
                         )}
-                        {m.text && <div className="whitespace-pre-wrap break-words leading-relaxed">{m.text}</div>}
-                        <div className={clsx("mt-1 text-[9.5px]", mine ? "text-right text-emerald-100" : "text-slate-400")}>
-                          {fmtMsgStamp(m.createdAt)}
+                        {isEditingThis ? (
+                          <form onSubmit={saveEditedMessage} className="mt-1 space-y-1.5">
+                            <input
+                              value={editingMsg.text}
+                              onChange={(e) => setEditingMsg({ ...editingMsg, text: e.target.value })}
+                              autoFocus
+                              className="w-full rounded-lg bg-white px-2.5 py-1 text-xs text-ink outline-none"
+                            />
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setEditingMsg(null)}
+                                className="rounded bg-white/20 px-2 py-0.5 text-[10.5px] font-bold text-white hover:bg-white/30"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="submit"
+                                className="rounded bg-white px-2 py-0.5 text-[10.5px] font-bold text-emerald-700 hover:bg-emerald-50"
+                              >
+                                Save
+                              </button>
+                            </div>
+                          </form>
+                        ) : (
+                          m.text && <div className="whitespace-pre-wrap break-words leading-relaxed">{m.text}</div>
+                        )}
+                        <div className={clsx("mt-1 flex items-center gap-2 text-[9.5px]", mine ? "justify-end text-emerald-100" : "text-slate-400")}>
+                          <span>
+                            {fmtMsgStamp(m.createdAt)}
+                            {m.editedAt ? " · edited" : ""}
+                          </span>
+                          {mine && !isEditingThis && (
+                            <button
+                              type="button"
+                              title="Edit message"
+                              onClick={() => setEditingMsg({ id: m.id, text: m.text || "", isLatest: idx === messages.length - 1 })}
+                              className="rounded p-0.5 text-emerald-100/90 hover:bg-white/20 hover:text-white"
+                            >
+                              <Pencil className="size-3" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>

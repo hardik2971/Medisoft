@@ -174,11 +174,15 @@ service cloud.firestore {
         && request.resource.data.type in ['dm', 'group']
         && request.resource.data.createdBy == request.auth.uid;
       allow update: if active() && request.auth.uid in resource.data.memberIds;
-      allow delete: if false;
+      allow delete: if isAdmin()
+        || (active() && resource.data.type == 'group' && resource.data.createdBy == request.auth.uid && request.auth.uid in resource.data.memberIds);
 
       match /messages/{msgId} {
+        function chatDoc() {
+          return get(/databases/$(database)/documents/chats/$(chatId)).data;
+        }
         function chatMember() {
-          return active() && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberIds;
+          return active() && request.auth.uid in chatDoc().memberIds;
         }
         allow read: if chatMember();
         allow create: if chatMember()
@@ -194,7 +198,15 @@ service cloud.firestore {
               && request.resource.data.attachmentData.size() <= 960000
             )
           );
-        allow update, delete: if false;
+        allow update: if chatMember()
+          && resource.data.senderId == request.auth.uid
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt'])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() <= 4000
+          && (resource.data.keys().hasAny(['attachmentData']) || request.resource.data.text.size() > 0);
+        allow delete: if isAdmin()
+          || (chatMember() && (resource.data.senderId == request.auth.uid || (chatDoc().type == 'group' && chatDoc().createdBy == request.auth.uid)));
       }
     }
 
