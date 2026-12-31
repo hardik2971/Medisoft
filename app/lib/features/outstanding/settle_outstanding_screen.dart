@@ -561,6 +561,7 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
     final me = ref.watch(currentUserProvider).valueOrNull;
     final sc = ref.watch(saleControlsProvider).valueOrNull;
     final scope = ref.watch(scopeMrIdProvider);
+    ref.watch(usersProvider);
     final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
     final seeAllOs = sc?.canViewAllOutstanding(me) ?? (scope == null);
 
@@ -661,7 +662,7 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
                 final reqAmt = _effectiveCashAmount > 0.005 ? _effectiveCashAmount : (p.outstanding > 0 ? p.outstanding : 0.0);
                 showRequestMrCollectionDialog(context, ref, p, amount: reqAmt, billAllocations: allocs);
               },
-              icon: const Icon(Icons.send_to_mobile_rounded, size: 17),
+              icon: const Icon(Icons.send_rounded, size: 17),
               label: const Text('Request MR', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
             ),
           if (p != null)
@@ -1453,21 +1454,11 @@ Future<bool> showRequestMrCollectionDialog(
   double? amount,
   List<Map<String, dynamic>>? billAllocations,
 }) async {
-  final me = ref.read(currentUserProvider).valueOrNull;
-  final users = ref.read(usersProvider).valueOrNull ?? const <AppUser>[];
-  final mrCandidates = users
-      .where((u) => u.active && u.id != me?.id && u.role == UserRole.mr)
-      .toList()
-    ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-  final candidates = mrCandidates.isNotEmpty
-      ? mrCandidates
-      : (users.where((u) => u.active && u.id != me?.id).toList()
-        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase())));
-
   final initAmt = (amount != null && amount > 0) ? amount : (party.outstanding > 0 ? party.outstanding : 0.0);
   final amtCtrl = TextEditingController(text: initAmt > 0 ? (initAmt == initAmt.roundToDouble() ? '${initAmt.toInt()}' : initAmt.toStringAsFixed(2)) : '');
   final noteCtrl = TextEditingController();
-  AppUser? pickedMr = candidates.where((u) => u.id == party.mrId).firstOrNull ?? candidates.firstOrNull;
+  String? pickedMrId;
+  String? pickedMrName;
   bool sending = false;
 
   final ok = await showModalBottomSheet<bool>(
@@ -1475,105 +1466,152 @@ Future<bool> showRequestMrCollectionDialog(
     isScrollControlled: true,
     showDragHandle: true,
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setSt) => Padding(
-        padding: EdgeInsets.fromLTRB(20, 4, 20, MediaQuery.viewInsetsOf(ctx).bottom + 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('Send Payment Collection Request', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 4),
-            Text(
-              '${party.name} · Outstanding ${inr(party.outstanding)}',
-              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.textMuted),
-            ),
-            const SizedBox(height: 14),
-            if (candidates.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 12),
-                child: Text('No other active salesmen found.', style: TextStyle(color: AppColors.danger, fontWeight: FontWeight.w600)),
-              )
-            else ...[
-              DropdownButtonFormField<String>(
-                initialValue: pickedMr?.id,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Request Salesman (MR) *',
-                  prefixIcon: Icon(Icons.badge_outlined, size: 20),
-                ),
-                items: [
-                  for (final u in candidates)
-                    DropdownMenuItem(value: u.id, child: Text('${u.name}${u.areaIds.isEmpty ? '' : ''}')),
-                ],
-                onChanged: (id) => setSt(() => pickedMr = candidates.where((u) => u.id == id).firstOrNull),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: amtCtrl,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                  labelText: 'Collection amount (₹) *',
-                  prefixIcon: Icon(Icons.currency_rupee_rounded, size: 20),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: noteCtrl,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(
-                  labelText: 'Note for MR / Admin (optional)',
-                  hintText: 'e.g. Collect cheque on visit',
-                  prefixIcon: Icon(Icons.notes_rounded, size: 20),
-                ),
-              ),
-              if (billAllocations != null && billAllocations.isNotEmpty) ...[
-                const SizedBox(height: 10),
+      builder: (ctx, setSt) => Consumer(
+        builder: (ctx, modalRef, _) {
+          final me = modalRef.watch(currentUserProvider).valueOrNull;
+          final usersAsync = modalRef.watch(usersProvider);
+          final users = usersAsync.valueOrNull ?? const <AppUser>[];
+          final mrCandidates = users
+              .where((u) => u.active && u.id != me?.id && u.role == UserRole.mr)
+              .toList()
+            ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+          final candidates = mrCandidates.isNotEmpty
+              ? mrCandidates
+              : (users.where((u) => u.active && u.id != me?.id).toList()
+                ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase())));
+
+          final selectedMr = (pickedMrId != null ? candidates.where((u) => u.id == pickedMrId).firstOrNull : null)
+              ?? candidates.where((u) => u.id == party.mrId).firstOrNull
+              ?? candidates.firstOrNull;
+          if (selectedMr != null) {
+            pickedMrId = selectedMr.id;
+            pickedMrName = selectedMr.name;
+          }
+
+          return Padding(
+            padding: EdgeInsets.fromLTRB(20, 4, 20, MediaQuery.viewInsetsOf(ctx).bottom + 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('Send Payment Collection Request', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 4),
                 Text(
-                  'Selected bills: ${billAllocations.map((b) => '${b['billNo']} (${inr((b['amount'] as num).toDouble())})').join(', ')}',
-                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.primaryDeep),
+                  '${party.name} · Outstanding ${inr(party.outstanding)}',
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.textMuted),
                 ),
+                const SizedBox(height: 14),
+                if (usersAsync.isLoading && users.isEmpty) ...[
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        LinearProgressIndicator(minHeight: 2),
+                        SizedBox(height: 8),
+                        Text('Loading salesmen…', style: TextStyle(fontSize: 12.5, color: AppColors.textMuted, fontWeight: FontWeight.w600)),
+                      ],
+                    ),
+                  ),
+                ] else if (usersAsync.hasError && users.isEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(friendlyError(usersAsync.error!), style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w600)),
+                  ),
+                ] else if (candidates.isEmpty) ...[
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Text('No other active salesmen found.', style: TextStyle(color: AppColors.danger, fontWeight: FontWeight.w600)),
+                  ),
+                ] else ...[
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedMr?.id,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Request Salesman (MR) *',
+                      prefixIcon: Icon(Icons.badge_outlined, size: 20),
+                    ),
+                    items: [
+                      for (final u in candidates)
+                        DropdownMenuItem(value: u.id, child: Text(u.name)),
+                    ],
+                    onChanged: (id) {
+                      final u = candidates.where((x) => x.id == id).firstOrNull;
+                      setSt(() {
+                        pickedMrId = u?.id;
+                        pickedMrName = u?.name;
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: amtCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Collection amount (₹) *',
+                      prefixIcon: Icon(Icons.currency_rupee_rounded, size: 20),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: noteCtrl,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: const InputDecoration(
+                      labelText: 'Note for MR / Admin (optional)',
+                      hintText: 'e.g. Collect cheque on visit',
+                      prefixIcon: Icon(Icons.notes_rounded, size: 20),
+                    ),
+                  ),
+                  if (billAllocations != null && billAllocations.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      'Selected bills: ${billAllocations.map((b) => '${b['billNo']} (${inr((b['amount'] as num).toDouble())})').join(', ')}',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.primaryDeep),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  GradientButton(
+                    label: sending ? 'Sending…' : 'Send Request',
+                    icon: Icons.send_rounded,
+                    loading: sending,
+                    onPressed: sending || selectedMr == null
+                        ? null
+                        : () async {
+                            final amt = double.tryParse(amtCtrl.text.trim()) ?? 0;
+                            if (amt <= 0) {
+                              toast(ctx, 'Enter a valid amount greater than 0', error: true);
+                              return;
+                            }
+                            setSt(() => sending = true);
+                            try {
+                              await modalRef.read(repoProvider).createPaymentCollectionRequest(
+                                    partyId: party.id,
+                                    toMrId: selectedMr.id,
+                                    amount: amt,
+                                    billAllocations: billAllocations,
+                                    note: noteCtrl.text.trim(),
+                                  );
+                              if (ctx.mounted) Navigator.pop(ctx, true);
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                toast(ctx, friendlyError(e), error: true);
+                                setSt(() => sending = false);
+                              }
+                            }
+                          },
+                  ),
+                ],
               ],
-              const SizedBox(height: 16),
-              GradientButton(
-                label: sending ? 'Sending…' : 'Send Request',
-                icon: Icons.send_rounded,
-                loading: sending,
-                onPressed: sending || pickedMr == null
-                    ? null
-                    : () async {
-                        final amt = double.tryParse(amtCtrl.text.trim()) ?? 0;
-                        if (amt <= 0) {
-                          toast(ctx, 'Enter a valid amount greater than 0', error: true);
-                          return;
-                        }
-                        setSt(() => sending = true);
-                        try {
-                          await ref.read(repoProvider).createPaymentCollectionRequest(
-                                partyId: party.id,
-                                toMrId: pickedMr!.id,
-                                amount: amt,
-                                billAllocations: billAllocations,
-                                note: noteCtrl.text.trim(),
-                              );
-                          if (ctx.mounted) Navigator.pop(ctx, true);
-                        } catch (e) {
-                          if (ctx.mounted) {
-                            toast(ctx, friendlyError(e), error: true);
-                            setSt(() => sending = false);
-                          }
-                        }
-                      },
-              ),
-            ],
-          ],
-        ),
+            ),
+          );
+        },
       ),
     ),
   );
   amtCtrl.dispose();
   noteCtrl.dispose();
-  if (ok == true && context.mounted && pickedMr != null) {
-    toast(context, 'Collection request sent to ${pickedMr!.name}');
+  if (ok == true && context.mounted && pickedMrName != null) {
+    toast(context, 'Collection request sent to $pickedMrName');
   }
   return ok == true;
 }

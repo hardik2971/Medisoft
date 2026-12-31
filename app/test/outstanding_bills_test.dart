@@ -407,5 +407,12 @@ void main() {
     expect(find.text('Payment request pending'), findsOneWidget);
     expect(find.text('Request MR'), findsOneWidget);
     expect(find.textContaining('Awaiting MR collection'), findsOneWidget);
+
+    await tester.tap(find.text('Request MR'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Send Payment Collection Request'), findsOneWidget);
+    expect(find.text('Manish'), findsOneWidget);
+    expect(find.text('Send Request'), findsOneWidget);
   });
 }

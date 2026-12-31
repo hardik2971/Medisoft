@@ -32,6 +32,7 @@ class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
   Widget build(BuildContext context) {
     final me = ref.watch(currentUserProvider).valueOrNull;
     final parties = ref.watch(partiesProvider);
+    ref.watch(usersProvider);
     final pendingIds = ref.watch(pendingRequestPartyIdsProvider);
     final sc = ref.watch(saleControlsProvider).valueOrNull;
     final scope = ref.watch(scopeMrIdProvider);
@@ -439,7 +440,7 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                             child: const Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(Icons.send_to_mobile_rounded, size: 12, color: Color(0xFFB45309)),
+                                Icon(Icons.send_rounded, size: 12, color: Color(0xFFB45309)),
                                 SizedBox(width: 4),
                                 Text('Request MR', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF92400E))),
                               ],
