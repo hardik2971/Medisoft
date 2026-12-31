@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -14,7 +15,7 @@ import '../../data/models/models.dart';
 import '../../data/providers.dart';
 
 /// Add New DR / Edit DR — fields per spec: name, mobile, degree, address, area, no. of OPD,
-/// birthdate, anniversary, location, email, plus related party (medical) and commission %.
+/// birthdate, anniversary, location, email, plus related party (medical). Commission % stays Admin-only.
 class DoctorFormScreen extends ConsumerStatefulWidget {
   const DoctorFormScreen({super.key, this.id});
   final String? id;
@@ -32,7 +33,6 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
   final _opd = TextEditingController();
   final _location = TextEditingController();
   final _email = TextEditingController();
-  final _commission = TextEditingController();
   final _callNote = TextEditingController();
   Area? _area;
   List<Party> _parties = [];
@@ -42,11 +42,166 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
   DateTime? _anniv;
   String _certificatePhoto = '';
   String _letterheadPhoto = '';
+  double _commissionPct = 0;
   String _rewardMode = 'pct';
   bool _pickingCert = false;
   bool _pickingLetter = false;
   bool _loaded = false;
   bool _busy = false;
+  bool _saved = false;
+  bool _restoringDraft = false;
+  bool _hasDraft = false;
+  bool _remoteDraftChecked = false;
+  Timer? _draftTimer;
+
+  bool get _isEdit => widget.id != null;
+
+  String get _draftDocId {
+    final uid = ref.read(currentUserProvider).valueOrNull?.id ?? '';
+    return uid.isEmpty ? '' : '${uid}_doctor';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    for (final c in [_name, _mobile, _degree, _spec, _address, _opd, _location, _email, _callNote]) {
+      c.addListener(_onFieldChanged);
+    }
+    if (!_isEdit) {
+      final local = ref.read(doctorFormDraftProvider);
+      if (local != null && local.isNotEmpty) {
+        _applyDraftMap(local);
+      }
+    }
+  }
+
+  void _onFieldChanged() {
+    if (_isEdit || _restoringDraft || _saved) return;
+    _scheduleDraftSave();
+  }
+
+  bool get _hasAnyDraftContent =>
+      _name.text.trim().isNotEmpty ||
+      _mobile.text.trim().isNotEmpty ||
+      _degree.text.trim().isNotEmpty ||
+      _spec.text.trim().isNotEmpty ||
+      _address.text.trim().isNotEmpty ||
+      _opd.text.trim().isNotEmpty ||
+      _location.text.trim().isNotEmpty ||
+      _email.text.trim().isNotEmpty ||
+      _callNote.text.trim().isNotEmpty ||
+      _area != null ||
+      _parties.isNotEmpty ||
+      _callRules.isNotEmpty ||
+      _birth != null ||
+      _anniv != null ||
+      _certificatePhoto.isNotEmpty ||
+      _letterheadPhoto.isNotEmpty;
+
+  Map<String, dynamic> _toDraftMap() => {
+        'name': _name.text,
+        'mobile': _mobile.text,
+        'degree': _degree.text,
+        'spec': _spec.text,
+        'address': _address.text,
+        'opd': _opd.text,
+        'location': _location.text,
+        'email': _email.text,
+        'callNote': _callNote.text,
+        'areaId': _area?.id ?? '',
+        'areaName': _area?.name ?? '',
+        'partyIds': _parties.map((p) => p.id).toList(),
+        'partyNames': _parties.map((p) => p.name).toList(),
+        'callSchedule': _callRules.map((r) => r.toMap()).toList(),
+        'birthMs': _birth?.millisecondsSinceEpoch,
+        'annivMs': _anniv?.millisecondsSinceEpoch,
+        'certificatePhoto': _certificatePhoto,
+        'letterheadPhoto': _letterheadPhoto,
+      };
+
+  void _applyDraftMap(Map<String, dynamic> d) {
+    _restoringDraft = true;
+    try {
+      _name.text = '${d['name'] ?? ''}';
+      _mobile.text = '${d['mobile'] ?? ''}';
+      _degree.text = '${d['degree'] ?? ''}';
+      _spec.text = '${d['spec'] ?? ''}';
+      _address.text = '${d['address'] ?? ''}';
+      _opd.text = '${d['opd'] ?? ''}';
+      _location.text = '${d['location'] ?? ''}';
+      _email.text = '${d['email'] ?? ''}';
+      _callNote.text = '${d['callNote'] ?? ''}';
+      final areaId = '${d['areaId'] ?? ''}';
+      final areaName = '${d['areaName'] ?? ''}';
+      _area = areaId.isEmpty ? null : Area(id: areaId, name: areaName);
+      final pIds = List<String>.from((d['partyIds'] as List?) ?? const []);
+      final pNames = List<String>.from((d['partyNames'] as List?) ?? const []);
+      _parties = [
+        for (var i = 0; i < pIds.length; i++)
+          Party(id: pIds[i], name: i < pNames.length ? pNames[i] : pIds[i]),
+      ];
+      _callRules = ((d['callSchedule'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => CallScheduleRule.fromMap(Map<String, dynamic>.from(e)))
+          .toList();
+      _birth = d['birthMs'] is num ? DateTime.fromMillisecondsSinceEpoch((d['birthMs'] as num).toInt()) : null;
+      _anniv = d['annivMs'] is num ? DateTime.fromMillisecondsSinceEpoch((d['annivMs'] as num).toInt()) : null;
+      _certificatePhoto = '${d['certificatePhoto'] ?? ''}';
+      _letterheadPhoto = '${d['letterheadPhoto'] ?? ''}';
+      _hasDraft = _hasAnyDraftContent;
+    } finally {
+      _restoringDraft = false;
+    }
+  }
+
+  void _scheduleDraftSave() {
+    if (_isEdit || _restoringDraft || _saved) return;
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 350), _flushDraftNow);
+  }
+
+  void _flushDraftNow({bool syncRemote = true}) {
+    if (_isEdit || _restoringDraft || _saved) return;
+    final id = _draftDocId;
+    if (!_hasAnyDraftContent) {
+      if (_hasDraft && mounted) setState(() => _hasDraft = false);
+      ref.read(doctorFormDraftProvider.notifier).clear(id, syncRemote: syncRemote);
+      return;
+    }
+    if (!_hasDraft && mounted) setState(() => _hasDraft = true);
+    ref.read(doctorFormDraftProvider.notifier).save(id, _toDraftMap(), syncRemote: syncRemote);
+  }
+
+  Future<void> _maybeLoadRemoteDraft(String uid) async {
+    if (_isEdit || _remoteDraftChecked || uid.isEmpty) return;
+    _remoteDraftChecked = true;
+    if (ref.read(doctorFormDraftProvider) != null || _hasAnyDraftContent) return;
+    try {
+      final d = await ref.read(repoProvider).getFormDraft('${uid}_doctor');
+      if (!mounted || d == null || d.isEmpty || _hasAnyDraftContent) return;
+      setState(() => _applyDraftMap(d));
+      ref.read(doctorFormDraftProvider.notifier).save('${uid}_doctor', d, syncRemote: false);
+    } catch (_) {}
+  }
+
+  void _clearDraft() {
+    _draftTimer?.cancel();
+    _restoringDraft = true;
+    for (final c in [_name, _mobile, _degree, _spec, _address, _opd, _location, _email, _callNote]) {
+      c.clear();
+    }
+    _area = null;
+    _parties = [];
+    _callRules = [];
+    _birth = null;
+    _anniv = null;
+    _certificatePhoto = '';
+    _letterheadPhoto = '';
+    _hasDraft = false;
+    _restoringDraft = false;
+    ref.read(doctorFormDraftProvider.notifier).clear(_draftDocId);
+    if (mounted) setState(() {});
+  }
 
   void _fill(Doctor d, List<Area> areas, List<Party> parties) {
     _name.text = d.name;
@@ -57,7 +212,7 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
     _opd.text = d.opdCount == 0 ? '' : '${d.opdCount}';
     _location.text = d.location;
     _email.text = d.email;
-    _commission.text = d.commissionPct == 0 ? '' : '${d.commissionPct}';
+    _commissionPct = d.commissionPct;
     _rewardMode = d.rewardMode;
     _callNote.text = d.callNote;
     _callRules = List.of(d.callSchedule);
@@ -79,7 +234,13 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
 
   @override
   void dispose() {
-    for (final c in [_name, _mobile, _degree, _spec, _address, _opd, _location, _email, _commission, _callNote]) {
+    _draftTimer?.cancel();
+    if (!_isEdit && !_saved) {
+      try {
+        _flushDraftNow();
+      } catch (_) {}
+    }
+    for (final c in [_name, _mobile, _degree, _spec, _address, _opd, _location, _email, _callNote]) {
       c.dispose();
     }
     super.dispose();
@@ -117,13 +278,18 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
               letterheadPhoto: _letterheadPhoto,
               callSchedule: _callRules.where((r) => r.weeks.isNotEmpty && r.days.isNotEmpty).toList(),
               callNote: _callNote.text.trim(),
-              commissionPct: double.tryParse(_commission.text) ?? 0,
+              commissionPct: _isEdit ? _commissionPct : 0,
               rewardMode: _rewardMode,
             ),
             isAdmin: isAdmin,
             prevPartyIds: _origPartyIds,
           );
       if (!mounted) return;
+      _saved = true;
+      _draftTimer?.cancel();
+      if (!_isEdit) {
+        ref.read(doctorFormDraftProvider.notifier).clear(_draftDocId);
+      }
       toast(context, widget.id == null ? 'Doctor & SELF party added' : 'Doctor updated');
       widget.id == null ? context.pushReplacement('/doctor/$id') : context.pop();
     } catch (e) {
@@ -137,6 +303,10 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
   Widget build(BuildContext context) {
     final areas = ref.watch(areasProvider).valueOrNull ?? const <Area>[];
     final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
+    final me = ref.watch(currentUserProvider).valueOrNull;
+    if (!_isEdit && me != null && !_remoteDraftChecked) {
+      Future.microtask(() => _maybeLoadRemoteDraft(me.id));
+    }
     if (widget.id != null && !_loaded) {
       final d = ref.watch(doctorProvider(widget.id!)).valueOrNull;
       if (d != null) _fill(d, areas, parties);
@@ -153,6 +323,33 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
             child: Form(
               key: _form,
               child: Column(children: [
+                if (!_isEdit && _hasDraft)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: AppColors.primarySoft,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
+                      ),
+                      child: Row(children: [
+                        const Icon(Icons.edit_note_rounded, size: 18, color: AppColors.primaryDeep),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Draft auto-saved (removed automatically on Save)',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.primaryDeep),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _clearDraft,
+                          style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                          child: const Text('Clear'),
+                        ),
+                      ]),
+                    ),
+                  ),
                 _section('Profile', [
                   AppField(label: 'Doctor name *', controller: _name, icon: Icons.badge_outlined, validator: V.required),
                   Row(children: [
@@ -170,7 +367,10 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
                     value: _area?.name,
                     onTap: () async {
                       final a = await showPickerSheet<Area>(context, title: 'Select area', items: areas, label: (a) => a.name);
-                      if (a != null) setState(() => _area = a);
+                      if (a != null) {
+                        setState(() => _area = a);
+                        _scheduleDraftSave();
+                      }
                     },
                   ),
                   AppField(label: 'Address', controller: _address, icon: Icons.location_on_outlined, maxLines: 2),
@@ -186,7 +386,10 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
                         value: _birth,
                         clearable: true,
                         lastDate: DateTime.now(),
-                        onChanged: (d) => setState(() => _birth = d),
+                        onChanged: (d) {
+                          setState(() => _birth = d);
+                          _scheduleDraftSave();
+                        },
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -197,7 +400,10 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
                         value: _anniv,
                         clearable: true,
                         lastDate: DateTime.now(),
-                        onChanged: (d) => setState(() => _anniv = d),
+                        onChanged: (d) {
+                          setState(() => _anniv = d);
+                          _scheduleDraftSave();
+                        },
                       ),
                     ),
                   ]),
@@ -238,15 +444,21 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
                       _CallRuleEditorCard(
                         rule: rule,
                         index: idx,
-                        onChanged: (updated) => setState(() {
-                          final next = [..._callRules];
-                          next[idx] = updated;
-                          _callRules = next;
-                        }),
-                        onRemove: () => setState(() {
-                          final next = [..._callRules]..removeAt(idx);
-                          _callRules = next;
-                        }),
+                        onChanged: (updated) {
+                          setState(() {
+                            final next = [..._callRules];
+                            next[idx] = updated;
+                            _callRules = next;
+                          });
+                          _scheduleDraftSave();
+                        },
+                        onRemove: () {
+                          setState(() {
+                            final next = [..._callRules]..removeAt(idx);
+                            _callRules = next;
+                          });
+                          _scheduleDraftSave();
+                        },
                       ),
                     Align(
                       alignment: Alignment.centerLeft,
@@ -274,7 +486,10 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
                     onTap: () async {
                       final avail = parties.where((p) => !_parties.any((x) => x.id == p.id)).toList();
                       final p = await showPickerSheet<Party>(context, title: 'Link party', items: avail, label: (p) => p.name, subtitle: (p) => p.areaName);
-                      if (p != null) setState(() => _parties = [..._parties, p]);
+                      if (p != null) {
+                        setState(() => _parties = [..._parties, p]);
+                        _scheduleDraftSave();
+                      }
                     },
                   ),
                   if (_parties.isNotEmpty)
@@ -287,32 +502,19 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
                           for (final p in _parties)
                             InputChip(
                               label: Text(p.name),
-                              onDeleted: () => setState(() => _parties = _parties.where((x) => x.id != p.id).toList()),
+                              onDeleted: () {
+                                setState(() => _parties = _parties.where((x) => x.id != p.id).toList());
+                                _scheduleDraftSave();
+                              },
                             ),
                         ],
                       ),
                     ),
                   if (widget.id == null)
                     const Padding(
-                      padding: EdgeInsets.only(bottom: 14),
-                      child: Text('A default "<Dr. name> - SELF" party will be created automatically.', style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                      padding: EdgeInsets.only(bottom: 4),
+                      child: Text('A default "<Dr. name> - SELF" party will be created automatically. Commission % is configured from Admin.', style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
                     ),
-                  DropdownButtonFormField<String>(
-                    initialValue: _rewardMode,
-                    decoration: const InputDecoration(
-                      labelText: 'Reward calculation mode',
-                      prefixIcon: Icon(Icons.calculate_outlined, size: 19),
-                    ),
-                    items: const [
-                      DropdownMenuItem(value: 'pct', child: Text('Commission %')),
-                      DropdownMenuItem(value: 'biz', child: Text('Biz Count (Direct Pre-GST Amt, no %)')),
-                    ],
-                    onChanged: (v) => setState(() => _rewardMode = v ?? 'pct'),
-                  ),
-                  if (_rewardMode != 'biz') ...[
-                    const SizedBox(height: 12),
-                    AppField(label: 'Commission %', controller: _commission, icon: Icons.percent_rounded, keyboard: const TextInputType.numberWithOptions(decimal: true), validator: V.number),
-                  ],
                 ]),
                 _section('Documents (Photos)', [
                   Row(children: [

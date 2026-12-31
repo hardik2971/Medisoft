@@ -9,6 +9,7 @@ import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
 import '../parties/party_detail_screen.dart';
+import '../samples/samples_screen.dart' show SampleVoucherTile, confirmAndDeleteSample, openSampleDetailScreen, openSampleFormScreen;
 
 typedef _OrdQ = ({String? mrId, String from, String to});
 final _ordersProvider = StreamProvider.autoDispose.family<List<SalesOrder>, _OrdQ>(
@@ -35,6 +36,7 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
       : DateTime(DateTime.now().year, DateTime.now().month, 1);
   DateTime _to = DateTime.now();
   OrderStatus? _status;
+  bool _samplesOnly = false;
   String? _mrId;
   String _q = '';
   final Set<String> _selectedIds = {};
@@ -147,6 +149,22 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
     final isDelivery = widget.mode == OrdersViewMode.delivery;
     final allLoaded = orders.valueOrNull ?? const <SalesOrder>[];
     final visibleList = _applyFilters(_ordersForMode(allLoaded, me));
+    final canSeeAll = me?.canSeeAll == true;
+    final isAdmin = me?.isAdmin == true;
+    final allSamples = isDelivery ? const <SampleIssue>[] : (ref.watch(sampleIssuesProvider).valueOrNull ?? const <SampleIssue>[]);
+    final fromStart = DateTime(_from.year, _from.month, _from.day);
+    final toEnd = DateTime(_to.year, _to.month, _to.day, 23, 59, 59);
+    final targetMr = canSeeAll ? _mrId : me?.id;
+    final matchingSamples = allSamples.where((s) {
+      if (targetMr != null && targetMr.isNotEmpty && s.mrId != targetMr) return false;
+      if (s.date.isBefore(fromStart) || s.date.isAfter(toEnd)) return false;
+      if (_q.isEmpty) return true;
+      return s.voucherNo.toLowerCase().contains(_q) ||
+          s.mrName.toLowerCase().contains(_q) ||
+          s.doctorName.toLowerCase().contains(_q) ||
+          s.note.toLowerCase().contains(_q) ||
+          s.items.any((it) => it.productName.toLowerCase().contains(_q) || it.batchNo.toLowerCase().contains(_q));
+    }).toList();
     final selectedOrders = visibleList.where((o) => _selectedIds.contains(o.id)).toList();
     final activeSelectedCount = selectedOrders.length;
     final dispatchableCount = selectedOrders.where((o) => o.status == OrderStatus.billed || o.status == OrderStatus.ready).length;
@@ -227,13 +245,39 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
           child: SizedBox(
             height: 44,
             child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
-              Padding(padding: const EdgeInsets.only(right: 8), child: ChoiceChip(label: const Text('All'), selected: _status == null, onSelected: (_) => setState(() => _status = null))),
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  label: const Text('All'),
+                  selected: _status == null && !_samplesOnly,
+                  onSelected: (_) => setState(() {
+                    _status = null;
+                    _samplesOnly = false;
+                  }),
+                ),
+              ),
+              if (!isDelivery)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    avatar: const Icon(Icons.science_outlined, size: 16, color: Color(0xFFB45309)),
+                    label: Text(matchingSamples.isNotEmpty ? 'Sample (${matchingSamples.length})' : 'Sample'),
+                    selected: _samplesOnly,
+                    onSelected: (_) => setState(() {
+                      _samplesOnly = true;
+                      _status = null;
+                    }),
+                  ),
+                ),
               for (final s in (isDelivery ? const [OrderStatus.billed, OrderStatus.ready, OrderStatus.dispatched] : OrderStatus.values))
                 Padding(padding: const EdgeInsets.only(right: 8), child: ChoiceChip(
                     avatar: Icon(orderStatusIcon(s), size: 16, color: orderStatusColor(s)),
                     label: Text(isDelivery && s == OrderStatus.dispatched ? 'In transit' : s.label),
-                    selected: _status == s,
-                    onSelected: (_) => setState(() => _status = s),
+                    selected: !_samplesOnly && _status == s,
+                    onSelected: (_) => setState(() {
+                      _samplesOnly = false;
+                      _status = s;
+                    }),
                   )),
               if (users.isNotEmpty)
                 ActionChip(
@@ -252,7 +296,42 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
           onRetry: () => ref.invalidate(_ordersProvider((mrId: scope ?? _mrId, from: dayKey(_from), to: dayKey(_to)))),
           builder: (all) {
             final list = _applyFilters(_ordersForMode(all, me));
-            if (list.isEmpty) {
+            final showSamplesInFeed = !isDelivery && (_samplesOnly || (_status == null && matchingSamples.isNotEmpty));
+
+            if (!isDelivery && _samplesOnly) {
+              if (matchingSamples.isEmpty) {
+                return const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: EmptyState(icon: Icons.science_outlined, title: 'No sample orders in this range'),
+                );
+              }
+              final totSampleQty = matchingSamples.fold<int>(0, (s, x) => s + x.totalQty);
+              return SliverList.list(children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 16, 10),
+                  child: Row(children: [
+                    Pill('${matchingSamples.length} sample${matchingSamples.length == 1 ? '' : 's'}', color: const Color(0xFFB45309)),
+                    const SizedBox(width: 8),
+                    Pill('$totSampleQty qty', color: AppColors.primaryDeep),
+                  ]),
+                ),
+                for (final (i, s) in matchingSamples.indexed)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: SampleVoucherTile(
+                      sample: s,
+                      canSeeAll: canSeeAll,
+                      isAdmin: isAdmin,
+                      canModify: isAdmin || (me != null && s.mrId == me.id),
+                      onTap: () => openSampleDetailScreen(context, s),
+                      onEdit: () => openSampleFormScreen(context, s),
+                      onDelete: () => confirmAndDeleteSample(context, ref, s),
+                    ).stagger(i),
+                  ),
+              ]);
+            }
+
+            if (list.isEmpty && !showSamplesInFeed) {
               return SliverFillRemaining(
                 hasScrollBody: false,
                 child: EmptyState(
@@ -272,6 +351,10 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
                 child: Row(children: [
                   Pill('${list.length} ${isDelivery ? 'deliveries' : 'orders'}'),
                   if (!isDelivery && hasOwnOrders) ...[const SizedBox(width: 8), Pill(inr(total), color: AppColors.gold)],
+                  if (!isDelivery && showSamplesInFeed) ...[
+                    const SizedBox(width: 8),
+                    Pill('${matchingSamples.length} sample${matchingSamples.length == 1 ? '' : 's'}', color: const Color(0xFFB45309)),
+                  ],
                   if (isDelivery) ...[
                     const Spacer(),
                     FilterChip(
@@ -328,6 +411,22 @@ class _OrdersScreenState extends ConsumerState<OrdersScreen> {
                         ).stagger(i)
                       : OrderTile(order: o, showParty: true, salesmanName: partyById[o.partyId]?.mrName, deliveryOnly: false).stagger(i),
                 ),
+              if (showSamplesInFeed) ...[
+                SectionHeader('Sample orders (${matchingSamples.length})'),
+                for (final (i, s) in matchingSamples.indexed)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: SampleVoucherTile(
+                      sample: s,
+                      canSeeAll: canSeeAll,
+                      isAdmin: isAdmin,
+                      canModify: isAdmin || (me != null && s.mrId == me.id),
+                      onTap: () => openSampleDetailScreen(context, s),
+                      onEdit: () => openSampleFormScreen(context, s),
+                      onDelete: () => confirmAndDeleteSample(context, ref, s),
+                    ).stagger(list.length + i),
+                  ),
+              ],
             ]);
           },
         ),

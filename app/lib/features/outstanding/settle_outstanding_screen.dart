@@ -9,11 +9,12 @@ import '../../core/utils/formatters.dart';
 import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
-import '../parties/party_detail_screen.dart' show sharePaymentReceipt;
+import '../parties/party_detail_screen.dart' show showSharePaymentReceiptSheet;
 
 class SettleOutstandingScreen extends ConsumerStatefulWidget {
-  const SettleOutstandingScreen({super.key, this.initialPartyId, this.showBack = true});
+  const SettleOutstandingScreen({super.key, this.initialPartyId, this.initialRequestId, this.showBack = true});
   final String? initialPartyId;
+  final String? initialRequestId;
   final bool showBack;
 
   @override
@@ -32,6 +33,7 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
   double _cashOverride = 0;
   bool _syncing = false;
   bool _busy = false;
+  String? _seededReqForPartyId;
 
   static const _monthsShort = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -478,6 +480,11 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
 
     setState(() => _busy = true);
     try {
+      final myId = ref.read(currentUserProvider).valueOrNull?.id;
+      final reqs = ref.read(pendingRequestsByPartyProvider)[p.id] ?? const <PaymentCollectionRequest>[];
+      final matchingReq = (widget.initialRequestId != null && widget.initialRequestId!.isNotEmpty)
+          ? reqs.where((r) => r.id == widget.initialRequestId).firstOrNull
+          : reqs.where((r) => r.isAwaitingCollection && r.toMrId == myId).firstOrNull;
       final out = await ref.read(repoProvider).recordPayment(
             partyId: p.id,
             amount: cashAmt,
@@ -486,6 +493,7 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
             billAllocations: billAllocPayload,
             cnAllocations: cnAllocPayload,
             requireApproval: isAdmin ? res.requireApproval : true,
+            collectionRequestId: matchingReq?.id,
           );
       final approval = (out['approval'] as String?) ?? (res.requireApproval ? 'pending' : 'approved');
       final allocModels = billAllocPayload.map((e) => PaymentBillAllocation.fromMap(e)).toList();
@@ -515,7 +523,8 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
                 label: const Text('Share WhatsApp'),
                 onPressed: () {
                   Navigator.pop(dctx);
-                  sharePaymentReceipt(
+                  showSharePaymentReceiptSheet(
+                    context,
                     p,
                     amount: cashAmt,
                     mode: res.mode,
@@ -593,6 +602,43 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
     final selectedCount = unpaid.where((u) => (_billAllocs[u.order.id] ?? 0) > 0.005).length;
     final remainingTotal = p == null ? 0.0 : _r2(p.outstanding - _totalSettling);
     final nowDay = DateTime.now();
+    final pendingPartyIds = ref.watch(pendingRequestPartyIdsProvider);
+    final pendingReqsByParty = ref.watch(pendingRequestsByPartyProvider);
+    final activePartyReqs = p == null ? const <PaymentCollectionRequest>[] : (pendingReqsByParty[p.id] ?? const <PaymentCollectionRequest>[]);
+    final isPartyReqPending = p != null && (pendingPartyIds.contains(p.id) || activePartyReqs.isNotEmpty);
+    final targetCollectReq = p == null
+        ? null
+        : ((widget.initialRequestId != null && widget.initialRequestId!.isNotEmpty)
+            ? activePartyReqs.where((r) => r.id == widget.initialRequestId && r.isAwaitingCollection).firstOrNull
+            : activePartyReqs.where((r) => r.isAwaitingCollection && r.toMrId == me?.id).firstOrNull);
+
+    if (p != null &&
+        targetCollectReq != null &&
+        _seededReqForPartyId != '${p.id}:${targetCollectReq.id}' &&
+        _billAllocs.isEmpty &&
+        _cashOverride <= 0.005 &&
+        unpaid.isNotEmpty) {
+      _seededReqForPartyId = '${p.id}:${targetCollectReq.id}';
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _party?.id != p.id) return;
+        setState(() {
+          if (targetCollectReq.billAllocations.isNotEmpty) {
+            final unpaidById = {for (final u in unpaid) u.order.id: u.due};
+            for (final a in targetCollectReq.billAllocations) {
+              final maxDue = unpaidById[a.billId] ?? 0;
+              if (maxDue > 0) {
+                final v = _r2(math.min(maxDue, a.amount));
+                _billAllocs[a.billId] = v;
+                _ctrlForBill(a.billId).text = _fmtInput(v);
+              }
+            }
+          } else if (targetCollectReq.amount > 0) {
+            _onTotalAdjustTyped(_fmtNumClean(targetCollectReq.amount), unpaid);
+          }
+          _syncTotalAdjustText();
+        });
+      });
+    }
 
     return Scaffold(
       backgroundColor: AppColors.bg,
@@ -603,6 +649,21 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
         elevation: 0,
         title: const Text('Outstanding', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
         actions: [
+          if (p != null)
+            TextButton.icon(
+              onPressed: () {
+                final billById = {for (final u in unpaid) u.order.id: u.order};
+                final allocs = <Map<String, dynamic>>[
+                  for (final e in _billAllocs.entries)
+                    if (e.value > 0.005 && billById[e.key] != null)
+                      {'billId': e.key, 'billNo': billById[e.key]!.invoiceNo, 'amount': _r2(e.value)},
+                ];
+                final reqAmt = _effectiveCashAmount > 0.005 ? _effectiveCashAmount : (p.outstanding > 0 ? p.outstanding : 0.0);
+                showRequestMrCollectionDialog(context, ref, p, amount: reqAmt, billAllocations: allocs);
+              },
+              icon: const Icon(Icons.send_to_mobile_rounded, size: 17),
+              label: const Text('Request MR', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+            ),
           if (p != null)
             IconButton(
               tooltip: 'Switch party',
@@ -718,6 +779,22 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
                                             overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
                                           ),
+                                          if (pendingPartyIds.contains(pt.id))
+                                            Padding(
+                                              padding: const EdgeInsets.only(top: 4),
+                                              child: Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xFFFEF3C7),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                  border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.45)),
+                                                ),
+                                                child: const Text(
+                                                  'Payment request pending',
+                                                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFFB45309)),
+                                                ),
+                                              ),
+                                            ),
                                         ],
                                       ),
                                     ),
@@ -783,6 +860,41 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
                     ],
                   ),
                 ),
+                if (isPartyReqPending) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF3C7),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.5)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.pending_actions_rounded, size: 18, color: Color(0xFFB45309)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Payment request pending',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: Color(0xFF92400E)),
+                              ),
+                              if (activePartyReqs.isNotEmpty)
+                                Text(
+                                  activePartyReqs
+                                      .map((r) => '${r.fromMrName} → ${r.toMrName} · ${inr(r.amount)} (${r.isPendingApproval ? 'Awaiting Admin approval' : 'Awaiting MR collection'})')
+                                      .join('\n'),
+                                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFFB45309)),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 10),
 
                 // Remaining & Bills Summary Strip
@@ -1332,4 +1444,136 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
           ),
         ),
       );
+}
+
+Future<bool> showRequestMrCollectionDialog(
+  BuildContext context,
+  WidgetRef ref,
+  Party party, {
+  double? amount,
+  List<Map<String, dynamic>>? billAllocations,
+}) async {
+  final me = ref.read(currentUserProvider).valueOrNull;
+  final users = ref.read(usersProvider).valueOrNull ?? const <AppUser>[];
+  final mrCandidates = users
+      .where((u) => u.active && u.id != me?.id && u.role == UserRole.mr)
+      .toList()
+    ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  final candidates = mrCandidates.isNotEmpty
+      ? mrCandidates
+      : (users.where((u) => u.active && u.id != me?.id).toList()
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase())));
+
+  final initAmt = (amount != null && amount > 0) ? amount : (party.outstanding > 0 ? party.outstanding : 0.0);
+  final amtCtrl = TextEditingController(text: initAmt > 0 ? (initAmt == initAmt.roundToDouble() ? '${initAmt.toInt()}' : initAmt.toStringAsFixed(2)) : '');
+  final noteCtrl = TextEditingController();
+  AppUser? pickedMr = candidates.where((u) => u.id == party.mrId).firstOrNull ?? candidates.firstOrNull;
+  bool sending = false;
+
+  final ok = await showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setSt) => Padding(
+        padding: EdgeInsets.fromLTRB(20, 4, 20, MediaQuery.viewInsetsOf(ctx).bottom + 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Send Payment Collection Request', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 4),
+            Text(
+              '${party.name} · Outstanding ${inr(party.outstanding)}',
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.textMuted),
+            ),
+            const SizedBox(height: 14),
+            if (candidates.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Text('No other active salesmen found.', style: TextStyle(color: AppColors.danger, fontWeight: FontWeight.w600)),
+              )
+            else ...[
+              DropdownButtonFormField<String>(
+                initialValue: pickedMr?.id,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Request Salesman (MR) *',
+                  prefixIcon: Icon(Icons.badge_outlined, size: 20),
+                ),
+                items: [
+                  for (final u in candidates)
+                    DropdownMenuItem(value: u.id, child: Text('${u.name}${u.areaIds.isEmpty ? '' : ''}')),
+                ],
+                onChanged: (id) => setSt(() => pickedMr = candidates.where((u) => u.id == id).firstOrNull),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: amtCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Collection amount (₹) *',
+                  prefixIcon: Icon(Icons.currency_rupee_rounded, size: 20),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: noteCtrl,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  labelText: 'Note for MR / Admin (optional)',
+                  hintText: 'e.g. Collect cheque on visit',
+                  prefixIcon: Icon(Icons.notes_rounded, size: 20),
+                ),
+              ),
+              if (billAllocations != null && billAllocations.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  'Selected bills: ${billAllocations.map((b) => '${b['billNo']} (${inr((b['amount'] as num).toDouble())})').join(', ')}',
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.primaryDeep),
+                ),
+              ],
+              const SizedBox(height: 16),
+              GradientButton(
+                label: sending ? 'Sending…' : 'Send Request',
+                icon: Icons.send_rounded,
+                loading: sending,
+                onPressed: sending || pickedMr == null
+                    ? null
+                    : () async {
+                        final amt = double.tryParse(amtCtrl.text.trim()) ?? 0;
+                        if (amt <= 0) {
+                          toast(ctx, 'Enter a valid amount greater than 0', error: true);
+                          return;
+                        }
+                        setSt(() => sending = true);
+                        try {
+                          await ref.read(repoProvider).createPaymentCollectionRequest(
+                                partyId: party.id,
+                                toMrId: pickedMr!.id,
+                                amount: amt,
+                                billAllocations: billAllocations,
+                                note: noteCtrl.text.trim(),
+                              );
+                          if (ctx.mounted) Navigator.pop(ctx, true);
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            toast(ctx, friendlyError(e), error: true);
+                            setSt(() => sending = false);
+                          }
+                        }
+                      },
+              ),
+            ],
+          ],
+        ),
+      ),
+    ),
+  );
+  amtCtrl.dispose();
+  noteCtrl.dispose();
+  if (ok == true && context.mounted && pickedMr != null) {
+    toast(context, 'Collection request sent to ${pickedMr!.name}');
+  }
+  return ok == true;
 }

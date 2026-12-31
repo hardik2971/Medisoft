@@ -74,6 +74,21 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
                         const Text('Outstanding', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
                         AnimatedCounter(value: p.outstanding, currency: true, style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w800, color: Colors.white)),
                         Text('Last order: ${p.lastOrderAt == null ? 'never' : fmtDate(p.lastOrderAt)}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                        if (ref.watch(pendingRequestPartyIdsProvider).contains(p.id))
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: Colors.amber.shade100,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Text(
+                                'Payment request pending',
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF92400E)),
+                              ),
+                            ),
+                          ),
                       ]),
                     ),
                     FilledButton.icon(
@@ -315,7 +330,8 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
                               tooltip: 'Share receipt on WhatsApp',
                               visualDensity: VisualDensity.compact,
                               icon: const Icon(Icons.share_rounded, size: 18, color: AppColors.primaryDeep),
-                              onPressed: () => sharePaymentReceipt(
+                              onPressed: () => showSharePaymentReceiptSheet(
+                                context,
                                 p,
                                 amount: pay.amount,
                                 mode: pay.mode,
@@ -395,7 +411,7 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen> {
         ]);
 }
 
-Future<void> sharePaymentReceipt(
+String buildPaymentReceiptText(
   Party p, {
   required double amount,
   required String mode,
@@ -418,7 +434,128 @@ Future<void> sharePaymentReceipt(
     '────────────────────',
     'Thank you!',
   ];
-  return SharePlus.instance.share(ShareParams(text: lines.join('\n'), subject: 'Payment Receipt — ${p.name}'));
+  return lines.join('\n');
+}
+
+Future<void> sharePaymentReceipt(
+  Party p, {
+  required double amount,
+  required String mode,
+  required DateTime date,
+  String reference = '',
+  List<PaymentBillAllocation> bills = const [],
+  String approval = 'approved',
+  String? mobileOverride,
+}) {
+  final text = buildPaymentReceiptText(
+    p,
+    amount: amount,
+    mode: mode,
+    date: date,
+    reference: reference,
+    bills: bills,
+    approval: approval,
+  );
+  final mob = (mobileOverride ?? '').trim();
+  if (mob.isNotEmpty) {
+    return shareOnWhatsApp(text, mobile: mob, subject: 'Payment Receipt — ${p.name}');
+  }
+  return SharePlus.instance.share(ShareParams(text: text, subject: 'Payment Receipt — ${p.name}'));
+}
+
+/// Opens a compact sheet so MRs can send a payment receipt directly to any WhatsApp number
+/// (party's mobile or a third-person receiver's number without saving contacts) or use the app chooser.
+Future<void> showSharePaymentReceiptSheet(
+  BuildContext context,
+  Party p, {
+  required double amount,
+  required String mode,
+  required DateTime date,
+  String reference = '',
+  List<PaymentBillAllocation> bills = const [],
+  String approval = 'approved',
+}) {
+  final mobileCtrl = TextEditingController(text: p.mobile.trim());
+  final text = buildPaymentReceiptText(
+    p,
+    amount: amount,
+    mode: mode,
+    date: date,
+    reference: reference,
+    bills: bills,
+    approval: approval,
+  );
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setSt) {
+        final digits = mobileCtrl.text.replaceAll(RegExp(r'\D'), '');
+        final hasNumber = digits.length >= 10;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(20, 4, 20, MediaQuery.viewInsetsOf(ctx).bottom + 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('Share Payment Receipt', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 4),
+              Text(
+                '${p.name} · ${inr(amount)} ($mode)',
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.textMuted),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: mobileCtrl,
+                keyboardType: TextInputType.phone,
+                onChanged: (_) => setSt(() {}),
+                decoration: InputDecoration(
+                  labelText: 'WhatsApp mobile no. (party or 3rd person)',
+                  hintText: 'Enter 10-digit number (no contact save needed)',
+                  prefixIcon: const Icon(Icons.phone_iphone_rounded, size: 20),
+                  suffixIcon: mobileCtrl.text.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.clear_rounded, size: 18),
+                          onPressed: () {
+                            mobileCtrl.clear();
+                            setSt(() {});
+                          },
+                        ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Leave blank to pick any WhatsApp chat/contact manually, or enter a number to open WhatsApp directly without saving it.',
+                style: TextStyle(fontSize: 11.5, color: AppColors.textMuted),
+              ),
+              const SizedBox(height: 14),
+              if (hasNumber)
+                FilledButton.icon(
+                  icon: const Icon(Icons.send_rounded, size: 18),
+                  label: Text('Send on WhatsApp (${mobileCtrl.text.trim()})'),
+                  onPressed: () {
+                    final m = mobileCtrl.text.trim();
+                    Navigator.pop(ctx);
+                    shareOnWhatsApp(text, mobile: m, subject: 'Payment Receipt — ${p.name}');
+                  },
+                ),
+              if (hasNumber) const SizedBox(height: 8),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.share_rounded, size: 18),
+                label: const Text('Pick Chat / Share via Apps'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  SharePlus.instance.share(ShareParams(text: text, subject: 'Payment Receipt — ${p.name}'));
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    ),
+  );
 }
 
 Future<void> shareOnWhatsApp(String text, {String mobile = '', String? subject}) async {

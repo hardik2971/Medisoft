@@ -1108,6 +1108,7 @@ export const recordPayment = onCall(async (req) => {
   const mode = amount <= 0 && rawCnAllocs.length > 0 ? "CN Adjustment" : (str(req.data?.mode) || "Cash");
   const reference = str(req.data?.reference).slice(0, 100);
   const requireApproval = req.data?.requireApproval === true || !me.isAdmin;
+  const requestedColReqId = str(req.data?.collectionRequestId);
   const rawAllocs = Array.isArray(req.data?.billAllocations)
     ? (req.data.billAllocations as Array<Record<string, unknown>>)
         .map((r) => ({ id: str(r?.id ?? r?.billId), amount: round2(num(r?.amount)) }))
@@ -1123,9 +1124,21 @@ export const recordPayment = onCall(async (req) => {
     if (!p.exists) throw new HttpsError("not-found", "Party not found.");
     const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`orders/${a.id}`))) : [];
     const cnSnaps = rawCnAllocs.length ? await tx.getAll(...rawCnAllocs.map((a) => db.doc(`orders/${a.id}`))) : [];
+    const explicitReqSnap = requestedColReqId ? await tx.get(db.doc(`paymentCollectionRequests/${requestedColReqId}`)) : null;
+    const matchedReqSnap = (!explicitReqSnap?.exists && partyId)
+      ? await tx.get(db.collection("paymentCollectionRequests").where("partyId", "==", partyId).where("toMrId", "==", me.uid).where("status", "==", "requested").limit(3))
+      : null;
     const remSnap = !requireApproval
       ? await tx.get(db.collection("notifications").where("partyId", "==", partyId).where("type", "==", "payment_reminder").where("resolved", "==", false))
       : null;
+    const linkedReqs: FirebaseFirestore.DocumentSnapshot[] = [];
+    if (explicitReqSnap?.exists && str(explicitReqSnap.data()?.status) === "requested") {
+      linkedReqs.push(explicitReqSnap);
+    } else if (matchedReqSnap && !matchedReqSnap.empty) {
+      linkedReqs.push(...matchedReqSnap.docs);
+    }
+    const primaryReq = linkedReqs[0];
+    const primaryReqData = primaryReq?.data();
     const { cnAllocations, cnTotal } = resolveCnAllocs(rawCnAllocs, cnSnaps, "party", partyId, p.data(), new Map());
     const billAllocations: Array<{ billId: string; billNo: string; amount: number }> = [];
     rawAllocs.forEach((a, i) => {
@@ -1153,11 +1166,30 @@ export const recordPayment = onCall(async (req) => {
       book, accountBookId: acc.id,
       fyCode: payFyCode,
       approval: requireApproval ? "pending" : "approved",
+      ...(primaryReq ? {
+        collectionRequestId: primaryReq.id,
+        requestedByMrId: str(primaryReqData?.fromMrId),
+        requestedByMrName: str(primaryReqData?.fromMrName),
+      } : {}),
       ...(billAllocations.length ? { billAllocations } : {}),
       ...(cnAllocations.length ? { cnAllocations, cnTotal } : {}),
       date: FieldValue.serverTimestamp(), mrId: me.uid, mrName: me.name,
       ...(requireApproval || pureCnOnly ? {} : { bookEntryId: entryRef.id }),
     });
+    for (const rDoc of linkedReqs) {
+      tx.update(rDoc.ref, {
+        status: requireApproval ? "pending_approval" : "approved",
+        paymentId: payRef.id,
+        collectedAmount: amount,
+        mode,
+        reference,
+        ...(billAllocations.length ? { billAllocations } : {}),
+        collectedByMrId: me.uid,
+        collectedByMrName: me.name,
+        collectedAt: FieldValue.serverTimestamp(),
+        ...(requireApproval ? {} : { decidedBy: me.name, decidedAt: FieldValue.serverTimestamp() }),
+      });
+    }
     if (!requireApproval) {
       if (!pureCnOnly) {
         tx.set(entryRef, {
@@ -1200,6 +1232,98 @@ export const recordPayment = onCall(async (req) => {
   });
   await invalidateAdminDashboardCache();
   return { paymentId: payRef.id, approval: requireApproval ? "pending" : "approved", billAllocations: savedAllocs };
+});
+
+/** MR-to-MR: Request another salesman to collect payment for a party/bill; notifies target MR and surfaces in Admin. */
+export const createPaymentCollectionRequest = onCall(async (req) => {
+  const me = await caller(req);
+  const partyId = str(req.data?.partyId);
+  const toMrId = str(req.data?.toMrId);
+  const note = str(req.data?.note).slice(0, 200);
+  const rawAllocs = Array.isArray(req.data?.billAllocations)
+    ? (req.data.billAllocations as Array<Record<string, unknown>>)
+        .map((r) => ({ id: str(r?.id ?? r?.billId), amount: round2(num(r?.amount)) }))
+        .filter((a) => a.id && a.amount > 0)
+    : [];
+  let amount = round2(num(req.data?.amount));
+  if (amount <= 0 && rawAllocs.length > 0) {
+    amount = round2(rawAllocs.reduce((s, a) => s + a.amount, 0));
+  }
+  if (!partyId || !toMrId) {
+    throw new HttpsError("invalid-argument", "Party and target salesman are required.");
+  }
+  if (amount <= 0) {
+    throw new HttpsError("invalid-argument", "Collection amount must be greater than zero.");
+  }
+
+  const partyRef = db.doc(`parties/${partyId}`);
+  const toUserRef = db.doc(`users/${toMrId}`);
+  const reqRef = db.collection("paymentCollectionRequests").doc();
+  const notifRef = db.collection("notifications").doc();
+
+  await db.runTransaction(async (tx) => {
+    const [pSnap, uSnap] = await Promise.all([tx.get(partyRef), tx.get(toUserRef)]);
+    if (!pSnap.exists) throw new HttpsError("not-found", "Party not found.");
+    if (!uSnap.exists || uSnap.data()?.active === false) {
+      throw new HttpsError("not-found", "Target salesman not found or inactive.");
+    }
+    const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`orders/${a.id}`))) : [];
+    const billAllocations: Array<{ billId: string; billNo: string; amount: number }> = [];
+    rawAllocs.forEach((a, i) => {
+      const bs = billSnaps[i];
+      if (!bs?.exists) return;
+      const b = bs.data()!;
+      if (!billBelongsToAccount(b, "party", partyId, pSnap.data())) {
+        throw new HttpsError("invalid-argument", "Bill does not belong to party.");
+      }
+      billAllocations.push({ billId: a.id, billNo: str(b.billNo) || `#${num(b.orderNo)}`, amount: a.amount });
+    });
+
+    const pData = pSnap.data()!;
+    const uData = uSnap.data()!;
+    const partyName = str(pData.name);
+    const areaName = str(pData.areaName);
+    const toMrName = str(uData.name || uData.username || "Salesman");
+    const msg = `${me.name} requested you to collect ₹${amount.toLocaleString("en-IN", { maximumFractionDigits: 2 })} from ${partyName}${areaName ? ` (${areaName})` : ""}${note ? ` · ${note}` : ""}. Active until approved.`;
+
+    tx.set(reqRef, {
+      partyId,
+      partyName,
+      areaName,
+      fromMrId: me.uid,
+      fromMrName: me.name,
+      toMrId,
+      toMrName,
+      amount,
+      ...(billAllocations.length ? { billAllocations } : {}),
+      note,
+      status: "requested",
+      notificationId: notifRef.id,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    tx.set(notifRef, {
+      userId: toMrId,
+      userName: toMrName,
+      type: "payment_reminder",
+      requestId: reqRef.id,
+      fromMrId: me.uid,
+      fromMrName: me.name,
+      partyId,
+      partyName,
+      areaName,
+      total: amount,
+      amount,
+      title: `Collection request · ${partyName}`,
+      message: msg,
+      read: false,
+      resolved: false,
+      createdAt: FieldValue.serverTimestamp(),
+      createdBy: me.name,
+    });
+  });
+
+  return { id: reqRef.id, status: "requested" };
 });
 
 /** Admin: delete a sales order/invoice cleanly, restoring batch & product stock and reversing party outstanding. */

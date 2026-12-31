@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -9,7 +11,7 @@ import '../../data/models/models.dart';
 import '../../data/providers.dart';
 
 /// Add new billing party: name, contact, address, area, discount, GST no, PAN no, DL no 1/2,
-/// rate (Net / Retail). On edit the party name is locked (spec: "Edit party – not party name").
+/// rate (Net / PTR). On edit the party name is locked (spec: "Edit party – not party name").
 class PartyFormScreen extends ConsumerStatefulWidget {
   const PartyFormScreen({super.key, this.id});
   final String? id;
@@ -36,8 +38,168 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
   String _taxCategory = 'retail_party';
   Party? _orig;
   bool _busy = false;
+  bool _saved = false;
+  bool _restoringDraft = false;
+  bool _hasDraft = false;
+  bool _remoteDraftChecked = false;
+  Timer? _draftTimer;
 
   bool get _isEdit => widget.id != null;
+
+  String get _draftDocId {
+    final uid = ref.read(currentUserProvider).valueOrNull?.id ?? '';
+    return uid.isEmpty ? '' : '${uid}_party';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    for (final c in [_name, _contact, _mobile, _address, _disc, _gst, _pan, _dl1, _dl2, _scheme]) {
+      c.addListener(_onFieldChanged);
+    }
+    if (!_isEdit) {
+      final local = ref.read(partyFormDraftProvider);
+      if (local != null && local.isNotEmpty) {
+        _applyDraftMap(local);
+      }
+    }
+  }
+
+  void _onFieldChanged() {
+    if (_isEdit || _restoringDraft || _saved) return;
+    _scheduleDraftSave();
+  }
+
+  bool get _hasAnyDraftContent =>
+      _name.text.trim().isNotEmpty ||
+      _contact.text.trim().isNotEmpty ||
+      _mobile.text.trim().isNotEmpty ||
+      _address.text.trim().isNotEmpty ||
+      _disc.text.trim().isNotEmpty ||
+      _gst.text.trim().isNotEmpty ||
+      _pan.text.trim().isNotEmpty ||
+      _dl1.text.trim().isNotEmpty ||
+      _dl2.text.trim().isNotEmpty ||
+      _scheme.text.trim().isNotEmpty ||
+      _area != null ||
+      _doctor != null ||
+      _rate != RateType.net ||
+      _type != 'Medical' ||
+      _taxCategory != 'retail_party';
+
+  Map<String, dynamic> _toDraftMap() => {
+        'name': _name.text,
+        'contact': _contact.text,
+        'mobile': _mobile.text,
+        'address': _address.text,
+        'disc': _disc.text,
+        'gst': _gst.text,
+        'pan': _pan.text,
+        'dl1': _dl1.text,
+        'dl2': _dl2.text,
+        'scheme': _scheme.text,
+        'customScheme': _customScheme,
+        'areaId': _area?.id ?? '',
+        'areaName': _area?.name ?? '',
+        'doctorId': _doctor?.id ?? '',
+        'doctorName': _doctor?.name ?? '',
+        'rateType': _rate == RateType.retail ? 'retail' : 'net',
+        'partyType': _type,
+        'taxCategory': _taxCategory,
+      };
+
+  void _applyDraftMap(Map<String, dynamic> d) {
+    _restoringDraft = true;
+    try {
+      _name.text = '${d['name'] ?? ''}';
+      _contact.text = '${d['contact'] ?? ''}';
+      _mobile.text = '${d['mobile'] ?? ''}';
+      _address.text = '${d['address'] ?? ''}';
+      _disc.text = '${d['disc'] ?? ''}';
+      _gst.text = '${d['gst'] ?? ''}';
+      _pan.text = '${d['pan'] ?? ''}';
+      _dl1.text = '${d['dl1'] ?? ''}';
+      _dl2.text = '${d['dl2'] ?? ''}';
+      _scheme.text = '${d['scheme'] ?? ''}';
+      _customScheme = d['customScheme'] == true || (_scheme.text.isNotEmpty && !_schemePresets.contains(_normScheme(_scheme.text)));
+      final areaId = '${d['areaId'] ?? ''}';
+      final areaName = '${d['areaName'] ?? ''}';
+      _area = areaId.isEmpty ? null : Area(id: areaId, name: areaName);
+      final drId = '${d['doctorId'] ?? ''}';
+      final drName = '${d['doctorName'] ?? ''}';
+      _doctor = drId.isEmpty ? null : Doctor(id: drId, name: drName, areaId: '', areaName: '');
+      _rate = '${d['rateType'] ?? ''}' == 'retail' ? RateType.retail : RateType.net;
+      final pt = '${d['partyType'] ?? 'Medical'}';
+      _type = const ['Medical', 'Doctor', 'Hospital', 'Sample'].contains(pt) ? pt : 'Medical';
+      final tc = '${d['taxCategory'] ?? 'retail_party'}';
+      _taxCategory = const ['retail_party', 'tax_party', 'retail_bank'].contains(tc) ? tc : 'retail_party';
+      _hasDraft = _hasAnyDraftContent;
+    } finally {
+      _restoringDraft = false;
+    }
+  }
+
+  void _scheduleDraftSave() {
+    if (_isEdit || _restoringDraft || _saved) return;
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 350), _flushDraftNow);
+  }
+
+  void _flushDraftNow({bool syncRemote = true}) {
+    if (_isEdit || _restoringDraft || _saved) return;
+    final id = _draftDocId;
+    if (!_hasAnyDraftContent) {
+      if (_hasDraft && mounted) setState(() => _hasDraft = false);
+      ref.read(partyFormDraftProvider.notifier).clear(id, syncRemote: syncRemote);
+      return;
+    }
+    if (!_hasDraft && mounted) setState(() => _hasDraft = true);
+    ref.read(partyFormDraftProvider.notifier).save(id, _toDraftMap(), syncRemote: syncRemote);
+  }
+
+  Future<void> _maybeLoadRemoteDraft(String uid) async {
+    if (_isEdit || _remoteDraftChecked || uid.isEmpty) return;
+    _remoteDraftChecked = true;
+    if (ref.read(partyFormDraftProvider) != null || _hasAnyDraftContent) return;
+    try {
+      final d = await ref.read(repoProvider).getFormDraft('${uid}_party');
+      if (!mounted || d == null || d.isEmpty || _hasAnyDraftContent) return;
+      setState(() => _applyDraftMap(d));
+      ref.read(partyFormDraftProvider.notifier).save('${uid}_party', d, syncRemote: false);
+    } catch (_) {}
+  }
+
+  void _clearDraft() {
+    _draftTimer?.cancel();
+    _restoringDraft = true;
+    for (final c in [_name, _contact, _mobile, _address, _disc, _gst, _pan, _dl1, _dl2, _scheme]) {
+      c.clear();
+    }
+    _area = null;
+    _doctor = null;
+    _rate = RateType.net;
+    _type = 'Medical';
+    _taxCategory = 'retail_party';
+    _customScheme = false;
+    _hasDraft = false;
+    _restoringDraft = false;
+    ref.read(partyFormDraftProvider.notifier).clear(_draftDocId);
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _draftTimer?.cancel();
+    if (!_isEdit && !_saved) {
+      try {
+        _flushDraftNow();
+      } catch (_) {}
+    }
+    for (final c in [_name, _contact, _mobile, _address, _disc, _gst, _pan, _dl1, _dl2, _scheme]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
 
   void _fill(Party p, List<Doctor> doctors) {
     _orig = p;
@@ -122,6 +284,11 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
             mrName: _orig?.mrName.isNotEmpty == true ? _orig!.mrName : (me?.name ?? ''),
           ), isAdmin: me?.isAdmin == true, original: _orig);
       if (!mounted) return;
+      _saved = true;
+      _draftTimer?.cancel();
+      if (!_isEdit) {
+        ref.read(partyFormDraftProvider.notifier).clear(_draftDocId);
+      }
       final needsApproval = me?.isAdmin != true && (!_isEdit || (_orig != null && (_orig!.rateType != _rate || _orig!.scheme != _normScheme(_scheme.text))));
       toast(context, needsApproval ? 'Saved — sent to admin for approval (you can place a pending order now)' : (_isEdit ? 'Party updated' : 'Party created'));
       _isEdit ? context.pop() : context.pushReplacement('/party/$id');
@@ -136,6 +303,10 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
   Widget build(BuildContext context) {
     final areas = ref.watch(areasProvider).valueOrNull ?? const <Area>[];
     final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
+    final me = ref.watch(currentUserProvider).valueOrNull;
+    if (!_isEdit && me != null && !_remoteDraftChecked) {
+      Future.microtask(() => _maybeLoadRemoteDraft(me.id));
+    }
     if (_isEdit && _orig == null) {
       final p = ref.watch(partyProvider(widget.id!)).valueOrNull;
       if (p != null) _fill(p, doctors);
@@ -151,6 +322,33 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
             child: Form(
               key: _form,
               child: Column(children: [
+                if (!_isEdit && _hasDraft)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: AppColors.primarySoft,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
+                      ),
+                      child: Row(children: [
+                        const Icon(Icons.edit_note_rounded, size: 18, color: AppColors.primaryDeep),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Draft auto-saved (removed automatically on Save)',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.primaryDeep),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _clearDraft,
+                          style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                          child: const Text('Clear'),
+                        ),
+                      ]),
+                    ),
+                  ),
                 _card('Party', [
                   AppField(
                     label: 'Party name *',
@@ -171,7 +369,10 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
                         ButtonSegment(value: 'Sample', label: Text('Sample')),
                       ],
                       selected: {_type},
-                      onSelectionChanged: (s) => setState(() => _type = s.first),
+                      onSelectionChanged: (s) {
+                        setState(() => _type = s.first);
+                        _scheduleDraftSave();
+                      },
                     ),
                   ),
                   AppField(label: 'Contact person', controller: _contact, icon: Icons.person_outline_rounded),
@@ -183,7 +384,10 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
                     value: _area?.name,
                     onTap: () async {
                       final a = await showPickerSheet<Area>(context, title: 'Select area', items: areas, label: (a) => a.name);
-                      if (a != null) setState(() => _area = a);
+                      if (a != null) {
+                        setState(() => _area = a);
+                        _scheduleDraftSave();
+                      }
                     },
                   ),
                 ]),
@@ -193,16 +397,20 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
                     child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Expanded(
                         child: DropdownButtonFormField<RateType>(
-                          key: ValueKey('rate-${_orig?.id}'),
-                          initialValue: _rate,
+                          key: ValueKey('rate-${_orig?.id}-${_rate.name}'),
+                          initialValue: (!_isEdit && _rate == RateType.pts) ? RateType.net : _rate,
                           isExpanded: true,
                           decoration: const InputDecoration(labelText: 'Rate type', prefixIcon: Icon(Icons.sell_outlined, size: 20)),
-                          items: const [
-                            DropdownMenuItem(value: RateType.net, child: Text('Net rate')),
-                            DropdownMenuItem(value: RateType.retail, child: Text('PTR')),
-                            DropdownMenuItem(value: RateType.pts, child: Text('PTS')),
+                          items: [
+                            const DropdownMenuItem(value: RateType.net, child: Text('Net rate')),
+                            const DropdownMenuItem(value: RateType.retail, child: Text('PTR')),
+                            if (_isEdit && _rate == RateType.pts)
+                              const DropdownMenuItem(value: RateType.pts, child: Text('PTS')),
                           ],
-                          onChanged: (v) => setState(() => _rate = v ?? RateType.net),
+                          onChanged: (v) {
+                            setState(() => _rate = v ?? RateType.net);
+                            _scheduleDraftSave();
+                          },
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -216,10 +424,13 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
                             for (final s in _schemePresets) DropdownMenuItem(value: s, child: Text(s.isEmpty ? 'No scheme' : s)),
                             const DropdownMenuItem(value: 'custom', child: Text('Custom…')),
                           ],
-                          onChanged: (v) => setState(() {
-                            _customScheme = v == 'custom';
-                            if (!_customScheme) _scheme.text = v ?? '';
-                          }),
+                          onChanged: (v) {
+                            setState(() {
+                              _customScheme = v == 'custom';
+                              if (!_customScheme) _scheme.text = v ?? '';
+                            });
+                            _scheduleDraftSave();
+                          },
                         ),
                       ),
                     ]),
@@ -287,10 +498,16 @@ class _PartyFormScreenState extends ConsumerState<PartyFormScreen> {
                     label: 'Doctor (optional — leave blank if independent)',
                     icon: Icons.medical_services_outlined,
                     value: _doctor?.name,
-                    onClear: () => setState(() => _doctor = null),
+                    onClear: () {
+                      setState(() => _doctor = null);
+                      _scheduleDraftSave();
+                    },
                     onTap: () async {
                       final d = await showPickerSheet<Doctor>(context, title: 'Related doctor', items: doctors, label: (d) => d.name, subtitle: (d) => d.areaName);
-                      if (d != null) setState(() => _doctor = d);
+                      if (d != null) {
+                        setState(() => _doctor = d);
+                        _scheduleDraftSave();
+                      }
                     },
                   ),
                 ]),

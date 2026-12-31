@@ -130,7 +130,13 @@ class _VisitFormScreenState extends ConsumerState<VisitFormScreen> {
   @override
   Widget build(BuildContext context) {
     final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
-    final products = ref.watch(productsProvider).valueOrNull ?? const <Product>[];
+    final me = ref.watch(currentUserProvider).valueOrNull;
+    final sc = ref.watch(saleControlsProvider).valueOrNull;
+    final allProducts = ref.watch(productsProvider).valueOrNull ?? const <Product>[];
+    final products = allProducts
+        .where((p) => isMediportCompany(p.company) && (sc?.isProductAllowed(p, me?.isAdmin == true ? null : me?.id) ?? (p.active && !p.saleBlocked)))
+        .toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     if (!_init && widget.doctorId != null && doctors.isNotEmpty) {
       _doctor = doctors.where((d) => d.id == widget.doctorId).firstOrNull;
       _init = true;
@@ -216,7 +222,7 @@ class _VisitFormScreenState extends ConsumerState<VisitFormScreen> {
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
-                children: products.take(40).map((p) {
+                children: products.map((p) {
                   final sel = _products.contains(p.name);
                   return FilterChip(label: Text(p.name), selected: sel, onSelected: (v) => setState(() => v ? _products.add(p.name) : _products.remove(p.name)));
                 }).toList(),

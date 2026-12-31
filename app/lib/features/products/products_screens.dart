@@ -25,7 +25,9 @@ class _ProductsScreenState extends ConsumerState<ProductsScreen> {
   @override
   Widget build(BuildContext context) {
     final products = ref.watch(productsProvider);
-    final isAdmin = ref.watch(currentUserProvider).valueOrNull?.isAdmin == true;
+    final me = ref.watch(currentUserProvider).valueOrNull;
+    final sc = ref.watch(saleControlsProvider).valueOrNull;
+    final isAdmin = me?.isAdmin == true;
     return PremiumPage(
       title: 'Products',
       subtitle: 'Product MRP & contents',
@@ -35,7 +37,10 @@ class _ProductsScreenState extends ConsumerState<ProductsScreen> {
         AsyncSliver(
           value: products,
           builder: (all) {
-            final list = all.where((p) => _q.isEmpty || '${p.name} ${p.drugName}'.toLowerCase().contains(_q)).toList();
+            final visible = isAdmin
+                ? all.where((p) => p.active).toList()
+                : all.where((p) => sc?.isProductAllowed(p, me?.id) ?? (p.active && !p.saleBlocked)).toList();
+            final list = visible.where((p) => _q.isEmpty || '${p.name} ${p.drugName}'.toLowerCase().contains(_q)).toList();
             if (list.isEmpty) return const SliverFillRemaining(hasScrollBody: false, child: EmptyState(icon: Icons.inventory_2_outlined, title: 'No products'));
             return SliverList.builder(
               itemCount: list.length,

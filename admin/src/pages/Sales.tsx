@@ -1759,6 +1759,8 @@ export function Outstanding() {
   const { data, error, refresh } = useCollection("parties");
   const yeBalancesQ = useCollection("yearEndBalances");
   const notificationsQ = useCollection("notifications");
+  const colReqsQ = useCollection("paymentCollectionRequests");
+  const pendingPaysQ = useCollection("payments");
   const usersQ = useCollection("users");
   const [mr, setMr] = useState<string | null>(null);
   const [selectedParty, setSelectedParty] = useState<Doc | null>(null);
@@ -1788,6 +1790,27 @@ export function Outstanding() {
     }
     return m;
   }, [notificationsQ.data]);
+
+  const pendingReqByParty = useMemo(() => {
+    const m = new Map<string, { reqs: Doc[]; pays: Doc[] }>();
+    for (const r of colReqsQ.data ?? []) {
+      if ((r.status === "requested" || r.status === "pending_approval") && r.partyId) {
+        const pid = String(r.partyId);
+        const cur = m.get(pid) ?? { reqs: [], pays: [] };
+        cur.reqs.push(r);
+        m.set(pid, cur);
+      }
+    }
+    for (const p of pendingPaysQ.data ?? []) {
+      if (p.approval === "pending" && p.partyId) {
+        const pid = String(p.partyId);
+        const cur = m.get(pid) ?? { reqs: [], pays: [] };
+        cur.pays.push(p);
+        m.set(pid, cur);
+      }
+    }
+    return m;
+  }, [colReqsQ.data, pendingPaysQ.data]);
 
   const openRemindModal = (p: Doc) => {
     const matched =
@@ -1987,7 +2010,24 @@ export function Outstanding() {
   };
 
   const cols: Column<Doc>[] = [
-    { key: "name", label: "Party", render: (p) => <div><div className="font-semibold">{p.name}</div><div className="text-xs text-muted">{p.mobile}</div></div> },
+    {
+      key: "name",
+      label: "Party",
+      render: (p) => {
+        const pend = pendingReqByParty.get(p.id);
+        return (
+          <div>
+            <div className="font-semibold">{p.name}</div>
+            <div className="text-xs text-muted">{p.mobile}</div>
+            {pend && (pend.reqs.length > 0 || pend.pays.length > 0) && (
+              <div className="mt-0.5 flex flex-wrap gap-1">
+                <Badge color="amber">Payment request pending</Badge>
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
     { key: "areaName", label: "Area" },
     { key: "mrName", label: "Salesman" },
     { key: "lastOrderAt", label: "Last bill", value: (p) => toDate(p.lastOrderAt)?.getTime() ?? 0, render: (p) => fmtDate(p.lastOrderAt) },
@@ -2038,6 +2078,7 @@ export function Outstanding() {
     <>
       <PageHeader title="Outstanding" icon={Wallet} tone="rose" subtitle={`${inr(total)} receivable from ${num(due.length)} parties`} />
       {error && <ErrorBox error={error} />}
+      <PendingPaymentApprovals filterKind="party" showRequestsOnly onChanged={() => { refresh(); colReqsQ.refresh(); pendingPaysQ.refresh(); notificationsQ.refresh(); }} onMessage={(m) => { setToast(m); refresh(); colReqsQ.refresh(); pendingPaysQ.refresh(); }} />
       <Card className="mb-3 p-3">
         <div className="mb-2 text-xs font-bold uppercase tracking-wider text-muted">By salesman <span className="font-medium normal-case">— click to filter</span></div>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5">
@@ -2089,6 +2130,12 @@ export function Outstanding() {
                 </button>
               </div>
             </div>
+            {(pendingReqByParty.get(selectedParty.id)?.reqs.length ?? 0) > 0 && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                <span className="font-extrabold">Payment request pending: </span>
+                {pendingReqByParty.get(selectedParty.id)!.reqs.map((r) => `${r.fromMrName || "MR"} → ${r.toMrName || "MR"} (${inr(r.amount)} · ${r.status === "pending_approval" ? "Awaiting Admin Approval" : "Awaiting MR Collection"})`).join(" · ")}
+              </div>
+            )}
             {(activeRemByParty.get(selectedParty.id)?.length ?? 0) > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-950">
                 <div>

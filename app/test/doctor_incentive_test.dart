@@ -83,8 +83,13 @@ void main() {
 
     expect(find.text('Dr. Amit Chauhan'), findsOneWidget);
     expect(find.text('SHREE KRISHNA MEDICAL'), findsOneWidget);
-    expect(find.text('• PANTAPORT-DSR (30)'), findsOneWidget);
-    expect(find.text('• AZIPORT-250 (20)'), findsOneWidget);
+    expect(find.text('Product'), findsOneWidget);
+    expect(find.text('Qty'), findsOneWidget);
+    expect(find.text('Amount'), findsOneWidget);
+    expect(find.text('PANTAPORT-DSR'), findsOneWidget);
+    expect(find.text('30'), findsOneWidget);
+    expect(find.text('AZIPORT-250'), findsOneWidget);
+    expect(find.text('20'), findsOneWidget);
     expect(find.text('SHREE KRISHNA MEDICAL Total'), findsOneWidget);
     expect(find.text('Grand Total'), findsOneWidget);
     expect(find.textContaining('Settle '), findsNothing);

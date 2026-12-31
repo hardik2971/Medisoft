@@ -806,12 +806,22 @@ export const decidePaymentApproval = onCall(async (req) => {
     }
 
     if (!approve) {
+      const colReqIdRej = str(d.collectionRequestId);
+      const colReqSnapRej = colReqIdRej ? await tx.get(db.doc(`paymentCollectionRequests/${colReqIdRej}`)) : null;
       tx.update(pDocRef, {
         approval: "rejected",
         decisionNote: note,
         decidedBy: me.name,
         decidedAt: FieldValue.serverTimestamp(),
       });
+      if (colReqSnapRej?.exists) {
+        tx.update(colReqSnapRej.ref, {
+          status: "rejected",
+          decisionNote: note,
+          decidedBy: me.name,
+          decidedAt: FieldValue.serverTimestamp(),
+        });
+      }
       return;
     }
 
@@ -836,6 +846,8 @@ export const decidePaymentApproval = onCall(async (req) => {
     const remSnap = kind === "party" && type === "receipt" && accountId
       ? await tx.get(db.collection("notifications").where("partyId", "==", accountId).where("type", "==", "payment_reminder").where("resolved", "==", false))
       : null;
+    const colReqId = str(d.collectionRequestId);
+    const colReqSnap = colReqId ? await tx.get(db.doc(`paymentCollectionRequests/${colReqId}`)) : null;
 
     const { cnAllocations, cnTotal } = resolveCnAllocs(rawCnAllocs, cnSnaps, kind, accountId, accSnap.data(), new Map());
     const billAllocations: Array<{ billId: string; billNo: string; amount: number }> = [];
@@ -898,6 +910,172 @@ export const decidePaymentApproval = onCall(async (req) => {
     remSnap?.docs.forEach((nDoc) => {
       tx.update(nDoc.ref, { resolved: true, read: true, resolvedAt: FieldValue.serverTimestamp(), resolvedBy: me.name, resolvedPaymentId: id });
     });
+    if (colReqSnap?.exists) {
+      tx.update(colReqSnap.ref, {
+        status: "approved",
+        decisionNote: note,
+        decidedBy: me.name,
+        decidedAt: FieldValue.serverTimestamp(),
+      });
+    }
+  });
+
+  await invalidateAdminDashboardCache();
+  return { ok: true };
+});
+
+/** Admin: approve & settle directly (or reject) a pending MR-to-MR payment collection request. */
+export const decideCollectionRequest = onCall(async (req) => {
+  const me = await caller(req);
+  requireAdmin(me);
+  const id = str(req.data?.id);
+  const approve = req.data?.approve === true;
+  const note = str(req.data?.note).slice(0, 200);
+  if (!id) throw new HttpsError("invalid-argument", "Collection request ID required.");
+
+  const reqRef = db.doc(`paymentCollectionRequests/${id}`);
+  const preSnap = await reqRef.get();
+  if (!preSnap.exists) throw new HttpsError("not-found", "Collection request not found.");
+  const payDate = new Date();
+  if (approve) await assertDateWritable(payDate);
+
+  const mode = str(req.data?.mode) || "Cash";
+  const reference = str(req.data?.reference).slice(0, 100);
+  const book: Book = req.data?.book === "bank" ? "bank" : req.data?.book === "cash" ? "cash" : bookOfMode(mode);
+  const acc = approve ? await bookAccount(book, str(req.data?.accountBookId)) : null;
+
+  await db.runTransaction(async (tx) => {
+    const rSnap = await tx.get(reqRef);
+    if (!rSnap.exists) throw new HttpsError("not-found", "Collection request not found.");
+    const d = rSnap.data()!;
+    const st = str(d.status);
+    if (st === "approved" || st === "rejected") {
+      throw new HttpsError("failed-precondition", `Collection request is already ${st}.`);
+    }
+    if (st === "pending_approval" && str(d.paymentId)) {
+      throw new HttpsError("failed-precondition", "Payment entry already submitted — approve from Pending payment approvals.");
+    }
+
+    const notifId = str(d.notificationId);
+    const notifSnap = notifId ? await tx.get(db.doc(`notifications/${notifId}`)) : null;
+
+    if (!approve) {
+      tx.update(reqRef, {
+        status: "rejected",
+        decisionNote: note,
+        decidedBy: me.name,
+        decidedAt: FieldValue.serverTimestamp(),
+      });
+      if (notifSnap?.exists) {
+        tx.update(notifSnap.ref, { resolved: true, read: true, resolvedAt: FieldValue.serverTimestamp(), resolvedBy: me.name });
+      }
+      return;
+    }
+
+    const partyId = str(d.partyId);
+    const partyRef = db.doc(`parties/${partyId}`);
+    const pSnap = await tx.get(partyRef);
+    if (!pSnap.exists) throw new HttpsError("not-found", "Party not found.");
+    const rawAllocs = req.data?.billAllocations !== undefined
+      ? parseBillAllocs(req.data.billAllocations)
+      : parseBillAllocs(d.billAllocations);
+    const rawCnAllocs = req.data?.cnAllocations !== undefined
+      ? parseBillAllocs(req.data.cnAllocations)
+      : [];
+    const amount = round2(num(req.data?.amount ?? d.amount));
+    if (amount <= 0 && rawCnAllocs.length === 0) {
+      throw new HttpsError("invalid-argument", "Payment amount must be positive.");
+    }
+
+    const billSnaps = rawAllocs.length ? await tx.getAll(...rawAllocs.map((a) => db.doc(`orders/${a.id}`))) : [];
+    const cnSnaps = rawCnAllocs.length ? await tx.getAll(...rawCnAllocs.map((a) => db.doc(`orders/${a.id}`))) : [];
+    const remSnap = await tx.get(db.collection("notifications").where("partyId", "==", partyId).where("type", "==", "payment_reminder").where("resolved", "==", false));
+
+    const { cnAllocations, cnTotal } = resolveCnAllocs(rawCnAllocs, cnSnaps, "party", partyId, pSnap.data(), new Map());
+    const billAllocations: Array<{ billId: string; billNo: string; amount: number }> = [];
+    for (const [idx, a] of rawAllocs.entries()) {
+      const bs = billSnaps[idx];
+      if (!bs?.exists) continue;
+      const b = bs.data()!;
+      if (!billBelongsToAccount(b, "party", partyId, pSnap.data())) throw new HttpsError("invalid-argument", "Bill does not belong to party.");
+      const billNo = str(b.billNo) || `#${num(b.orderNo)}`;
+      billAllocations.push({ billId: a.id, billNo, amount: a.amount });
+      tx.update(bs.ref, { paidAmount: FieldValue.increment(a.amount) });
+    }
+    for (const ca of cnAllocations) {
+      tx.update(db.doc(`orders/${ca.cnId}`), { cnUsedAmount: FieldValue.increment(ca.amount) });
+    }
+
+    const fyCode = fyCodeForDate(payDate);
+    const payRef = db.collection("payments").doc();
+    const entryRef = db.collection("bookEntries").doc(`pay-${payRef.id}`);
+    const vatavAmount = Math.max(0, round2(num(req.data?.vatavAmount)));
+    const settledTot = round2(amount + cnTotal + vatavAmount);
+    const partyName = str(pSnap.data()!.name);
+    const mrId = str(d.toMrId || d.fromMrId || me.uid);
+    const mrName = str(d.toMrName || d.fromMrName || me.name);
+
+    tx.set(payRef, {
+      partyId,
+      partyName,
+      amount,
+      mode,
+      reference,
+      book,
+      accountBookId: acc!.id,
+      fyCode,
+      approval: "approved",
+      collectionRequestId: id,
+      requestedByMrId: str(d.fromMrId),
+      requestedByMrName: str(d.fromMrName),
+      ...(billAllocations.length ? { billAllocations } : {}),
+      ...(cnAllocations.length ? { cnAllocations, cnTotal } : {}),
+      ...(vatavAmount > 0 ? { vatavAmount } : {}),
+      date: FieldValue.serverTimestamp(),
+      mrId,
+      mrName,
+      bookEntryId: entryRef.id,
+      decidedBy: me.name,
+      decidedAt: FieldValue.serverTimestamp(),
+    });
+
+    tx.set(entryRef, {
+      ...entryBase(book, acc!.id, "receipt", amount, payDate),
+      accountKind: "party",
+      accountId: partyId,
+      accountName: partyName,
+      accountGroup: "Sundry Debtors",
+      narration: note || `Collection request (${str(d.fromMrName)} -> ${mrName}) approved by ${me.name}`,
+      chequeNo: reference,
+      mode,
+      voucherNo: "",
+      source: "Party receipt",
+      ...(billAllocations.length ? { billAllocations } : {}),
+      ...(cnAllocations.length ? { cnAllocations, cnTotal } : {}),
+      ...(vatavAmount > 0 ? { vatavAmount } : {}),
+      paymentId: payRef.id,
+      createdBy: me.uid,
+      createdByName: mrName,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    tx.update(partyRef, { outstanding: FieldValue.increment(-settledTot), lastPaymentAt: FieldValue.serverTimestamp() });
+    tx.update(reqRef, {
+      status: "approved",
+      paymentId: payRef.id,
+      collectedAmount: amount,
+      mode,
+      reference,
+      ...(billAllocations.length ? { billAllocations } : {}),
+      decidedBy: me.name,
+      decidedAt: FieldValue.serverTimestamp(),
+    });
+    remSnap.docs.forEach((nDoc) => {
+      tx.update(nDoc.ref, { resolved: true, read: true, resolvedAt: FieldValue.serverTimestamp(), resolvedBy: me.name, resolvedPaymentId: payRef.id });
+    });
+    if (notifSnap?.exists) {
+      tx.update(notifSnap.ref, { resolved: true, read: true, resolvedAt: FieldValue.serverTimestamp(), resolvedBy: me.name, resolvedPaymentId: payRef.id });
+    }
   });
 
   await invalidateAdminDashboardCache();

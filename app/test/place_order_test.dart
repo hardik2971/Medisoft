@@ -401,4 +401,74 @@ void main() {
     );
     expect(fallbackHist.netPerUnit(fallbackGstPct: 5), closeTo(21.0, 0.01));
   });
+
+  testWidgets('PlaceOrderScreen Sample mode shows only Product and Quantity without prices', (tester) async {
+    const salesman = AppUser(
+      id: 'mr-1',
+      name: 'Pradip',
+      username: 'pradip',
+      email: 'pradip@test.com',
+      mobile: '',
+      role: UserRole.mr,
+      areaIds: [],
+      companyList: [],
+      active: true,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          repoProvider.overrideWithValue(_FakeRepo(const {})),
+          currentUserProvider.overrideWith((ref) => Stream.value(salesman)),
+          partiesProvider.overrideWith((ref) => Stream.value([ptrParty])),
+          doctorsProvider.overrideWith((ref) => Stream.value(const [])),
+          productsProvider.overrideWith((ref) => Stream.value([product])),
+          saleControlsProvider.overrideWith((ref) => Stream.value(const SaleControls())),
+          stockBatchesProvider.overrideWith((ref) => Stream.value(const [])),
+          orderDraftsProvider.overrideWithValue(const []),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const PlaceOrderScreen(partyId: 'party-1'),
+        ),
+      ),
+    );
+
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    // Switch to Sample mode.
+    await tester.tap(find.text('Sample'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Place sample'), findsOneWidget);
+    expect(find.text('Add sample product'), findsOneWidget);
+    expect(find.text('Save sample'), findsOneWidget);
+    expect(find.textContaining('GST'), findsNothing);
+    expect(find.textContaining('₹'), findsNothing);
+
+    // Add a product and verify product picker & line card omit prices.
+    await tester.tap(find.text('Add sample product'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('METHYPORT-LITE'), findsOneWidget);
+    expect(find.text('10x10 · Stock 40'), findsOneWidget);
+    expect(find.textContaining('MRP'), findsNothing);
+    expect(find.textContaining('PTR'), findsNothing);
+
+    await tester.tap(find.text('METHYPORT-LITE'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('METHYPORT-LITE'), findsOneWidget);
+    expect(find.text('1 items · 1 qty'), findsOneWidget);
+    expect(find.textContaining('₹'), findsNothing);
+
+    // Increment quantity via '+' icon button.
+    await tester.tap(find.byIcon(Icons.add_circle_outline_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('1 items · 2 qty'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
 }

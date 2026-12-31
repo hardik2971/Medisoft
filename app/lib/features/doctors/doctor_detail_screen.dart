@@ -2329,73 +2329,126 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                       ),
                       if (expanded && partiesList.isNotEmpty) ...[
                         const Divider(height: 14),
-                        for (final party in partiesList) ...[
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 4, top: 2),
-                            child: Text(
-                              party.partyName,
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w800,
-                                color: AppColors.primaryDeep,
+                        for (final party in partiesList)
+                          () {
+                            final prods = party.products.values.toList()
+                              ..sort((a, b) => a.productName.compareTo(b.productName));
+                            final totalQty = prods.fold<int>(0, (s, p) => s + p.qty);
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 10),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: AppColors.line),
                               ),
-                            ),
-                          ),
-                          for (final prod in (party.products.values.toList()
-                            ..sort((a, b) => a.productName.compareTo(b.productName))))
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(12, 2, 0, 2),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      prod.qty > 0
-                                          ? '• ${prod.productName} (${prod.qty})'
-                                          : '• ${prod.productName}',
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        color: AppColors.textSecondary,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(12),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                      color: AppColors.primarySoft,
+                                      child: Text(
+                                        party.partyName,
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w800,
+                                          color: AppColors.primaryDeep,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  Text(
-                                    inr(prod.incentive),
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                      fontFeatures: [FontFeature.tabularFigures()],
+                                    Table(
+                                      columnWidths: const {
+                                        0: FlexColumnWidth(3.1),
+                                        1: FlexColumnWidth(0.95),
+                                        2: FlexColumnWidth(1.65),
+                                      },
+                                      border: TableBorder.symmetric(
+                                        inside: BorderSide(color: AppColors.line.withValues(alpha: 0.7), width: 0.8),
+                                      ),
+                                      defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                                      children: [
+                                        const TableRow(
+                                          decoration: BoxDecoration(color: Color(0xFFF1F5F9)),
+                                          children: [
+                                            Padding(
+                                              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                              child: Text('Product', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.textMuted)),
+                                            ),
+                                            Padding(
+                                              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                              child: Text('Qty', textAlign: TextAlign.right, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.textMuted)),
+                                            ),
+                                            Padding(
+                                              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                              child: Text('Amount', textAlign: TextAlign.right, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                                            ),
+                                          ],
+                                        ),
+                                        for (var idx = 0; idx < prods.length; idx++)
+                                          TableRow(
+                                            decoration: BoxDecoration(color: idx.isEven ? Colors.white : const Color(0xFFF8FAFC)),
+                                            children: [
+                                              Padding(
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                                child: Text(
+                                                  prods[idx].productName,
+                                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.text),
+                                                ),
+                                              ),
+                                              Padding(
+                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                                                child: Text(
+                                                  '${prods[idx].qty}',
+                                                  textAlign: TextAlign.right,
+                                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textMuted, fontFeatures: [FontFeature.tabularFigures()]),
+                                                ),
+                                              ),
+                                              Padding(
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                                child: Text(
+                                                  inr(prods[idx].incentive),
+                                                  textAlign: TextAlign.right,
+                                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()]),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        TableRow(
+                                          decoration: BoxDecoration(color: AppColors.primarySoft.withValues(alpha: 0.45)),
+                                          children: [
+                                            Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                              child: Text(
+                                                '${party.partyName} Total',
+                                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep),
+                                              ),
+                                            ),
+                                            Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                                              child: Text(
+                                                '$totalQty',
+                                                textAlign: TextAlign.right,
+                                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep, fontFeatures: [FontFeature.tabularFigures()]),
+                                              ),
+                                            ),
+                                            Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                              child: Text(
+                                                inr(party.total),
+                                                textAlign: TextAlign.right,
+                                                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: AppColors.primaryDeep, fontFeatures: [FontFeature.tabularFigures()]),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 4, 0, 8),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    '${party.partyName} Total',
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: AppColors.textMuted,
-                                    ),
-                                  ),
-                                ),
-                                Text(
-                                  inr(party.total),
-                                  style: const TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w900,
-                                    color: AppColors.primaryDeep,
-                                    fontFeatures: [FontFeature.tabularFigures()],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
+                            );
+                          }(),
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,

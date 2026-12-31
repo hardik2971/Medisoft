@@ -17,12 +17,12 @@
 import "./common"; // initialises admin SDK + global options first
 
 export { createUser, resolveLogin, updateUser } from "./users";
-export { deleteOrder, placeOrder, recordPayment, saveSaleReturn, setOrderStatus } from "./orders";
+export { createPaymentCollectionRequest, deleteOrder, placeOrder, recordPayment, saveSaleReturn, setOrderStatus } from "./orders";
 export { deleteSampleIssue, saveSampleIssue } from "./samples";
 export { getDashboard, getReport } from "./reports";
 export { getAdminDashboard } from "./admin";
 export { decidePriceAlert, deletePurchase, deletePurchaseOrder, saveBatch, savePurchase, savePurchaseOrder, savePurchaseReturn } from "./purchases";
 export { getTargets } from "./targets";
 export { deleteDoctorSettlement, recordDoctorSettlement } from "./doctors";
-export { adjustSupplierAdvance, decidePaymentApproval, deleteBookEntry, deleteReceipt, onExpenseCreated, onExpenseDeleted, onExpenseUpdated, postBookEntry, updateBookEntry, updateReceipt } from "./books";
+export { adjustSupplierAdvance, decideCollectionRequest, decidePaymentApproval, deleteBookEntry, deleteReceipt, onExpenseCreated, onExpenseDeleted, onExpenseUpdated, postBookEntry, updateBookEntry, updateReceipt } from "./books";
 export { closeYearEndAndRollover, freezeYearEndStock, getYearEndPreview, reopenFinancialYear, saveYearEndStockTally } from "./yearEnd";

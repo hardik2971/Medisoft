@@ -1023,21 +1023,24 @@ export function computeEffectiveBillDues(
 export function PendingPaymentApprovals({
   filterKind = "all",
   filterCnOnly = false,
+  showRequestsOnly = false,
   onChanged,
   onMessage,
 }: {
   filterKind?: "all" | "party" | "supplier";
   filterCnOnly?: boolean;
+  showRequestsOnly?: boolean;
   onChanged?: () => void;
   onMessage?: (m: string) => void;
 }) {
   const payQ = useCollection("payments");
   const supPayQ = useCollection("supplierPayments");
+  const colReqQ = useCollection("paymentCollectionRequests");
   const partiesQ = useCollection("parties");
   const suppliersQ = useCollection("suppliers");
   const accountsQ = useCollection("cashBankAccounts");
 
-  const [review, setReview] = useState<(Doc & { _col: "payments" | "supplierPayments" }) | null>(null);
+  const [review, setReview] = useState<(Doc & { _col: "payments" | "supplierPayments" | "paymentCollectionRequests" }) | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewBook, setReviewBook] = useState<Book>("cash");
   const [reviewBankId, setReviewBankId] = useState("");
@@ -1058,15 +1061,33 @@ export function PendingPaymentApprovals({
   );
 
   const allPending = useMemo(() => {
-    const out: Array<Doc & { _col: "payments" | "supplierPayments"; _kind: "party" | "supplier" }> = [];
+    const out: Array<Doc & { _col: "payments" | "supplierPayments" | "paymentCollectionRequests"; _kind: "party" | "supplier" }> = [];
+    if (filterKind !== "supplier" && !filterCnOnly) {
+      for (const r of colReqQ.data ?? []) {
+        if (r.status === "requested") {
+          out.push({
+            ...r,
+            mode: "Cash",
+            mrId: r.toMrId,
+            mrName: r.toMrName,
+            _col: "paymentCollectionRequests",
+            _kind: "party",
+          });
+        }
+      }
+    }
     if (filterKind !== "supplier") {
       for (const p of payQ.data ?? []) {
-        if (p.approval === "pending" && (!filterCnOnly || (Array.isArray(p.cnAllocations) && p.cnAllocations.length > 0))) {
+        if (
+          p.approval === "pending" &&
+          (!filterCnOnly || (Array.isArray(p.cnAllocations) && p.cnAllocations.length > 0)) &&
+          (!showRequestsOnly || Boolean(p.collectionRequestId))
+        ) {
           out.push({ ...p, _col: "payments", _kind: "party" });
         }
       }
     }
-    if (filterKind !== "party") {
+    if (filterKind !== "party" && !showRequestsOnly) {
       for (const s of supPayQ.data ?? []) {
         if (s.approval === "pending" && (!filterCnOnly || (Array.isArray(s.cnAllocations) && s.cnAllocations.length > 0))) {
           out.push({ ...s, _col: "supplierPayments", _kind: "supplier" });
@@ -1074,17 +1095,17 @@ export function PendingPaymentApprovals({
       }
     }
     return out.sort((a, b) => (toDate(b.date ?? b.createdAt)?.getTime() ?? 0) - (toDate(a.date ?? a.createdAt)?.getTime() ?? 0));
-  }, [payQ.data, supPayQ.data, filterKind, filterCnOnly]);
+  }, [payQ.data, supPayQ.data, colReqQ.data, filterKind, filterCnOnly, showRequestsOnly]);
 
   const pending = useMemo(() => {
     if (!mrFilter) return allPending;
     return allPending.filter((item) => {
       const pMr = item._kind === "party" ? (item.mrId || partyMap.get(item.partyId)?.mrId) : "";
-      return String(item.mrId || item.createdBy || pMr || "") === mrFilter;
+      return String(item.mrId || item.createdBy || pMr || "") === mrFilter || String(item.fromMrId || item.requestedByMrId || "") === mrFilter;
     });
   }, [allPending, mrFilter, partyMap]);
 
-  const openReview = async (item: Doc & { _col: "payments" | "supplierPayments"; _kind: "party" | "supplier" }) => {
+  const openReview = async (item: Doc & { _col: "payments" | "supplierPayments" | "paymentCollectionRequests"; _kind: "party" | "supplier" }) => {
     setReview(item);
     setReviewBook(item.book === "bank" ? "bank" : /^cash$/i.test(String(item.mode ?? "")) ? "cash" : "bank");
     setReviewBankId(String(item.accountBookId ?? bankAccs[0]?.id ?? ""));
@@ -1145,7 +1166,7 @@ export function PendingPaymentApprovals({
   }, [reviewBills, reviewAccDoc]);
 
   const decide = async (
-    item: Doc & { _col: "payments" | "supplierPayments" },
+    item: Doc & { _col: "payments" | "supplierPayments" | "paymentCollectionRequests" },
     approve: boolean,
     allocs?: Array<{ id: string; amount: number }>,
     book?: Book,
@@ -1155,20 +1176,34 @@ export function PendingPaymentApprovals({
   ) => {
     setBusyId(item.id);
     try {
-      await api("decidePaymentApproval", {
-        id: item.id,
-        col: item._col,
-        approve,
-        ...(allocs ? { billAllocations: allocs } : {}),
-        ...(cnAllocs ? { cnAllocations: cnAllocs } : {}),
-        ...(book ? { book } : {}),
-        ...(accBookId ? { accountBookId: accBookId } : {}),
-        ...(vatavAmt && vatavAmt > 0 ? { vatavAmount: vatavAmt } : {}),
-      });
-      notifyChanged("payments", "supplierPayments", "bookEntries", "parties", "suppliers", "orders", "purchases");
+      if (item._col === "paymentCollectionRequests") {
+        await api("decideCollectionRequest", {
+          id: item.id,
+          approve,
+          amount: Number(item.amount) || 0,
+          mode: book === "bank" ? "Bank" : "Cash",
+          ...(allocs ? { billAllocations: allocs } : {}),
+          ...(cnAllocs ? { cnAllocations: cnAllocs } : {}),
+          ...(book ? { book } : {}),
+          ...(accBookId ? { accountBookId: accBookId } : {}),
+          ...(vatavAmt && vatavAmt > 0 ? { vatavAmount: vatavAmt } : {}),
+        });
+      } else {
+        await api("decidePaymentApproval", {
+          id: item.id,
+          col: item._col,
+          approve,
+          ...(allocs ? { billAllocations: allocs } : {}),
+          ...(cnAllocs ? { cnAllocations: cnAllocs } : {}),
+          ...(book ? { book } : {}),
+          ...(accBookId ? { accountBookId: accBookId } : {}),
+          ...(vatavAmt && vatavAmt > 0 ? { vatavAmount: vatavAmt } : {}),
+        });
+      }
+      notifyChanged("payments", "supplierPayments", "paymentCollectionRequests", "notifications", "bookEntries", "parties", "suppliers", "orders", "purchases");
       setReview(null);
       onChanged?.();
-      onMessage?.(approve ? "Payment approved & bills cleared ✓" : "Payment rejected");
+      onMessage?.(approve ? "Payment approved & bills cleared ✓" : "Payment request rejected");
     } catch (e: unknown) {
       onMessage?.(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1183,9 +1218,17 @@ export function PendingPaymentApprovals({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-sm font-extrabold text-amber-900">
           <Clock3 className="size-4 text-amber-600" />
-          {filterCnOnly ? "Pending CN adjustment approvals" : "Pending payment approvals"} ({pending.length}{mrFilter ? ` / ${allPending.length}` : ""})
+          {showRequestsOnly
+            ? "MR Payment Collection Requests"
+            : filterCnOnly
+              ? "Pending CN adjustment approvals"
+              : "Pending payment approvals"} ({pending.length}{mrFilter ? ` / ${allPending.length}` : ""})
           <span className="text-xs font-normal text-amber-800">
-            {filterCnOnly ? "— review & approve CN adjustment directly to clear bills" : "— approve after deposit to clear bills & balance"}
+            {showRequestsOnly
+              ? "— approve to settle payment into party bills"
+              : filterCnOnly
+                ? "— review & approve CN adjustment directly to clear bills"
+                : "— approve after deposit to clear bills & balance"}
           </span>
         </div>
         {salesmen.length > 0 && (
@@ -1211,10 +1254,18 @@ export function PendingPaymentApprovals({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-bold text-ink">{name}</span>
                   <Badge color={isSup ? "blue" : "violet"}>{isSup ? "Purchase" : "Sale"}</Badge>
-                  <Badge color={item.mode === "Cash" ? "green" : cnAmt > 0 && cashAmt <= 0 ? "violet" : "blue"}>{item.mode}</Badge>
+                  {item._col === "paymentCollectionRequests" ? (
+                    <Badge color="amber">MR Collection Request</Badge>
+                  ) : (
+                    <Badge color={item.mode === "Cash" ? "green" : cnAmt > 0 && cashAmt <= 0 ? "violet" : "blue"}>{item.mode}</Badge>
+                  )}
+                  {(item.fromMrName || item.requestedByMrName) && (
+                    <Badge color="amber">Req: {item.fromMrName || item.requestedByMrName} → {item.toMrName || item.mrName}</Badge>
+                  )}
                 </div>
                 <div className="mt-0.5 text-xs text-muted">
-                  {fmtDate(item.date ?? item.createdAt)} · by {item.mrName || item.createdByName || "User"}
+                  {fmtDate(item.date ?? item.createdAt)} · {item._col === "paymentCollectionRequests" ? `assigned to ${item.toMrName || "MR"}` : `by ${item.mrName || item.createdByName || "User"}`}
+                  {item.note ? ` · ${item.note}` : ""}
                   {item.reference ? ` · Ref ${item.reference}` : ""}
                 </div>
                 {!!(allocs.length || cnAllocs.length) && (

@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../data/models/models.dart';
 import '../../features/auth/login_screen.dart';
 import '../../features/auth/splash_screen.dart';
+import '../../features/calculator/calculator_screen.dart';
 import '../../features/chat/chat_screens.dart';
 import '../../features/dashboard/dashboard_screen.dart';
 import '../../features/doctors/doctor_detail_screen.dart';
@@ -114,9 +115,29 @@ final routerProvider = Provider<GoRouter>((ref) {
             ),
           ),
           GoRoute(parentNavigatorKey: _shellKey, path: '/order/:id', pageBuilder: (c, s) => zoomPage(s, OrderDetailScreen(id: s.pathParameters['id']!))),
-          GoRoute(parentNavigatorKey: _shellKey, path: '/outstanding', pageBuilder: (c, s) => sharedAxisPage(s, SettleOutstandingScreen(initialPartyId: s.uri.queryParameters['partyId']))),
+          GoRoute(
+            parentNavigatorKey: _shellKey,
+            path: '/outstanding',
+            pageBuilder: (c, s) => sharedAxisPage(
+              s,
+              SettleOutstandingScreen(
+                initialPartyId: s.uri.queryParameters['partyId'],
+                initialRequestId: s.uri.queryParameters['requestId'],
+              ),
+            ),
+          ),
           GoRoute(parentNavigatorKey: _shellKey, path: '/outstanding/list', pageBuilder: (c, s) => sharedAxisPage(s, const OutstandingScreen())),
-          GoRoute(parentNavigatorKey: _shellKey, path: '/outstanding/settle', pageBuilder: (c, s) => slideUpPage(s, SettleOutstandingScreen(initialPartyId: s.uri.queryParameters['partyId']))),
+          GoRoute(
+            parentNavigatorKey: _shellKey,
+            path: '/outstanding/settle',
+            pageBuilder: (c, s) => slideUpPage(
+              s,
+              SettleOutstandingScreen(
+                initialPartyId: s.uri.queryParameters['partyId'],
+                initialRequestId: s.uri.queryParameters['requestId'],
+              ),
+            ),
+          ),
 
           // ---------------- Products, reports, masters
           GoRoute(parentNavigatorKey: _shellKey, path: '/products', pageBuilder: (c, s) => sharedAxisPage(s, const ProductsScreen())),
@@ -131,6 +152,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           // ---------------- Targets & office expense
           GoRoute(parentNavigatorKey: _shellKey, path: '/targets', pageBuilder: (c, s) => sharedAxisPage(s, const TargetsScreen())),
           GoRoute(parentNavigatorKey: _shellKey, path: '/expenses', pageBuilder: (c, s) => sharedAxisPage(s, const ExpensesScreen())),
+          GoRoute(parentNavigatorKey: _shellKey, path: '/calculator', pageBuilder: (c, s) => sharedAxisPage(s, const CalculatorScreen())),
         ],
       ),
     ],

@@ -10,8 +10,10 @@ export interface Column<T> {
   key: string;
   label: string;
   render?: (row: T) => ReactNode;
-  /** value used for sorting, search and CSV (defaults to row[key]) */
+  /** value used for sorting & search (defaults to row[key]) */
   value?: (row: T) => unknown;
+  /** optional formatted value specifically for CSV export (defaults to value) */
+  exportValue?: (row: T) => unknown;
   align?: "right" | "center";
   width?: number;
 }
@@ -117,8 +119,22 @@ export function DataTable<T extends Record<string, any>>({ rows, columns, onRowC
         </div>
         {toolbar}
         {exportName && (
-          <button className="btn-ghost" disabled={!filtered.length}
-            onClick={() => downloadCsv(exportName, filtered.map((r) => Object.fromEntries(columns.map((c) => [c.key, val(c, r)]))), columns.map((c) => ({ key: c.key, label: c.label })))}>
+          <button
+            className="btn-ghost"
+            disabled={!filtered.length}
+            onClick={() => {
+              const expCols = columns.filter((c) => c.label.trim().length > 0);
+              downloadCsv(
+                exportName,
+                filtered.map((r) =>
+                  Object.fromEntries(
+                    expCols.map((c) => [c.key, c.exportValue ? c.exportValue(r) : val(c, r)]),
+                  ),
+                ),
+                expCols.map((c) => ({ key: c.key, label: c.label })),
+              );
+            }}
+          >
             <Download className="size-3.5" /> Export
           </button>
         )}

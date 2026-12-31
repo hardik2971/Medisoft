@@ -77,26 +77,20 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
     }
   }
 
-  Future<void> _createGroup(AppUser me, List<AppUser> allUsers) async {
-    final groupId = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (_) => _CreateGroupSheet(me: me, allUsers: allUsers),
-    );
-    if (groupId != null && mounted) {
-      context.push('/chat/$groupId');
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final me = ref.watch(currentUserProvider).valueOrNull;
     final chatsAsync = ref.watch(chatsProvider);
     final usersAsync = ref.watch(usersProvider);
-    final allUsers = (usersAsync.valueOrNull ?? const <AppUser>[])
+    final canSeeAll = me?.canSeeAll == true;
+
+    final rawActiveUsers = (usersAsync.valueOrNull ?? const <AppUser>[])
         .where((u) => u.active && u.id != me?.id)
-        .toList()
+        .toList();
+
+    final visibleUsers = (canSeeAll
+            ? rawActiveUsers
+            : rawActiveUsers.where((u) => u.isAdmin).toList())
       ..sort((a, b) {
         final aMr = a.role == UserRole.mr;
         final bMr = b.role == UserRole.mr;
@@ -104,14 +98,35 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
         return a.name.toLowerCase().compareTo(b.name.toLowerCase());
       });
 
-    final chats = chatsAsync.valueOrNull ?? const <ChatThread>[];
+    // Salesmen opening Team Chat while users are loading wait cleanly instead of flashing an empty list.
+    if (me != null && !canSeeAll && usersAsync.isLoading && rawActiveUsers.isEmpty) {
+      return Scaffold(
+        backgroundColor: AppColors.bg,
+        appBar: AppBar(
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          title: const Text('Admin Chat', style: TextStyle(fontWeight: FontWeight.w800)),
+        ),
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    // Direct Admin Chat opens immediately for salesmen when a single active Admin exists.
+    if (me != null && !canSeeAll && visibleUsers.length == 1) {
+      return _DirectAdminChatView(me: me, admin: visibleUsers.first);
+    }
+
+    final visibleUserIds = visibleUsers.map((u) => u.id).toSet();
+    final chats = (chatsAsync.valueOrNull ?? const <ChatThread>[])
+        .where((c) => !c.isGroup && (canSeeAll || visibleUserIds.contains(c.otherPeerId(me?.id ?? ''))))
+        .toList();
+
     final dmByPeerId = <String, ChatThread>{};
     if (me != null) {
       for (final c in chats) {
-        if (!c.isGroup) {
-          final peerId = c.otherPeerId(me.id);
-          if (peerId.isNotEmpty) dmByPeerId[peerId] = c;
-        }
+        final peerId = c.otherPeerId(me.id);
+        if (peerId.isNotEmpty) dmByPeerId[peerId] = c;
       }
     }
 
@@ -122,41 +137,27 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
       return title.toLowerCase().contains(q) || c.lastMessage.toLowerCase().contains(q);
     }).toList();
 
-    final filteredUsers = allUsers.where((u) {
+    final filteredUsers = visibleUsers.where((u) {
       if (q.isEmpty) return true;
       return u.name.toLowerCase().contains(q) ||
           u.username.toLowerCase().contains(q) ||
           roleLabel(u.role).toLowerCase().contains(q);
     }).toList();
 
-    final salesmenCount = allUsers.where((u) => u.role == UserRole.mr).length;
+    final salesmenCount = visibleUsers.where((u) => u.role == UserRole.mr).length;
 
     return PremiumPage(
-      title: 'Team Chat',
-      subtitle: 'Groups & $salesmenCount salesmen',
-      actions: [
-        if (me != null)
-          FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.primaryDeep,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-              minimumSize: const Size(0, 34),
-            ),
-            onPressed: () => _createGroup(me, allUsers),
-            icon: const Icon(Icons.group_add_rounded, size: 16),
-            label: const Text('New group', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
-          ),
-      ],
+      title: canSeeAll ? 'Team Chat' : 'Admin Chat',
+      subtitle: canSeeAll ? '$salesmenCount salesmen · Direct chat' : 'Chat directly with Admin',
       slivers: [
         SliverToBoxAdapter(
           child: SearchBox(
-            hint: 'Search groups, messages, or salesmen…',
+            hint: canSeeAll ? 'Search messages or salesmen…' : 'Search Admin or messages…',
             onChanged: (v) => setState(() => _q = v),
           ),
         ),
         if (filteredChats.isNotEmpty && me != null) ...[
-          SliverToBoxAdapter(child: SectionHeader('Recent & Groups (${filteredChats.length})')),
+          SliverToBoxAdapter(child: SectionHeader('Recent Chats (${filteredChats.length})')),
           SliverList.builder(
             itemCount: filteredChats.length,
             itemBuilder: (_, i) {
@@ -165,8 +166,8 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
               final unread = unreadCount > 0;
               final title = c.displayTitle(me.id);
               final preview = c.lastMessage.isNotEmpty
-                  ? (c.lastSenderId == me.id ? 'You: ${c.lastMessage}' : '${c.isGroup && c.lastSenderName.isNotEmpty ? '${c.lastSenderName}: ' : ''}${c.lastMessage}')
-                  : (c.isGroup ? '${c.memberIds.length} members · Say hello' : 'Tap to message');
+                  ? (c.lastSenderId == me.id ? 'You: ${c.lastMessage}' : c.lastMessage)
+                  : 'Tap to message';
 
               return Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -176,30 +177,17 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
                   onTap: () => context.push('/chat/${c.id}'),
                   child: Row(
                     children: [
-                      c.isGroup
-                          ? const IconBubble(icon: Icons.groups_rounded, gradient: AppColors.violetGradient, size: 42)
-                          : Avatar(name: title, size: 42),
+                      Avatar(name: title, size: 42),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontWeight: unread ? FontWeight.w900 : FontWeight.w700, fontSize: 14.5),
-                                  ),
-                                ),
-                                if (c.isGroup)
-                                  Padding(
-                                    padding: const EdgeInsets.only(left: 6),
-                                    child: Pill('${c.memberIds.length}', color: AppColors.violet),
-                                  ),
-                              ],
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontWeight: unread ? FontWeight.w900 : FontWeight.w700, fontSize: 14.5),
                             ),
                             const SizedBox(height: 2),
                             Text(
@@ -248,12 +236,17 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
             },
           ),
         ],
-        SliverToBoxAdapter(child: SectionHeader('All Salesmen & Team (${filteredUsers.length})')),
-        if (usersAsync.isLoading && allUsers.isEmpty)
+        SliverToBoxAdapter(
+          child: SectionHeader(canSeeAll ? 'All Salesmen & Team (${filteredUsers.length})' : 'Admin (${filteredUsers.length})'),
+        ),
+        if (usersAsync.isLoading && rawActiveUsers.isEmpty)
           const SliverToBoxAdapter(child: ShimmerList(count: 4))
         else if (filteredUsers.isEmpty)
-          const SliverToBoxAdapter(
-            child: EmptyState(icon: Icons.people_outline_rounded, title: 'No team members found'),
+          SliverToBoxAdapter(
+            child: EmptyState(
+              icon: Icons.support_agent_rounded,
+              title: canSeeAll ? 'No team members found' : 'No admin available',
+            ),
           )
         else
           SliverList.builder(
@@ -332,148 +325,42 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
   }
 }
 
-class _CreateGroupSheet extends ConsumerStatefulWidget {
-  const _CreateGroupSheet({required this.me, required this.allUsers});
+class _DirectAdminChatView extends ConsumerStatefulWidget {
+  const _DirectAdminChatView({required this.me, required this.admin});
   final AppUser me;
-  final List<AppUser> allUsers;
+  final AppUser admin;
 
   @override
-  ConsumerState<_CreateGroupSheet> createState() => _CreateGroupSheetState();
+  ConsumerState<_DirectAdminChatView> createState() => _DirectAdminChatViewState();
 }
 
-class _CreateGroupSheetState extends ConsumerState<_CreateGroupSheet> {
-  final _nameCtrl = TextEditingController();
-  final Set<String> _selectedIds = {};
-  String _search = '';
-  bool _saving = false;
-
+class _DirectAdminChatViewState extends ConsumerState<_DirectAdminChatView> {
   @override
-  void dispose() {
-    _nameCtrl.dispose();
-    super.dispose();
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureDm());
   }
 
-  Future<void> _submit() async {
-    final name = _nameCtrl.text.trim();
-    if (name.isEmpty) {
-      toast(context, 'Enter a group name', error: true);
-      return;
-    }
-    if (_selectedIds.isEmpty) {
-      toast(context, 'Select at least one salesman or member', error: true);
-      return;
-    }
-    setState(() => _saving = true);
+  Future<void> _ensureDm() async {
+    if (!mounted) return;
     try {
-      final members = widget.allUsers.where((u) => _selectedIds.contains(u.id)).toList();
-      final id = await ref.read(repoProvider).createChatGroup(
-            me: widget.me,
-            name: name,
-            members: members,
-          );
-      if (mounted) Navigator.pop(context, id);
-    } catch (e) {
-      if (mounted) toast(context, friendlyError(e), error: true);
-      if (mounted) setState(() => _saving = false);
-    }
+      await ref.read(repoProvider).openOrCreateDm(me: widget.me, peer: widget.admin);
+    } catch (_) {}
   }
 
   @override
-  Widget build(BuildContext context) {
-    final q = _search.trim().toLowerCase();
-    final filtered = widget.allUsers.where((u) {
-      if (q.isEmpty) return true;
-      return u.name.toLowerCase().contains(q) || roleLabel(u.role).toLowerCase().contains(q);
-    }).toList();
-    final allSalesmenIds = widget.allUsers.where((u) => u.role == UserRole.mr).map((u) => u.id).toSet();
-    final allSalesmenSelected = allSalesmenIds.isNotEmpty && allSalesmenIds.every(_selectedIds.contains);
-
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(16, 4, 16, MediaQuery.viewInsetsOf(context).bottom + 16),
-        child: SizedBox(
-          height: MediaQuery.sizeOf(context).height * 0.78,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('Create Group', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
-              const SizedBox(height: 10),
-              AppField(
-                label: 'Group Name (e.g. Surat Sales Team)',
-                controller: _nameCtrl,
-                icon: Icons.groups_rounded,
-              ),
-              TextField(
-                onChanged: (v) => setState(() => _search = v),
-                decoration: const InputDecoration(
-                  hintText: 'Search salesmen or admins…',
-                  prefixIcon: Icon(Icons.search_rounded, size: 18),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                children: [
-                  FilterChip(
-                    label: Text('All Salesmen (${allSalesmenIds.length})'),
-                    selected: allSalesmenSelected,
-                    onSelected: (sel) => setState(() {
-                      if (sel) {
-                        _selectedIds.addAll(allSalesmenIds);
-                      } else {
-                        _selectedIds.removeAll(allSalesmenIds);
-                      }
-                    }),
-                  ),
-                  ActionChip(
-                    label: const Text('Clear'),
-                    onPressed: () => setState(() => _selectedIds.clear()),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Expanded(
-                child: ListView.builder(
-                  itemCount: filtered.length,
-                  itemBuilder: (_, i) {
-                    final u = filtered[i];
-                    final checked = _selectedIds.contains(u.id);
-                    return CheckboxListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      value: checked,
-                      onChanged: (v) => setState(() {
-                        if (v == true) {
-                          _selectedIds.add(u.id);
-                        } else {
-                          _selectedIds.remove(u.id);
-                        }
-                      }),
-                      secondary: Avatar(name: u.name, size: 32),
-                      title: Text(u.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                      subtitle: Text(roleLabel(u.role), style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted)),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: 10),
-              GradientButton(
-                label: _saving ? 'Creating…' : 'Create Group (${_selectedIds.length} selected)',
-                icon: Icons.check_circle_rounded,
-                onPressed: _saving ? null : _submit,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => ChatRoomScreen(
+        chatId: dmChatId(widget.me.id, widget.admin.id),
+        peerTitle: widget.admin.name.isNotEmpty ? widget.admin.name : 'Admin',
+        peerSubtitle: 'Admin',
+      );
 }
 
 class ChatRoomScreen extends ConsumerStatefulWidget {
-  const ChatRoomScreen({super.key, required this.chatId});
+  const ChatRoomScreen({super.key, required this.chatId, this.peerTitle, this.peerSubtitle});
   final String chatId;
+  final String? peerTitle;
+  final String? peerSubtitle;
 
   @override
   ConsumerState<ChatRoomScreen> createState() => _ChatRoomScreenState();
@@ -496,7 +383,18 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     if (chat.unreadCountFor(me.id) <= 0) return;
     if (_lastMarkedAt != null && lastAt != null && !_lastMarkedAt!.isBefore(lastAt)) return;
     _lastMarkedAt = lastAt ?? DateTime.now();
-    ref.read(repoProvider).markChatRead(widget.chatId, me.id);
+    try {
+      ref.read(repoProvider).markChatRead(widget.chatId, me.id);
+    } catch (_) {}
+  }
+
+  List<String> _effectiveMembers(ChatThread? chat) {
+    if (chat != null && chat.memberIds.isNotEmpty) return chat.memberIds;
+    if (widget.chatId.startsWith('dm__')) {
+      final parts = widget.chatId.split('__');
+      if (parts.length == 3) return [parts[1], parts[2]];
+    }
+    return const <String>[];
   }
 
   Future<void> _send(AppUser me) async {
@@ -505,12 +403,12 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     setState(() => _sending = true);
     _msgCtrl.clear();
     try {
-      final memberIds = ref.read(chatThreadProvider(widget.chatId)).valueOrNull?.memberIds ?? const <String>[];
+      final chat = ref.read(chatThreadProvider(widget.chatId)).valueOrNull;
       await ref.read(repoProvider).sendChatMessage(
             chatId: widget.chatId,
             sender: me,
             text: text,
-            memberIds: memberIds,
+            memberIds: _effectiveMembers(chat),
           );
     } catch (e) {
       if (mounted) toast(context, friendlyError(e), error: true);
@@ -537,7 +435,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
       }
       final caption = _msgCtrl.text.trim();
       _msgCtrl.clear();
-      final memberIds = ref.read(chatThreadProvider(widget.chatId)).valueOrNull?.memberIds ?? const <String>[];
+      final chat = ref.read(chatThreadProvider(widget.chatId)).valueOrNull;
       await ref.read(repoProvider).sendChatMessage(
             chatId: widget.chatId,
             sender: me,
@@ -546,7 +444,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
             attachmentName: picked.name.isNotEmpty ? picked.name : 'photo.jpg',
             attachmentData: 'data:image/jpeg;base64,${base64Encode(finalBytes)}',
             attachmentSize: finalBytes.length,
-            memberIds: memberIds,
+            memberIds: _effectiveMembers(chat),
           );
     } catch (e) {
       if (mounted) toast(context, friendlyError(e), error: true);
@@ -574,7 +472,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
       }
       final caption = _msgCtrl.text.trim();
       _msgCtrl.clear();
-      final memberIds = ref.read(chatThreadProvider(widget.chatId)).valueOrNull?.memberIds ?? const <String>[];
+      final chat = ref.read(chatThreadProvider(widget.chatId)).valueOrNull;
       await ref.read(repoProvider).sendChatMessage(
             chatId: widget.chatId,
             sender: me,
@@ -583,7 +481,7 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
             attachmentName: picked.name.isNotEmpty ? picked.name : 'document.pdf',
             attachmentData: 'data:application/pdf;base64,${base64Encode(bytes)}',
             attachmentSize: bytes.length,
-            memberIds: memberIds,
+            memberIds: _effectiveMembers(chat),
           );
     } catch (e) {
       if (mounted) toast(context, friendlyError(e), error: true);
@@ -684,52 +582,6 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     );
   }
 
-  void _openGroupInfo(BuildContext context, ChatThread chat, AppUser me, List<AppUser> allUsers) {
-    final canManage = me.isAdmin || chat.createdBy == me.id;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (ctx) => _GroupMembersSheet(
-        chat: chat,
-        me: me,
-        allUsers: allUsers,
-        canManage: canManage,
-        onDeleted: () {
-          if (mounted) Navigator.of(context).maybePop();
-        },
-      ),
-    );
-  }
-
-  Future<void> _confirmAndDeleteGroup(BuildContext context, ChatThread chat) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Delete group?'),
-        content: Text('Delete "${chat.name}" and all its messages? This cannot be undone.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    try {
-      await ref.read(repoProvider).deleteChatGroup(chat.id);
-      if (context.mounted) {
-        toast(context, 'Group deleted');
-        Navigator.of(context).maybePop();
-      }
-    } catch (e) {
-      if (context.mounted) toast(context, friendlyError(e), error: true);
-    }
-  }
-
   Future<void> _editMessageDialog(ChatMessage m, {required bool isLatest}) async {
     final ctrl = TextEditingController(text: m.text);
     final updated = await showDialog<String>(
@@ -777,19 +629,16 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
     final me = ref.watch(currentUserProvider).valueOrNull;
     final chat = ref.watch(chatThreadProvider(widget.chatId)).valueOrNull;
     final msgsAsync = ref.watch(chatMessagesProvider(widget.chatId));
-    final allUsers = ref.watch(usersProvider).valueOrNull ?? const <AppUser>[];
 
     WidgetsBinding.instance.addPostFrameCallback((_) => _markReadIfNeeded(chat, me));
 
-    final title = (chat != null && me != null) ? chat.displayTitle(me.id) : 'Chat';
+    final title = (chat != null && me != null) ? chat.displayTitle(me.id) : (widget.peerTitle ?? 'Admin Chat');
     final subtitle = chat == null
-        ? 'Loading…'
-        : (chat.isGroup
-            ? '${chat.memberIds.length} members'
-            : (() {
-                final otherRole = chat.memberRoles[chat.otherPeerId(me?.id ?? '')] ?? 'mr';
-                return otherRole == 'admin' || otherRole == 'superadmin' ? 'Admin' : 'Salesman';
-              })());
+        ? (widget.peerSubtitle ?? 'Direct Chat')
+        : (() {
+            final otherRole = chat.memberRoles[chat.otherPeerId(me?.id ?? '')] ?? 'mr';
+            return otherRole == 'admin' || otherRole == 'superadmin' ? 'Admin' : 'Salesman';
+          })();
 
     final msgs = msgsAsync.valueOrNull ?? const <ChatMessage>[];
 
@@ -807,21 +656,6 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
             Text(subtitle, style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted)),
           ],
         ),
-        actions: [
-          if (chat != null && chat.isGroup && me != null) ...[
-            IconButton(
-              tooltip: 'Group members',
-              icon: const Icon(Icons.groups_rounded),
-              onPressed: () => _openGroupInfo(context, chat, me, allUsers),
-            ),
-            if (me.isAdmin || chat.createdBy == me.id)
-              IconButton(
-                tooltip: 'Delete group',
-                icon: const Icon(Icons.delete_outline_rounded, color: AppColors.danger),
-                onPressed: () => _confirmAndDeleteGroup(context, chat),
-              ),
-          ],
-        ],
       ),
       body: Column(
         children: [
@@ -1064,172 +898,6 @@ class _ChatRoomScreenState extends ConsumerState<ChatRoomScreen> {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _GroupMembersSheet extends ConsumerStatefulWidget {
-  const _GroupMembersSheet({
-    required this.chat,
-    required this.me,
-    required this.allUsers,
-    required this.canManage,
-    this.onDeleted,
-  });
-  final ChatThread chat;
-  final AppUser me;
-  final List<AppUser> allUsers;
-  final bool canManage;
-  final VoidCallback? onDeleted;
-
-  @override
-  ConsumerState<_GroupMembersSheet> createState() => _GroupMembersSheetState();
-}
-
-class _GroupMembersSheetState extends ConsumerState<_GroupMembersSheet> {
-  late final TextEditingController _nameCtrl;
-  late final Set<String> _memberIds;
-  bool _saving = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _nameCtrl = TextEditingController(text: widget.chat.name);
-    _memberIds = widget.chat.memberIds.toSet();
-  }
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    setState(() => _saving = true);
-    try {
-      final activeById = {for (final u in widget.allUsers.where((u) => u.active)) u.id: u, widget.me.id: widget.me};
-      final members = _memberIds.map((id) => activeById[id]).whereType<AppUser>().toList();
-      await ref.read(repoProvider).updateChatGroup(
-            widget.chat.id,
-            name: _nameCtrl.text.trim(),
-            members: members,
-          );
-      if (mounted) {
-        toast(context, 'Group updated');
-        Navigator.pop(context);
-      }
-    } catch (e) {
-      if (mounted) toast(context, friendlyError(e), error: true);
-      if (mounted) setState(() => _saving = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final users = widget.allUsers.where((u) => u.active).toList()
-      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(16, 4, 16, MediaQuery.viewInsetsOf(context).bottom + 16),
-        child: SizedBox(
-          height: MediaQuery.sizeOf(context).height * 0.7,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('Group Info (${_memberIds.length})', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
-              const SizedBox(height: 10),
-              if (widget.canManage)
-                AppField(label: 'Group Name', controller: _nameCtrl, icon: Icons.groups_rounded),
-              Expanded(
-                child: ListView.builder(
-                  itemCount: users.length,
-                  itemBuilder: (_, i) {
-                    final u = users[i];
-                    final isMember = _memberIds.contains(u.id);
-                    if (!widget.canManage && !isMember) return const SizedBox.shrink();
-                    return CheckboxListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      value: isMember,
-                      onChanged: (!widget.canManage || u.id == widget.me.id)
-                          ? null
-                          : (v) => setState(() {
-                                if (v == true) {
-                                  _memberIds.add(u.id);
-                                } else {
-                                  _memberIds.remove(u.id);
-                                }
-                              }),
-                      secondary: Avatar(name: u.name, size: 32),
-                      title: Text(u.id == widget.me.id ? '${u.name} (You)' : u.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                      subtitle: Text(u.role == UserRole.mr ? 'Salesman' : 'Admin', style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted)),
-                    );
-                  },
-                ),
-              ),
-              if (widget.canManage) ...[
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(0, 46),
-                          foregroundColor: AppColors.danger,
-                          side: const BorderSide(color: AppColors.danger),
-                        ),
-                        onPressed: _saving
-                            ? null
-                            : () async {
-                                final ok = await showDialog<bool>(
-                                  context: context,
-                                  builder: (ctx) => AlertDialog(
-                                    title: const Text('Delete group?'),
-                                    content: Text('Delete "${widget.chat.name}" and all its messages?'),
-                                    actions: [
-                                      TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-                                      FilledButton(
-                                        style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
-                                        onPressed: () => Navigator.pop(ctx, true),
-                                        child: const Text('Delete'),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                                if (ok != true) return;
-                                setState(() => _saving = true);
-                                try {
-                                  await ref.read(repoProvider).deleteChatGroup(widget.chat.id);
-                                  if (mounted) {
-                                    toast(context, 'Group deleted');
-                                    Navigator.pop(context);
-                                    widget.onDeleted?.call();
-                                  }
-                                } catch (e) {
-                                  if (mounted) toast(context, friendlyError(e), error: true);
-                                  if (mounted) setState(() => _saving = false);
-                                }
-                              },
-                        icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                        label: const Text('Delete Group', style: TextStyle(fontWeight: FontWeight.w800)),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: GradientButton(
-                        label: _saving ? 'Saving…' : 'Save Changes',
-                        icon: Icons.save_rounded,
-                        onPressed: _saving ? null : _save,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ],
-          ),
-        ),
       ),
     );
   }

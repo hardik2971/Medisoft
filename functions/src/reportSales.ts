@@ -824,7 +824,11 @@ export async function reportSalesmanCommission(p: ReportParams): Promise<ReportR
 
 /** #14 Salesman wise Top Selling Product. */
 export async function reportSalesmanTopProducts(p: ReportParams): Promise<ReportResult> {
-  const [orders, prodList] = await Promise.all([loadOrders(p.from, p.to, p.mrId), loadProducts()]);
+  const [orders, prodList, scSnap] = await Promise.all([
+    loadOrders(p.from, p.to, p.mrId),
+    loadProducts(),
+    p.mobile ? db.doc("settings/saleControls").get() : Promise.resolve(null),
+  ]);
   const prods = byIdMap(prodList);
   const byProd = new Map<string, { name: string; mfg: string; qty: number; free: number; amount: number }>();
 
@@ -847,6 +851,44 @@ export async function reportSalesmanTopProducts(p: ReportParams): Promise<Report
     .sort((a, b) => b.totalQty - a.totalQty || b.amount - a.amount);
 
   if (p.mobile) {
+    const soldCount = rows.length;
+    const sc = (scSnap?.data() ?? {}) as Record<string, any>;
+    const globalBlockedCos = new Set(((sc.blockedCompanies as unknown[]) ?? []).map((c) => str(c).trim().toLowerCase()));
+    const globalAllowed = sc.mode === "onlySelected" ? new Set(((sc.allowedProductIds as unknown[]) ?? []).map(str)) : null;
+    const mrRule = p.mrId ? ((sc.mrRules ?? {})[p.mrId] as Record<string, any> | undefined) : undefined;
+    const mrBlockedProds = new Set(((mrRule?.blockedProductIds as unknown[]) ?? []).map(str));
+    const mrBlockedCos = new Set(((mrRule?.blockedCompanies as unknown[]) ?? []).map((c) => str(c).trim().toLowerCase()));
+    const mrAllowedProds = mrRule?.mode === "onlySelected" ? new Set(((mrRule?.allowedProductIds as unknown[]) ?? []).map(str)) : null;
+    const mrAllowedCos = mrRule?.mode === "onlySelected" ? new Set(((mrRule?.allowedCompanies as unknown[]) ?? []).map((c) => str(c).trim().toLowerCase())) : null;
+
+    const zeroRows: ReportRow[] = prodList
+      .filter((prod) => {
+        if (prod.active === false || prod.saleBlocked === true) return false;
+        if (p.mrId && Array.isArray(prod.blockedMrIds) && prod.blockedMrIds.includes(p.mrId)) return false;
+        const mfg = str(prod.company);
+        if (p.manufacturer && mfg !== p.manufacturer) return false;
+        const co = mfg.trim().toLowerCase();
+        if (co && globalBlockedCos.has(co)) return false;
+        if (globalAllowed && !globalAllowed.has(prod.id)) return false;
+        if (mrRule) {
+          if (mrBlockedProds.has(prod.id)) return false;
+          if (co && mrBlockedCos.has(co)) return false;
+          if (mrAllowedProds && !mrAllowedProds.has(prod.id) && !(co && mrAllowedCos?.has(co))) return false;
+        }
+        const name = str(prod.name);
+        return !byProd.has(prod.id) && !byProd.has(name);
+      })
+      .map((prod) => ({
+        name: str(prod.name),
+        mfg: str(prod.company),
+        qty: 0,
+        free: 0,
+        totalQty: 0,
+        amount: 0,
+      }))
+      .sort((a, b) => str(a.name).localeCompare(str(b.name)));
+
+    const allRows = [...rows, ...zeroRows];
     return {
       columns: [
         { key: "name", label: "Product Name" },
@@ -855,9 +897,9 @@ export async function reportSalesmanTopProducts(p: ReportParams): Promise<Report
         { key: "totalQty", label: "Total Qty", type: "qty", align: "right" },
         { key: "amount", label: "Amount (Excl. GST)", type: "money", align: "right" },
       ],
-      rows,
+      rows: allRows,
       summary: [
-        { label: "Products Sold", value: rows.length, type: "qty" },
+        { label: "Products Sold", value: soldCount, type: "qty" },
         { label: "Total Qty + Free", value: sumKey(rows, "totalQty"), type: "qty" },
         { label: "Total Value", value: sumKey(rows, "amount"), type: "money" },
       ],

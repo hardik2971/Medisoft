@@ -1,12 +1,9 @@
 import clsx from "clsx";
 import {
-  addDoc,
   collection,
   doc,
   getDoc,
-  getDocs,
   increment,
-  limit,
   limitToLast,
   onSnapshot,
   orderBy,
@@ -17,7 +14,7 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
-import { ArrowLeft, Check, Download, FileText, Image as ImageIcon, MessageSquare, Paperclip, Pencil, Plus, Search, Send, Trash2, Users, X } from "lucide-react";
+import { ArrowLeft, Download, FileText, Image as ImageIcon, MessageSquare, Paperclip, Pencil, Search, Send, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "../auth";
@@ -149,20 +146,22 @@ export default function Chat() {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [groupModal, setGroupModal] = useState<{ mode: "create" | "edit"; chat?: ChatDoc } | null>(null);
   const [previewImg, setPreviewImg] = useState<{ src: string; name: string } | null>(null);
   const [editingMsg, setEditingMsg] = useState<{ id: string; text: string; isLatest: boolean } | null>(null);
 
   const endRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // Live chats subscription for signed-in user
+  const canSeeAll = myRole === "admin" || myRole === "superadmin" || myRole === "manager";
+
+  // Live DM chats subscription for signed-in user (no group chats)
   useEffect(() => {
     if (!myUid) return;
     const q = query(collection(db, "chats"), where("memberIds", "array-contains", myUid));
     return onSnapshot(q, (snap) => {
       const rows = snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as ChatDoc)
+        .filter((c) => c.type !== "group")
         .sort((a, b) => {
           const ta = toDate(a.lastMessageAt ?? a.createdAt)?.getTime() ?? 0;
           const tb = toDate(b.lastMessageAt ?? b.createdAt)?.getTime() ?? 0;
@@ -172,16 +171,20 @@ export default function Chat() {
     });
   }, [myUid]);
 
-  // All active users (Salesmen first, then Admins/Managers)
+  // Admin/Manager sees all active salesmen & team; Salesman sees Admin(s) only.
   const teammates = useMemo(() => {
-    const list = (rawUsers ?? []).filter((u) => u.active !== false && u.id !== myUid);
+    const list = (rawUsers ?? []).filter((u) => {
+      if (u.active === false || u.id === myUid) return false;
+      if (!canSeeAll) return u.role === "admin" || u.role === "superadmin";
+      return true;
+    });
     return [...list].sort((a, b) => {
       const aMr = a.role === "mr" ? 0 : 1;
       const bMr = b.role === "mr" ? 0 : 1;
       if (aMr !== bMr) return aMr - bMr;
       return String(a.name || "").localeCompare(String(b.name || ""));
     });
-  }, [rawUsers, myUid]);
+  }, [rawUsers, myUid, canSeeAll]);
 
   const activeChat = useMemo(() => chats.find((c) => c.id === activeId) ?? null, [chats, activeId]);
 
@@ -219,13 +222,18 @@ export default function Chat() {
   }, [chats, myUid]);
 
   const ql = search.trim().toLowerCase();
+  const teammateIds = useMemo(() => new Set(teammates.map((u) => u.id)), [teammates]);
   const filteredChats = useMemo(
     () =>
       chats.filter((c) => {
+        if (!canSeeAll) {
+          const peer = (c.memberIds ?? []).find((id) => id !== myUid) ?? "";
+          if (!teammateIds.has(peer)) return false;
+        }
         if (!ql) return true;
         return chatTitle(c, myUid).toLowerCase().includes(ql) || String(c.lastMessage || "").toLowerCase().includes(ql);
       }),
-    [chats, myUid, ql],
+    [chats, myUid, ql, canSeeAll, teammateIds],
   );
 
   const filteredTeammates = useMemo(
@@ -397,39 +405,19 @@ export default function Chat() {
     }
   };
 
-  const deleteGroup = async (chat: ChatDoc) => {
-    if (!window.confirm(`Delete group "${chatTitle(chat, myUid)}" and all its messages?`)) return;
-    try {
-      const msgsSnap = await getDocs(query(collection(db, "chats", chat.id, "messages"), limit(300)));
-      const batch = writeBatch(db);
-      msgsSnap.forEach((d) => batch.delete(d.ref));
-      batch.delete(doc(db, "chats", chat.id));
-      await batch.commit();
-      if (activeId === chat.id) setActiveId("");
-      setToastMsg("Group deleted ✓");
-    } catch (err: unknown) {
-      setToastMsg(String((err as { message?: string })?.message ?? err));
-    }
-  };
-
   const salesmenCount = teammates.filter((u) => u.role === "mr").length;
 
   return (
     <div className="flex h-[calc(100vh-5.5rem)] overflow-hidden rounded-2xl border border-line bg-white shadow-[var(--shadow-soft)]">
-      {/* Left sidebar: Groups, Recent Chats & All Salesmen */}
+      {/* Left sidebar: Recent Chats & Salesmen */}
       <aside className={clsx("flex w-full flex-col border-r border-line bg-slate-50/50 md:w-80 lg:w-96", activeId ? "hidden md:flex" : "flex")}>
         <div className="flex items-center justify-between border-b border-line bg-white px-4 py-3">
           <div>
             <h1 className="text-base font-extrabold text-ink">Team Chat</h1>
-            <p className="text-[11px] font-medium text-muted">Groups &amp; {salesmenCount} active salesmen</p>
+            <p className="text-[11px] font-medium text-muted">
+              {canSeeAll ? `${salesmenCount} active salesmen · Direct chat` : "Direct Admin chat"}
+            </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setGroupModal({ mode: "create" })}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700"
-          >
-            <Plus className="size-3.5" /> New Group
-          </button>
         </div>
 
         <div className="border-b border-line bg-white px-3 py-2">
@@ -438,7 +426,7 @@ export default function Chat() {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search groups or salesmen…"
+              placeholder={canSeeAll ? "Search messages or salesmen…" : "Search Admin or messages…"}
               className="w-full bg-transparent text-xs outline-none"
             />
           </div>
@@ -448,7 +436,7 @@ export default function Chat() {
           {filteredChats.length > 0 && (
             <div>
               <div className="px-2 pb-1 text-[10px] font-extrabold tracking-wider text-slate-400 uppercase">
-                Recent &amp; Groups ({filteredChats.length})
+                Recent Chats ({filteredChats.length})
               </div>
               <div className="space-y-1">
                 {filteredChats.map((c) => {
@@ -466,13 +454,7 @@ export default function Chat() {
                         isSel ? "bg-emerald-50 ring-1 ring-emerald-200" : "hover:bg-white",
                       )}
                     >
-                      {c.type === "group" ? (
-                        <div className="grid size-9 shrink-0 place-items-center rounded-full bg-violet-100 text-violet-700">
-                          <Users className="size-4" />
-                        </div>
-                      ) : (
-                        <Avatar name={title} size={36} />
-                      )}
+                      <Avatar name={title} size={36} />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1">
                           <span className={clsx("truncate text-[13px]", unread ? "font-extrabold text-ink" : "font-bold text-slate-800")}>
@@ -485,10 +467,8 @@ export default function Chat() {
                         <div className="flex items-center justify-between gap-2">
                           <p className={clsx("truncate text-[11.5px]", unread ? "font-semibold text-ink" : "text-muted")}>
                             {c.lastMessage
-                              ? `${c.lastSenderId === myUid ? "You: " : c.type === "group" && c.lastSenderName ? `${c.lastSenderName}: ` : ""}${c.lastMessage}`
-                              : c.type === "group"
-                                ? `${(c.memberIds ?? []).length} members`
-                                : "Tap to chat"}
+                              ? `${c.lastSenderId === myUid ? "You: " : ""}${c.lastMessage}`
+                              : "Tap to chat"}
                           </p>
                           {unreadCount > 0 && (
                             <span className="grid min-w-4 shrink-0 place-items-center rounded-full bg-rose-600 px-1.5 text-[10px] leading-4 font-extrabold text-white">
@@ -506,7 +486,7 @@ export default function Chat() {
 
           <div>
             <div className="px-2 pb-1 text-[10px] font-extrabold tracking-wider text-slate-400 uppercase">
-              All Salesmen &amp; Team ({filteredTeammates.length})
+              {canSeeAll ? `All Salesmen & Team (${filteredTeammates.length})` : `Admin (${filteredTeammates.length})`}
             </div>
             <div className="space-y-1">
               {filteredTeammates.map((u) => {
@@ -561,9 +541,11 @@ export default function Chat() {
               <div className="mx-auto grid size-12 place-items-center rounded-2xl bg-emerald-50 text-emerald-600">
                 <MessageSquare className="size-6" />
               </div>
-              <h2 className="text-sm font-extrabold text-ink">Select a salesman or group</h2>
+              <h2 className="text-sm font-extrabold text-ink">{canSeeAll ? "Select a salesman" : "Direct Admin Chat"}</h2>
               <p className="text-xs text-muted">
-                All salesmen are listed on the left. Click any salesman to send a direct message, or create a group.
+                {canSeeAll
+                  ? "All salesmen are listed on the left. Click any salesman to send a direct message."
+                  : "Click Admin on the left to start a direct conversation."}
               </p>
             </div>
           </div>
@@ -579,43 +561,12 @@ export default function Chat() {
                 >
                   <ArrowLeft className="size-4" />
                 </button>
-                {activeChat.type === "group" ? (
-                  <div className="grid size-9 shrink-0 place-items-center rounded-full bg-violet-100 text-violet-700">
-                    <Users className="size-4" />
-                  </div>
-                ) : (
-                  <Avatar name={chatTitle(activeChat, myUid)} size={36} />
-                )}
+                <Avatar name={chatTitle(activeChat, myUid)} size={36} />
                 <div className="min-w-0">
                   <div className="truncate text-sm font-extrabold text-ink">{chatTitle(activeChat, myUid)}</div>
-                  <div className="truncate text-[11px] text-muted">
-                    {activeChat.type === "group"
-                      ? `${(activeChat.memberIds ?? []).length} members · ${Object.values(activeChat.memberNames ?? {}).slice(0, 4).join(", ")}`
-                      : "Direct Chat"}
-                  </div>
+                  <div className="truncate text-[11px] text-muted">Direct Chat</div>
                 </div>
               </div>
-              {activeChat.type === "group" && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setGroupModal({ mode: "edit", chat: activeChat })}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                  >
-                    <Users className="size-3.5" /> Members ({(activeChat.memberIds ?? []).length})
-                  </button>
-                  {(myRole === "admin" || myRole === "superadmin" || activeChat.createdBy === myUid) && (
-                    <button
-                      type="button"
-                      onClick={() => deleteGroup(activeChat)}
-                      title="Delete group"
-                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
-                    >
-                      <Trash2 className="size-3.5" /> Delete
-                    </button>
-                  )}
-                </div>
-              )}
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
@@ -633,9 +584,6 @@ export default function Chat() {
                           mine ? "rounded-br-sm bg-emerald-600 text-white" : "rounded-bl-sm border border-line bg-white text-ink",
                         )}
                       >
-                        {!mine && activeChat.type === "group" && (
-                          <div className="mb-0.5 text-[10.5px] font-extrabold text-emerald-700">{m.senderName}</div>
-                        )}
                         {m.type === "image" && m.attachmentData && (
                           <button
                             type="button"
@@ -769,23 +717,6 @@ export default function Chat() {
         )}
       </section>
 
-      {groupModal && (
-        <GroupModal
-          mode={groupModal.mode}
-          existing={groupModal.chat}
-          myUid={myUid}
-          myName={myName}
-          myRole={myRole}
-          teammates={teammates}
-          onClose={() => setGroupModal(null)}
-          onDone={(id, msg) => {
-            setGroupModal(null);
-            setActiveId(id);
-            setToastMsg(msg);
-          }}
-        />
-      )}
-
       {previewImg && (
         <div
           className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/80 p-4"
@@ -817,177 +748,6 @@ export default function Chat() {
       )}
 
       <Toast message={toastMsg} onDone={() => setToastMsg(null)} />
-    </div>
-  );
-}
-
-function GroupModal({
-  mode,
-  existing,
-  myUid,
-  myName,
-  myRole,
-  teammates,
-  onClose,
-  onDone,
-}: {
-  mode: "create" | "edit";
-  existing?: ChatDoc;
-  myUid: string;
-  myName: string;
-  myRole: string;
-  teammates: Doc[];
-  onClose: () => void;
-  onDone: (id: string, toast: string) => void;
-}) {
-  const [name, setName] = useState(existing?.name ?? "");
-  const [q, setQ] = useState("");
-  const [selected, setSelected] = useState<Set<string>>(() => new Set((existing?.memberIds ?? []).filter((id) => id !== myUid)));
-  const [busy, setBusy] = useState(false);
-
-  const salesmenIds = useMemo(() => teammates.filter((u) => u.role === "mr").map((u) => u.id), [teammates]);
-  const allSalesmenChecked = salesmenIds.length > 0 && salesmenIds.every((id) => selected.has(id));
-  const shown = useMemo(
-    () =>
-      teammates.filter((u) => {
-        if (!q.trim()) return true;
-        return String(u.name || "").toLowerCase().includes(q.trim().toLowerCase());
-      }),
-    [teammates, q],
-  );
-
-  const toggle = (id: string) => {
-    const next = new Set(selected);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setSelected(next);
-  };
-
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim() || selected.size === 0 || !myUid) return;
-    setBusy(true);
-    try {
-      const idsSet = new Set([myUid, ...selected]);
-      const ids = [...idsSet].sort();
-      const memberNames: Record<string, string> = { [myUid]: myName };
-      const memberRoles: Record<string, string> = { [myUid]: myRole };
-      for (const u of teammates) {
-        if (idsSet.has(u.id)) {
-          memberNames[u.id] = String(u.name || u.username || "Member");
-          memberRoles[u.id] = String(u.role || "mr");
-        }
-      }
-      if (mode === "edit" && existing) {
-        await updateDoc(doc(db, "chats", existing.id), {
-          name: name.trim(),
-          memberIds: ids,
-          memberNames,
-          memberRoles,
-        });
-        onDone(existing.id, "Group updated ✓");
-      } else {
-        const ref = await addDoc(collection(db, "chats"), {
-          type: "group",
-          name: name.trim(),
-          memberIds: ids,
-          memberNames,
-          memberRoles,
-          createdBy: myUid,
-          createdByName: myName,
-          createdAt: serverTimestamp(),
-          lastMessage: "",
-          lastSenderId: "",
-          lastSenderName: "",
-          lastReadAt: { [myUid]: serverTimestamp() },
-        });
-        onDone(ref.id, "Group created ✓");
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/35 p-4">
-      <form onSubmit={save} className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <h3 className="text-sm font-extrabold text-ink">{mode === "edit" ? "Manage Group" : "Create New Group"}</h3>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-slate-100">
-            <X className="size-4" />
-          </button>
-        </div>
-        <div className="space-y-3 p-4">
-          <div>
-            <label className="mb-1 block text-xs font-bold text-slate-600">Group Name</label>
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Surat Sales Team"
-              required
-              className="w-full rounded-xl border border-line px-3 py-2 text-sm outline-none focus:border-emerald-500"
-            />
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Filter salesmen…"
-              className="min-w-0 flex-1 rounded-lg border border-line px-2.5 py-1 text-xs outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                const next = new Set(selected);
-                if (allSalesmenChecked) salesmenIds.forEach((id) => next.delete(id));
-                else salesmenIds.forEach((id) => next.add(id));
-                setSelected(next);
-              }}
-              className={clsx(
-                "rounded-lg px-2.5 py-1 text-xs font-bold transition",
-                allSalesmenChecked ? "bg-emerald-600 text-white" : "bg-emerald-50 text-emerald-700 hover:bg-emerald-100",
-              )}
-            >
-              {allSalesmenChecked ? "✓ All Salesmen" : `Select All Salesmen (${salesmenIds.length})`}
-            </button>
-          </div>
-          <div className="max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-line">
-            {shown.map((u) => {
-              const checked = selected.has(u.id);
-              return (
-                <label key={u.id} className="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-slate-50">
-                  <input type="checkbox" checked={checked} onChange={() => toggle(u.id)} className="sr-only" />
-                  <span
-                    className={clsx(
-                      "grid size-4 place-items-center rounded border",
-                      checked ? "border-emerald-600 bg-emerald-600 text-white" : "border-slate-300 bg-white",
-                    )}
-                  >
-                    {checked && <Check className="size-3" />}
-                  </span>
-                  <Avatar name={String(u.name || "?")} size={28} />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-bold text-ink">{u.name || u.username}</div>
-                    <div className="text-[10.5px] text-muted uppercase">{u.role === "mr" ? "Salesman" : u.role}</div>
-                  </div>
-                </label>
-              );
-            })}
-          </div>
-        </div>
-        <div className="flex items-center justify-end gap-2 border-t border-line bg-slate-50 px-4 py-3">
-          <button type="button" onClick={onClose} className="rounded-lg px-3 py-1.5 text-xs font-bold text-muted hover:bg-slate-200">
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={!name.trim() || selected.size === 0 || busy}
-            className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-40"
-          >
-            {busy ? "Saving…" : mode === "edit" ? `Save (${selected.size})` : `Create Group (${selected.size})`}
-          </button>
-        </div>
-      </form>
     </div>
   );
 }

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -8,6 +10,7 @@ import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
 import '../parties/party_detail_screen.dart';
+import 'settle_outstanding_screen.dart' show showRequestMrCollectionDialog;
 
 /// Outstanding report — salesman-wise, all parties, with clickable bill-wise pending payment history and share per party or group.
 class OutstandingScreen extends ConsumerStatefulWidget {
@@ -29,6 +32,7 @@ class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
   Widget build(BuildContext context) {
     final me = ref.watch(currentUserProvider).valueOrNull;
     final parties = ref.watch(partiesProvider);
+    final pendingIds = ref.watch(pendingRequestPartyIdsProvider);
     final sc = ref.watch(saleControlsProvider).valueOrNull;
     final scope = ref.watch(scopeMrIdProvider);
     final seeAllOs = sc?.canViewAllOutstanding(me) ?? (scope == null);
@@ -228,6 +232,11 @@ class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
                                   for (final p in groups[k]!)
                                     () {
                                       final pExpanded = _expandedParties.contains(p.id);
+                                      final now = DateTime.now();
+                                      final nowDay = DateTime(now.year, now.month, now.day);
+                                      final lastDays = p.lastOrderAt == null
+                                          ? null
+                                          : math.max(0, nowDay.difference(DateTime(p.lastOrderAt!.year, p.lastOrderAt!.month, p.lastOrderAt!.day)).inDays);
                                       return Column(
                                         children: [
                                           Container(
@@ -249,7 +258,32 @@ class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
                                                   color: pExpanded ? AppColors.primaryDeep : AppColors.text,
                                                 ),
                                               ),
-                                              subtitle: Text('${p.areaName.isNotEmpty ? '${p.areaName} · ' : ''}Tap for bill dues', style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5)),
+                                              subtitle: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Text(
+                                                    '${p.areaName.isNotEmpty ? '${p.areaName} · ' : ''}${lastDays != null ? '${lastDays}d · ' : ''}Tap for bill dues',
+                                                    style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+                                                  ),
+                                                  if (pendingIds.contains(p.id))
+                                                    Padding(
+                                                      padding: const EdgeInsets.only(top: 3),
+                                                      child: Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                                        decoration: BoxDecoration(
+                                                          color: const Color(0xFFFEF3C7),
+                                                          borderRadius: BorderRadius.circular(6),
+                                                          border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.45)),
+                                                        ),
+                                                        child: const Text(
+                                                          'Payment request pending',
+                                                          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFFB45309)),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                ],
+                                              ),
                                               onTap: () => setState(() => pExpanded ? _expandedParties.remove(p.id) : _expandedParties.add(p.id)),
                                               trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                                                 Text(inr(p.outstanding), style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.danger)),
@@ -317,46 +351,140 @@ class _PartyDueBillsPanel extends ConsumerWidget {
         ),
         data: (orders) {
           final activeFy = ref.watch(activeFyProvider);
+          final pendingIds = ref.watch(pendingRequestPartyIdsProvider);
+          final partyReqs = ref.watch(pendingRequestsByPartyProvider)[party.id] ?? const <PaymentCollectionRequest>[];
           final unpaid = effectiveUnpaidBills(orders, party.outstanding).reversed.toList();
+          final now = DateTime.now();
+          final nowDay = DateTime(now.year, now.month, now.day);
+          int billDaysFor(SalesOrder o) {
+            final raw = o.billedAt ?? o.createdAt;
+            return math.max(0, nowDay.difference(DateTime(raw.year, raw.month, raw.day)).inDays);
+          }
+
+          final maxDays = unpaid.isEmpty ? 0 : unpaid.map((u) => billDaysFor(u.order)).reduce(math.max);
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(children: [
-                Text(
-                  unpaid.isEmpty ? 'No bill breakdown available' : 'Pending bills (${unpaid.length})',
-                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted),
+              if (pendingIds.contains(party.id) || partyReqs.isNotEmpty) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.45)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.pending_actions_rounded, size: 16, color: Color(0xFFB45309)),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          partyReqs.isNotEmpty
+                              ? 'Payment request pending · ${partyReqs.first.fromMrName} → ${partyReqs.first.toMrName} (${inr(partyReqs.first.amount)})'
+                              : 'Payment request pending',
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Color(0xFF92400E)),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                const Spacer(),
-                InkWell(
-                  onTap: () => context.push('/outstanding/settle?partyId=${party.id}'),
-                  borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: AppColors.primaryDeep,
-                      borderRadius: BorderRadius.circular(8),
+              ],
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          unpaid.isEmpty ? 'No bill breakdown available' : 'Pending bills (${unpaid.length})',
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.textMuted),
+                        ),
+                        if (unpaid.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: AppColors.danger.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '${maxDays}d',
+                              style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: AppColors.danger),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                    child: const Row(children: [
-                      Icon(Icons.payments_rounded, size: 12, color: Colors.white),
-                      SizedBox(width: 4),
-                      Text('Settle', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white)),
-                    ]),
-                  ),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        InkWell(
+                          onTap: () => showRequestMrCollectionDialog(context, ref, party),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF3C7),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.45)),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.send_to_mobile_rounded, size: 12, color: Color(0xFFB45309)),
+                                SizedBox(width: 4),
+                                Text('Request MR', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF92400E))),
+                              ],
+                            ),
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () => context.push('/outstanding/settle?partyId=${party.id}'),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: AppColors.primaryDeep,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.payments_rounded, size: 12, color: Colors.white),
+                                SizedBox(width: 4),
+                                Text('Settle', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white)),
+                              ],
+                            ),
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () => context.push('/party/${party.id}'),
+                          borderRadius: BorderRadius.circular(8),
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text('Open party', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.primaryDeep)),
+                                SizedBox(width: 2),
+                                Icon(Icons.open_in_new_rounded, size: 13, color: AppColors.primaryDeep),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                InkWell(
-                  onTap: () => context.push('/party/${party.id}'),
-                  borderRadius: BorderRadius.circular(8),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    child: Row(children: [
-                      Text('Open party', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.primaryDeep)),
-                      SizedBox(width: 2),
-                      Icon(Icons.open_in_new_rounded, size: 13, color: AppColors.primaryDeep),
-                    ]),
-                  ),
-                ),
-              ]),
+              ),
               if (unpaid.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 ClipRRect(
@@ -368,9 +496,10 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                     ),
                     child: Table(
                       columnWidths: const {
-                        0: FlexColumnWidth(1.6),
-                        1: FlexColumnWidth(2.4),
-                        2: FlexColumnWidth(1.9),
+                        0: FlexColumnWidth(1.45),
+                        1: FlexColumnWidth(2.15),
+                        2: FlexColumnWidth(0.95),
+                        3: FlexColumnWidth(1.75),
                       },
                       border: TableBorder.symmetric(
                         inside: BorderSide(color: AppColors.line.withValues(alpha: 0.7), width: 0.8),
@@ -381,15 +510,19 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                           decoration: const BoxDecoration(color: AppColors.primarySoft),
                           children: const [
                             Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                               child: Text('Date', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
                             ),
                             Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                               child: Text('Bill No.', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
                             ),
                             Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                              child: Text('Days', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                            ),
+                            Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                               child: Text('Amount', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
                             ),
                           ],
@@ -398,6 +531,7 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                           () {
                             final o = u.order;
                             final dt = fmtDateShort(o.billedAt ?? o.createdAt);
+                            final days = billDaysFor(o);
                             void openBill() => context.push('/order/${o.id}');
                             return TableRow(
                               decoration: BoxDecoration(color: idx.isEven ? Colors.white : const Color(0xFFF8FAFC)),
@@ -405,14 +539,14 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                                 TableRowInkWell(
                                   onTap: openBill,
                                   child: Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                                    child: Text(dt, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.textSecondary, fontFeatures: [FontFeature.tabularFigures()])),
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+                                    child: Text(dt, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary, fontFeatures: [FontFeature.tabularFigures()])),
                                   ),
                                 ),
                                 TableRowInkWell(
                                   onTap: openBill,
                                   child: Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
@@ -451,7 +585,23 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                                 TableRowInkWell(
                                   onTap: openBill,
                                   child: Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                                    child: Text(
+                                      '${days}d',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                        color: days >= 30 ? AppColors.danger : AppColors.textSecondary,
+                                        fontFeatures: const [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                TableRowInkWell(
+                                  onTap: openBill,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
                                     child: Row(
                                       mainAxisAlignment: MainAxisAlignment.end,
                                       children: [
@@ -476,15 +626,19 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                             decoration: BoxDecoration(color: AppColors.primarySoft.withValues(alpha: 0.65)),
                             children: [
                               const Padding(
-                                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 9),
                                 child: Text('Total', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
                               ),
                               Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
                                 child: Text('${unpaid.length} bills', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.primaryDeep)),
                               ),
                               Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                                child: Text('${maxDays}d', textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.danger)),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
                                 child: Text(
                                   inr(unpaid.fold<double>(0, (s, u) => s + u.due)),
                                   textAlign: TextAlign.right,

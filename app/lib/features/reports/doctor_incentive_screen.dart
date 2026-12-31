@@ -614,38 +614,60 @@ class _DoctorIncentiveCard extends StatelessWidget {
           InkWell(
             onTap: onToggle,
             borderRadius: BorderRadius.circular(12),
-            child: Row(children: [
-              Avatar(name: name, size: 40),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${area.isNotEmpty ? '$area · ' : ''}${parties.length} ${parties.length == 1 ? 'party' : 'parties'} · $billCount ${billCount == 1 ? 'bill' : 'bills'}',
-                    style: const TextStyle(color: AppColors.textMuted, fontSize: 12),
-                  ),
-                ]),
-              ),
-              Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                Text(
-                  inr(mainValue),
-                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: mainColor),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Avatar(name: name, size: 36),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Share',
+                      icon: const Icon(Icons.share_rounded, size: 18, color: AppColors.primaryDeep),
+                      onPressed: onShare,
+                    ),
+                    Icon(expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, color: AppColors.textMuted),
+                  ],
                 ),
-                Text(
-                  isBiz ? 'Biz (Excl. GST) · ${inrCompact(sales)}' : 'Sales ${inrCompact(sales)} · ${pct.toStringAsFixed(1)}%',
-                  style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+                const SizedBox(height: 6),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${area.isNotEmpty ? '$area · ' : ''}${parties.length} ${parties.length == 1 ? 'party' : 'parties'} · $billCount ${billCount == 1 ? 'bill' : 'bills'}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: AppColors.textMuted, fontSize: 12),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          inr(mainValue),
+                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5, color: mainColor, fontFeatures: const [FontFeature.tabularFigures()]),
+                        ),
+                        Text(
+                          isBiz ? 'Biz (Excl. GST) · ${inrCompact(sales)}' : 'Sales ${inrCompact(sales)} · ${pct.toStringAsFixed(1)}%',
+                          style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-              ]),
-              const SizedBox(width: 4),
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                tooltip: 'Share',
-                icon: const Icon(Icons.share_rounded, size: 18, color: AppColors.primaryDeep),
-                onPressed: onShare,
-              ),
-              Icon(expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, color: AppColors.textMuted),
-            ]),
+              ],
+            ),
           ),
           if (adv > 0.01 || cash > 0.01 || pending.abs() > 0.01) ...[
             const SizedBox(height: 8),
@@ -664,81 +686,145 @@ class _DoctorIncentiveCard extends StatelessWidget {
             const Divider(height: 14),
             if (parties.any((pa) => (pa['products'] as List?)?.isNotEmpty == true)) ...[
               for (final pa in parties)
-                if ((pa['products'] as List?)?.isNotEmpty == true) ...[
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4, top: 2),
-                    child: Text(
-                      '${pa['partyName'] ?? ''}',
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
-                        color: AppColors.primaryDeep,
+                if ((pa['products'] as List?)?.isNotEmpty == true)
+                  () {
+                    final paProds = List<Map>.from(pa['products'] ?? const []);
+                    final paName = '${pa['partyName'] ?? ''}';
+                    final paTotal = (pa['incentive'] as num?)?.toDouble() ?? 0;
+                    final paQtyTotal = paProds.fold<double>(0, (s, p) => s + ((p['qty'] as num?)?.toDouble() ?? 0));
+                    final paQtyStr = paQtyTotal == paQtyTotal.roundToDouble() ? '${paQtyTotal.toInt()}' : paQtyTotal.toStringAsFixed(2);
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppColors.line),
                       ),
-                    ),
-                  ),
-                  for (final p in List<Map>.from(pa['products'] ?? const []))
-                    () {
-                      final qNum = (p['qty'] as num?)?.toDouble() ?? 0;
-                      final q = qNum == qNum.roundToDouble() ? '${qNum.toInt()}' : qNum.toStringAsFixed(2);
-                      final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
-                      return Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 2, 0, 2),
-                        child: Row(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Expanded(
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                              color: AppColors.primarySoft,
                               child: Text(
-                                qNum != 0 ? '• ${p['productName'] ?? ''} ($q)' : '• ${p['productName'] ?? ''}',
+                                paName,
                                 style: const TextStyle(
                                   fontSize: 12,
-                                  color: AppColors.textSecondary,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.primaryDeep,
                                 ),
                               ),
                             ),
-                            Text(
-                              inr(pInc),
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: pInc >= 0 ? AppColors.text : AppColors.danger,
-                                fontFeatures: const [FontFeature.tabularFigures()],
+                            Table(
+                              columnWidths: const {
+                                0: FlexColumnWidth(3.1),
+                                1: FlexColumnWidth(0.95),
+                                2: FlexColumnWidth(1.65),
+                              },
+                              border: TableBorder.symmetric(
+                                inside: BorderSide(color: AppColors.line.withValues(alpha: 0.7), width: 0.8),
                               ),
+                              defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                              children: [
+                                const TableRow(
+                                  decoration: BoxDecoration(color: Color(0xFFF1F5F9)),
+                                  children: [
+                                    Padding(
+                                      padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                      child: Text('Product', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.textMuted)),
+                                    ),
+                                    Padding(
+                                      padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                      child: Text('Qty', textAlign: TextAlign.right, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.textMuted)),
+                                    ),
+                                    Padding(
+                                      padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                      child: Text('Amount', textAlign: TextAlign.right, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                                    ),
+                                  ],
+                                ),
+                                for (var idx = 0; idx < paProds.length; idx++)
+                                  () {
+                                    final p = paProds[idx];
+                                    final qNum = (p['qty'] as num?)?.toDouble() ?? 0;
+                                    final q = qNum == qNum.roundToDouble() ? '${qNum.toInt()}' : qNum.toStringAsFixed(2);
+                                    final pInc = (p['incentive'] as num?)?.toDouble() ?? 0;
+                                    return TableRow(
+                                      decoration: BoxDecoration(color: idx.isEven ? Colors.white : const Color(0xFFF8FAFC)),
+                                      children: [
+                                        Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                          child: Text(
+                                            '${p['productName'] ?? ''}',
+                                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.text),
+                                          ),
+                                        ),
+                                        Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                                          child: Text(
+                                            q,
+                                            textAlign: TextAlign.right,
+                                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textMuted, fontFeatures: [FontFeature.tabularFigures()]),
+                                          ),
+                                        ),
+                                        Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                          child: Text(
+                                            inr(pInc),
+                                            textAlign: TextAlign.right,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                              color: pInc >= 0 ? AppColors.text : AppColors.danger,
+                                              fontFeatures: const [FontFeature.tabularFigures()],
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  }(),
+                                TableRow(
+                                  decoration: BoxDecoration(color: AppColors.primarySoft.withValues(alpha: 0.45)),
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                      child: Text(
+                                        '$paName Total',
+                                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep),
+                                      ),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                                      child: Text(
+                                        paQtyStr,
+                                        textAlign: TextAlign.right,
+                                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep, fontFeatures: [FontFeature.tabularFigures()]),
+                                      ),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                      child: Text(
+                                        inr(paTotal),
+                                        textAlign: TextAlign.right,
+                                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: AppColors.primaryDeep, fontFeatures: [FontFeature.tabularFigures()]),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
                           ],
                         ),
-                      );
-                    }(),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 4, 0, 8),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '${pa['partyName'] ?? ''} Total',
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w800,
-                              color: AppColors.textMuted,
-                            ),
-                          ),
-                        ),
-                        Text(
-                          inr((pa['incentive'] as num?)?.toDouble() ?? 0),
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w900,
-                            color: AppColors.primaryDeep,
-                            fontFeatures: [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+                      ),
+                    );
+                  }(),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                 decoration: BoxDecoration(
-                  color: AppColors.primarySoft.withValues(alpha: 0.7),
+                  color: AppColors.primarySoft.withValues(alpha: 0.75),
                   borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.primary.withValues(alpha: 0.25)),
                 ),
                 child: Row(
                   children: [

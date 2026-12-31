@@ -91,7 +91,7 @@ class _SamplesScreenState extends ConsumerState<SamplesScreen> {
               minimumSize: const Size(0, 34),
               padding: const EdgeInsets.symmetric(horizontal: 12),
             ),
-            onPressed: () => _openFormScreen(context, null),
+            onPressed: () => openSampleFormScreen(context, null),
             icon: const Icon(Icons.add_rounded, size: 17),
             label: const Text('New Sample', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
           ),
@@ -200,7 +200,7 @@ class _SamplesScreenState extends ConsumerState<SamplesScreen> {
                           icon: Icons.science_outlined,
                           title: 'No samples in this period',
                           action: FilledButton.icon(
-                            onPressed: () => _openFormScreen(context, null),
+                            onPressed: () => openSampleFormScreen(context, null),
                             icon: const Icon(Icons.add_rounded, size: 18),
                             label: const Text('Add Sample'),
                           ),
@@ -212,90 +212,14 @@ class _SamplesScreenState extends ConsumerState<SamplesScreen> {
                           itemBuilder: (_, i) {
                             final s = filtered[i];
                             final canModify = isAdmin || (user != null && s.mrId == user.id);
-                            return GlassCard(
-                              padding: const EdgeInsets.all(12),
-                              onTap: () => _openDetailScreen(context, s),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Pill(
-                                        s.voucherNo.isNotEmpty ? s.voucherNo : 'SMP',
-                                        color: const Color(0xFFB45309),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Text(
-                                          canSeeAll ? s.mrName : fmtDate(s.date),
-                                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
-                                        ),
-                                      ),
-                                      Pill('${s.totalQty} qty', color: AppColors.primaryDeep),
-                                      if (canModify) ...[
-                                        IconButton(
-                                          tooltip: 'Edit sample',
-                                          visualDensity: VisualDensity.compact,
-                                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                                          constraints: const BoxConstraints(),
-                                          onPressed: () => _openFormScreen(context, s),
-                                          icon: const Icon(Icons.edit_outlined, size: 18, color: AppColors.textSecondary),
-                                        ),
-                                        IconButton(
-                                          tooltip: 'Delete sample',
-                                          visualDensity: VisualDensity.compact,
-                                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                                          constraints: const BoxConstraints(),
-                                          onPressed: () => _confirmAndDeleteSample(context, s),
-                                          icon: const Icon(Icons.delete_outline_rounded, size: 18, color: AppColors.danger),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  for (final it in s.items.take(3))
-                                    Padding(
-                                      padding: const EdgeInsets.only(bottom: 2),
-                                      child: Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              '• ${it.productName}${it.batchNo.isNotEmpty ? ' (${it.batchNo})' : ''}',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                                            ),
-                                          ),
-                                          Text('${it.qty}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
-                                        ],
-                                      ),
-                                    ),
-                                  if (s.items.length > 3)
-                                    Text('+${s.items.length - 3} more items', style: const TextStyle(color: AppColors.textMuted, fontSize: 11)),
-                                  const SizedBox(height: 4),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          [
-                                            if (canSeeAll) fmtDate(s.date),
-                                            if (s.doctorName.isNotEmpty) 'Dr. ${s.doctorName}',
-                                            if (s.note.isNotEmpty) s.note,
-                                          ].join(' · '),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5),
-                                        ),
-                                      ),
-                                      if (isAdmin)
-                                        Text(
-                                          inr(s.totalPurchaseValue),
-                                          style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w800, fontSize: 12),
-                                        ),
-                                    ],
-                                  ),
-                                ],
-                              ),
+                            return SampleVoucherTile(
+                              sample: s,
+                              canSeeAll: canSeeAll,
+                              isAdmin: isAdmin,
+                              canModify: canModify,
+                              onTap: () => openSampleDetailScreen(context, s),
+                              onEdit: () => openSampleFormScreen(context, s),
+                              onDelete: () => confirmAndDeleteSample(context, ref, s),
                             );
                           },
                         ),
@@ -305,31 +229,142 @@ class _SamplesScreenState extends ConsumerState<SamplesScreen> {
       ),
     );
   }
+}
 
-  void _openFormScreen(BuildContext context, SampleIssue? editing) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        fullscreenDialog: true,
-        builder: (_) => _SampleFormScreen(editing: editing),
+class SampleVoucherTile extends StatelessWidget {
+  const SampleVoucherTile({
+    super.key,
+    required this.sample,
+    required this.canSeeAll,
+    required this.isAdmin,
+    required this.canModify,
+    required this.onTap,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final SampleIssue sample;
+  final bool canSeeAll;
+  final bool isAdmin;
+  final bool canModify;
+  final VoidCallback onTap;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = sample;
+    return GlassCard(
+      padding: const EdgeInsets.all(12),
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Pill(
+                s.voucherNo.isNotEmpty ? s.voucherNo : 'SMP',
+                color: const Color(0xFFB45309),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  canSeeAll ? s.mrName : fmtDate(s.date),
+                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                ),
+              ),
+              Pill('${s.totalQty} qty', color: AppColors.primaryDeep),
+              if (canModify) ...[
+                IconButton(
+                  tooltip: 'Edit sample',
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  constraints: const BoxConstraints(),
+                  onPressed: onEdit,
+                  icon: const Icon(Icons.edit_outlined, size: 18, color: AppColors.textSecondary),
+                ),
+                IconButton(
+                  tooltip: 'Delete sample',
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  constraints: const BoxConstraints(),
+                  onPressed: onDelete,
+                  icon: const Icon(Icons.delete_outline_rounded, size: 18, color: AppColors.danger),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final it in s.items.take(3))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 2),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '• ${it.productName}${it.batchNo.isNotEmpty ? ' (${it.batchNo})' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  Text('${it.qty}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
+                ],
+              ),
+            ),
+          if (s.items.length > 3)
+            Text('+${s.items.length - 3} more items', style: const TextStyle(color: AppColors.textMuted, fontSize: 11)),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  [
+                    if (canSeeAll) fmtDate(s.date),
+                    if (s.doctorName.isNotEmpty) 'Dr. ${s.doctorName}',
+                    if (s.note.isNotEmpty) s.note,
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+                ),
+              ),
+              if (isAdmin)
+                Text(
+                  inr(s.totalPurchaseValue),
+                  style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w800, fontSize: 12),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
+}
 
-  void _openDetailScreen(BuildContext context, SampleIssue s) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => _SampleDetailScreen(sampleId: s.id, initial: s),
-      ),
+void openSampleFormScreen(BuildContext context, SampleIssue? editing) {
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      fullscreenDialog: true,
+      builder: (_) => _SampleFormScreen(editing: editing),
+    ),
+  );
+}
+
+void openSampleDetailScreen(BuildContext context, SampleIssue s) {
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => _SampleDetailScreen(sampleId: s.id, initial: s),
+    ),
+  );
+}
+
+Future<void> confirmAndDeleteSample(BuildContext context, WidgetRef ref, SampleIssue s) async {
+  final deleted = await _showDeleteSampleDialog(context, ref, s);
+  if (deleted && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Deleted ${s.voucherNo.isNotEmpty ? s.voucherNo : 'sample'} & restored stock')),
     );
-  }
-
-  Future<void> _confirmAndDeleteSample(BuildContext context, SampleIssue s) async {
-    final deleted = await _showDeleteSampleDialog(context, ref, s);
-    if (deleted && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Deleted ${s.voucherNo.isNotEmpty ? s.voucherNo : 'sample'} & restored stock')),
-      );
-    }
   }
 }
 

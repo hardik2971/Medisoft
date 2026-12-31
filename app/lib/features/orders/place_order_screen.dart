@@ -26,10 +26,14 @@ class PlaceOrderScreen extends ConsumerStatefulWidget {
 }
 
 class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
+  bool _isSample = false;
   Party? _party;
   RateType _rate = RateType.net;
   bool _ptrToNet = false;
   final List<OrderItem> _items = [];
+  final List<({Product product, int qty})> _sampleItems = [];
+  DateTime _sampleDate = DateTime.now();
+  Doctor? _sampleDoctor;
   final List<String> _lineKeys = [];
   int _nextLineSeq = 0;
   final _remarks = TextEditingController();
@@ -423,9 +427,21 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
           rateType: _sanitizeRate(_rate, isAdmin),
           ptrToNet: _ptrToNet,
           partyHistory: _partyHistory,
+          sampleOnly: _isSample,
         ),
       );
       if (pick != null && mounted) {
+        if (_isSample) {
+          setState(() {
+            final idx = _sampleItems.indexWhere((x) => x.product.id == pick.id);
+            if (idx >= 0) {
+              _sampleItems[idx] = (product: pick, qty: _sampleItems[idx].qty + 1);
+            } else {
+              _sampleItems.insert(0, (product: pick, qty: 1));
+            }
+          });
+          return;
+        }
         final curParties = ref.read(partiesProvider).valueOrNull ?? parties;
         final curBatches = ref.read(stockBatchesProvider).valueOrNull ?? batches;
         final curStockByProd = <String, int>{};
@@ -448,25 +464,230 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
     }
 
     Future<void> openPartyPicker() async {
+      bool switchSample = false;
       final p = await showModalBottomSheet<Party>(
         context: context,
         isScrollControlled: true,
-        builder: (_) => const _LiveOrderPartySheet(),
+        builder: (sheetCtx) => _LiveOrderPartySheet(
+          showSampleShortcut: widget.editOrder == null,
+          onSelectSample: () {
+            switchSample = true;
+            Navigator.pop(sheetCtx);
+          },
+        ),
       );
+      if (switchSample && mounted) {
+        setState(() => _isSample = true);
+        await openProductPicker();
+        return;
+      }
       if (p != null && mounted) {
         final curParties = ref.read(partiesProvider).valueOrNull ?? parties;
-        setState(() => _selectParty(p, curParties, isAdmin));
+        setState(() {
+          _isSample = false;
+          _selectParty(p, curParties, isAdmin);
+        });
         if (p.canOrder) await openProductPicker();
+      }
+    }
+
+    Future<void> submitSample() async {
+      final valid = _sampleItems.where((x) => x.qty > 0).toList();
+      if (valid.isEmpty) {
+        toast(context, 'Add at least 1 product with quantity > 0', error: true);
+        return;
+      }
+      setState(() => _busy = true);
+      try {
+        final out = await ref.read(repoProvider).saveSampleIssue(
+              mrId: me?.id,
+              date: DateTime(_sampleDate.year, _sampleDate.month, _sampleDate.day, 12),
+              doctorId: _sampleDoctor?.id,
+              note: _remarks.text.trim(),
+              items: [
+                for (final it in valid) {'productId': it.product.id, 'qty': it.qty},
+              ],
+            );
+        if (!mounted) return;
+        HapticFeedback.heavyImpact();
+        toast(context, 'Sample saved ${out['voucherNo'] ?? ''}');
+        context.go('/orders');
+      } catch (e) {
+        if (mounted) toast(context, friendlyError(e), error: true);
+      } finally {
+        if (mounted) setState(() => _busy = false);
       }
     }
 
     if (!_autoOpenedParty && widget.editOrder == null && widget.draft == null && widget.partyId == null && parties.isNotEmpty) {
       _autoOpenedParty = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _party == null && widget.editOrder == null && widget.draft == null) {
+        if (mounted && !_isSample && _party == null && widget.editOrder == null && widget.draft == null) {
           openPartyPicker();
         }
       });
+    }
+
+    if (_isSample && widget.editOrder == null) {
+      final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
+      final totalSampleQty = _sampleItems.fold<int>(0, (s, x) => s + x.qty);
+      return PremiumPage(
+        title: 'Place sample',
+        subtitle: _sampleItems.isEmpty ? 'Product & quantity only' : '${_sampleItems.length} products · $totalSampleQty qty',
+        actions: [
+          TextButton.icon(
+            onPressed: () => context.push('/samples'),
+            icon: const Icon(Icons.history_rounded, size: 17),
+            label: const Text('History', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+          ),
+        ],
+        bottom: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('Sample Voucher', style: TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                      Text(
+                        '${_sampleItems.length} items · $totalSampleQty qty',
+                        style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+                      ),
+                    ],
+                  ),
+                ),
+                GradientButton(
+                  label: 'Save sample',
+                  icon: Icons.check_rounded,
+                  expanded: false,
+                  loading: _busy,
+                  onPressed: _sampleItems.isEmpty || totalSampleQty <= 0 ? null : submitSample,
+                ),
+              ],
+            ),
+          ),
+        ),
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverList.list(children: [
+              GlassCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(value: false, label: Text('Order'), icon: Icon(Icons.shopping_cart_outlined)),
+                        ButtonSegment(value: true, label: Text('Sample'), icon: Icon(Icons.science_outlined)),
+                      ],
+                      selected: {_isSample},
+                      onSelectionChanged: (s) => setState(() => _isSample = s.first),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DateField(
+                            label: 'Date',
+                            icon: Icons.event_rounded,
+                            value: _sampleDate,
+                            firstDate: DateTime(2024),
+                            lastDate: DateTime.now().add(const Duration(days: 7)),
+                            onChanged: (d) {
+                              if (d != null) setState(() => _sampleDate = d);
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    PickerField(
+                      label: 'Doctor (optional)',
+                      icon: Icons.medical_services_outlined,
+                      value: _sampleDoctor?.name,
+                      onClear: () => setState(() => _sampleDoctor = null),
+                      onTap: () async {
+                        final d = await showPickerSheet<Doctor>(
+                          context,
+                          title: 'Select doctor (optional)',
+                          items: doctors,
+                          label: (d) => d.name,
+                          subtitle: (d) => d.areaName,
+                        );
+                        if (d != null) setState(() => _sampleDoctor = d);
+                      },
+                    ),
+                    const Row(
+                      children: [
+                        Icon(Icons.info_outline_rounded, size: 15, color: AppColors.primaryDeep),
+                        SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Product & quantity only · No price needed (stock deducted only)',
+                            style: TextStyle(fontSize: 11.5, color: AppColors.primaryDeep, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              Pressable(
+                onTap: openProductPicker,
+                child: Container(
+                  height: 60,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: AppColors.primary.withValues(alpha: 0.5), width: 1.4),
+                    color: AppColors.primary.withValues(alpha: 0.06),
+                  ),
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.add_circle_rounded, color: AppColors.primary),
+                      SizedBox(width: 10),
+                      Text('Add sample product', style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.primary)),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              for (var i = 0; i < _sampleItems.length; i++)
+                Padding(
+                  key: ValueKey('smp-${_sampleItems[i].product.id}'),
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _SampleQtyLineCard(
+                    product: _sampleItems[i].product,
+                    qty: _sampleItems[i].qty,
+                    stock: stockByProd[_sampleItems[i].product.id] ?? _sampleItems[i].product.stock,
+                    onChanged: (nextQty) => setState(() {
+                      _sampleItems[i] = (product: _sampleItems[i].product, qty: nextQty);
+                    }),
+                    onDelete: () => setState(() => _sampleItems.removeAt(i)),
+                  ),
+                ),
+              if (_sampleItems.isEmpty)
+                const EmptyState(
+                  icon: Icons.science_outlined,
+                  title: 'No sample products',
+                  message: 'Tap "Add sample product" to select products and enter quantity.',
+                ),
+              if (_sampleItems.isNotEmpty)
+                AppField(
+                  label: 'Note / Remarks (optional)',
+                  controller: _remarks,
+                  icon: Icons.notes_rounded,
+                  maxLines: 2,
+                  caps: TextCapitalization.sentences,
+                ),
+            ]),
+          ),
+        ],
+      );
     }
 
     final priced = _priced(products, batchById: batchById);
@@ -514,6 +735,17 @@ class _PlaceOrderScreenState extends ConsumerState<PlaceOrderScreen> {
           sliver: SliverList.list(children: [
             GlassCard(
               child: Column(children: [
+                if (widget.editOrder == null) ...[
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Order'), icon: Icon(Icons.shopping_cart_outlined)),
+                      ButtonSegment(value: true, label: Text('Sample'), icon: Icon(Icons.science_outlined)),
+                    ],
+                    selected: {_isSample},
+                    onSelectionChanged: (s) => setState(() => _isSample = s.first),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 PickerField(
                   label: 'Party *',
                   icon: Icons.storefront_outlined,
@@ -1313,11 +1545,13 @@ class _LiveOrderProductSheet extends ConsumerStatefulWidget {
     required this.rateType,
     required this.ptrToNet,
     required this.partyHistory,
+    this.sampleOnly = false,
   });
   final Party? party;
   final RateType rateType;
   final bool ptrToNet;
   final Map<String, List<ProductHistoryEntry>> partyHistory;
+  final bool sampleOnly;
 
   @override
   ConsumerState<_LiveOrderProductSheet> createState() => _LiveOrderProductSheetState();
@@ -1392,7 +1626,9 @@ class _LiveOrderProductSheetState extends ConsumerState<_LiveOrderProductSheet> 
                             final ratePart = allowPrev && last != null && last.rate > 0
                                 ? 'Prev ${inr(last.rate)}'
                                 : '${widget.ptrToNet ? 'Net (sch.)' : widget.rateType.short} ${inr(rateVal)}';
-                            final sub = '${p.packing} · $ratePart · MRP ${inr(mrpVal)} · Stock $st';
+                            final sub = widget.sampleOnly
+                                ? '${p.packing.isNotEmpty ? '${p.packing} · ' : ''}Stock $st'
+                                : '${p.packing} · $ratePart · MRP ${inr(mrpVal)} · Stock $st';
                             return ListTile(
                               leading: Avatar(name: p.name, size: 36, gradient: AppColors.primaryGradient),
                               title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
@@ -1410,7 +1646,9 @@ class _LiveOrderProductSheetState extends ConsumerState<_LiveOrderProductSheet> 
 }
 
 class _LiveOrderPartySheet extends ConsumerStatefulWidget {
-  const _LiveOrderPartySheet();
+  const _LiveOrderPartySheet({this.showSampleShortcut = false, this.onSelectSample});
+  final bool showSampleShortcut;
+  final VoidCallback? onSelectSample;
 
   @override
   ConsumerState<_LiveOrderPartySheet> createState() => _LiveOrderPartySheetState();
@@ -1443,6 +1681,35 @@ class _LiveOrderPartySheetState extends ConsumerState<_LiveOrderPartySheet> {
             Text('Select party', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
             const SizedBox(height: 8),
             SearchBox(autofocus: true, onChanged: (v) => setState(() => _q = v)),
+            if (widget.showSampleShortcut && widget.onSelectSample != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: widget.onSelectSample,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: AppColors.primarySoft,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(Icons.science_rounded, size: 18, color: AppColors.primaryDeep),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'New Sample Voucher (Product & Qty only)',
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep),
+                          ),
+                        ),
+                        Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.primaryDeep),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             Expanded(
               child: (partiesAsync.isLoading && parties.isEmpty)
                   ? const Center(child: CircularProgressIndicator())
@@ -1467,6 +1734,78 @@ class _LiveOrderPartySheetState extends ConsumerState<_LiveOrderPartySheet> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _SampleQtyLineCard extends StatelessWidget {
+  const _SampleQtyLineCard({
+    required this.product,
+    required this.qty,
+    required this.stock,
+    required this.onChanged,
+    required this.onDelete,
+  });
+  final Product product;
+  final int qty;
+  final int stock;
+  final ValueChanged<int> onChanged;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassCard(
+      padding: const EdgeInsets.all(14),
+      child: Row(
+        children: [
+          const IconBubble(icon: Icons.science_rounded, gradient: AppColors.goldGradient, size: 38),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(product.name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+                const SizedBox(height: 2),
+                Text(
+                  '${product.packing.isNotEmpty ? '${product.packing} · ' : ''}Stock $stock',
+                  style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            onPressed: qty > 1 ? () => onChanged(qty - 1) : null,
+            icon: const Icon(Icons.remove_circle_outline_rounded, size: 22),
+          ),
+          SizedBox(
+            width: 52,
+            child: TextFormField(
+              key: ValueKey('sq-${product.id}-$qty'),
+              initialValue: '$qty',
+              keyboardType: TextInputType.number,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+              decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 8)),
+              onChanged: (v) {
+                final n = int.tryParse(v.trim());
+                if (n != null && n > 0) onChanged(n);
+              },
+            ),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            onPressed: () => onChanged(qty + 1),
+            icon: const Icon(Icons.add_circle_outline_rounded, size: 22, color: AppColors.primaryDeep),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Remove',
+            onPressed: onDelete,
+            icon: const Icon(Icons.delete_outline_rounded, size: 20, color: AppColors.danger),
+          ),
+        ],
       ),
     );
   }

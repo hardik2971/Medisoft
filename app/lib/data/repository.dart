@@ -426,6 +426,28 @@ class Repo {
     } catch (_) {}
   }
 
+  // ---------------------------------------------------------------- Form drafts (New Party / New Doctor)
+  Future<Map<String, dynamic>?> getFormDraft(String id) async {
+    try {
+      final doc = await db.collection('formDrafts').doc(id).get();
+      return doc.data();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveFormDraft(String id, Map<String, dynamic> data) async {
+    try {
+      await db.collection('formDrafts').doc(id).set({...data, 'updatedAtMs': DateTime.now().millisecondsSinceEpoch});
+    } catch (_) {}
+  }
+
+  Future<void> deleteFormDraft(String id) async {
+    try {
+      await db.collection('formDrafts').doc(id).delete();
+    } catch (_) {}
+  }
+
   /// All products a party has bought before, newest first (for "Product last history").
   Stream<List<Map<String, dynamic>>> partyHistory(String partyId) => db
       .collection('partyProductHistory')
@@ -459,6 +481,41 @@ class Repo {
 
   // ---------------------------------------------------------------- Payments / outstanding
   Stream<List<Payment>> payments(String partyId) => _payments.where('partyId', isEqualTo: partyId).orderBy('date', descending: true).limit(50).snapshots().map((s) => s.docs.map(Payment.fromDoc).toList());
+  Stream<List<Payment>> pendingPayments() => _payments.where('approval', isEqualTo: 'pending').snapshots().transform(
+        StreamTransformer<QuerySnapshot<Map<String, dynamic>>, List<Payment>>.fromHandlers(
+          handleData: (s, sink) {
+            final list = s.docs.map(Payment.fromDoc).toList()..sort((a, b) => b.date.compareTo(a.date));
+            sink.add(list);
+          },
+          handleError: (_, _, sink) => sink.add(const <Payment>[]),
+        ),
+      );
+  Stream<List<PaymentCollectionRequest>> paymentCollectionRequests() => db.collection('paymentCollectionRequests').snapshots().transform(
+        StreamTransformer<QuerySnapshot<Map<String, dynamic>>, List<PaymentCollectionRequest>>.fromHandlers(
+          handleData: (s, sink) {
+            final list = s.docs.map(PaymentCollectionRequest.fromDoc).toList()
+              ..sort((a, b) => (b.createdAt ?? DateTime(2000)).compareTo(a.createdAt ?? DateTime(2000)));
+            sink.add(list);
+          },
+          handleError: (_, _, sink) => sink.add(const <PaymentCollectionRequest>[]),
+        ),
+      );
+
+  Future<Map<String, dynamic>> createPaymentCollectionRequest({
+    required String partyId,
+    required String toMrId,
+    required double amount,
+    List<Map<String, dynamic>>? billAllocations,
+    String note = '',
+  }) =>
+      call('createPaymentCollectionRequest', {
+        'partyId': partyId,
+        'toMrId': toMrId,
+        'amount': amount,
+        if (billAllocations != null && billAllocations.isNotEmpty) 'billAllocations': billAllocations,
+        if (note.trim().isNotEmpty) 'note': note.trim(),
+      });
+
   Future<Map<String, dynamic>> recordPayment({
     required String partyId,
     required double amount,
@@ -467,6 +524,7 @@ class Repo {
     List<Map<String, dynamic>>? billAllocations,
     List<Map<String, dynamic>>? cnAllocations,
     bool? requireApproval,
+    String? collectionRequestId,
   }) =>
       call('recordPayment', {
         'partyId': partyId,
@@ -476,6 +534,7 @@ class Repo {
         if (billAllocations != null && billAllocations.isNotEmpty) 'billAllocations': billAllocations,
         if (cnAllocations != null && cnAllocations.isNotEmpty) 'cnAllocations': cnAllocations,
         if (requireApproval != null) 'requireApproval': requireApproval,
+        if (collectionRequestId != null && collectionRequestId.isNotEmpty) 'collectionRequestId': collectionRequestId,
       });
 
   // ---------------------------------------------------------------- Reports (server aggregated)

@@ -10,6 +10,7 @@ export interface MrSaleRule {
   allowedCompanies?: string[];
   canGenerateBill?: boolean;
   canAdvanceStage?: boolean;
+  allowCalculator?: boolean;
   partyMode?: PartyVisibilityMode;
   allowedPartyIds?: string[];
   showAllOutstanding?: boolean;

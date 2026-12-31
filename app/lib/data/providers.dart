@@ -143,6 +143,36 @@ class LocalDraftsNotifier extends Notifier<List<OrderDraft>> {
 }
 
 final localOrderDraftsProvider = NotifierProvider<LocalDraftsNotifier, List<OrderDraft>>(LocalDraftsNotifier.new);
+
+class FormDraftNotifier extends Notifier<Map<String, dynamic>?> {
+  @override
+  Map<String, dynamic>? build() => null;
+
+  void save(String docId, Map<String, dynamic>? data, {bool syncRemote = true}) {
+    if (data == null || data.isEmpty) {
+      clear(docId, syncRemote: syncRemote);
+      return;
+    }
+    state = Map<String, dynamic>.from(data);
+    if (syncRemote && docId.isNotEmpty) {
+      try {
+        ref.read(repoProvider).saveFormDraft(docId, state!);
+      } catch (_) {}
+    }
+  }
+
+  void clear(String docId, {bool syncRemote = true}) {
+    state = null;
+    if (syncRemote && docId.isNotEmpty) {
+      try {
+        ref.read(repoProvider).deleteFormDraft(docId);
+      } catch (_) {}
+    }
+  }
+}
+
+final partyFormDraftProvider = NotifierProvider<FormDraftNotifier, Map<String, dynamic>?>(FormDraftNotifier.new);
+final doctorFormDraftProvider = NotifierProvider<FormDraftNotifier, Map<String, dynamic>?>(FormDraftNotifier.new);
 final remoteOrderDraftsProvider = StreamProvider.autoDispose<List<OrderDraft>>((ref) {
   final scope = ref.watch(scopeMrIdProvider);
   return guardedAuthStream(ref, () => ref.watch(repoProvider).orderDrafts(scope), whenSignedOut: const []);
@@ -239,6 +269,47 @@ final mrPaymentsProvider = StreamProvider.autoDispose<List<Payment>>((ref) {
     () => ref.watch(repoProvider).mrPayments(mrId: scope),
     whenSignedOut: const [],
   );
+});
+
+final pendingPaymentsProvider = StreamProvider.autoDispose<List<Payment>>((ref) {
+  final me = ref.watch(currentUserProvider);
+  if (me.isLoading || me.valueOrNull == null || !me.valueOrNull!.active) return Stream.value(const <Payment>[]);
+  try {
+    return guardedAuthStream(ref, () => ref.watch(repoProvider).pendingPayments(), whenSignedOut: const <Payment>[]);
+  } catch (_) {
+    return Stream.value(const <Payment>[]);
+  }
+});
+
+final paymentCollectionRequestsProvider = StreamProvider.autoDispose<List<PaymentCollectionRequest>>((ref) {
+  final me = ref.watch(currentUserProvider);
+  if (me.isLoading || me.valueOrNull == null || !me.valueOrNull!.active) return Stream.value(const <PaymentCollectionRequest>[]);
+  try {
+    return guardedAuthStream(ref, () => ref.watch(repoProvider).paymentCollectionRequests(), whenSignedOut: const <PaymentCollectionRequest>[]);
+  } catch (_) {
+    return Stream.value(const <PaymentCollectionRequest>[]);
+  }
+});
+
+final pendingRequestsByPartyProvider = Provider.autoDispose<Map<String, List<PaymentCollectionRequest>>>((ref) {
+  final reqs = ref.watch(paymentCollectionRequestsProvider).valueOrNull ?? const <PaymentCollectionRequest>[];
+  final map = <String, List<PaymentCollectionRequest>>{};
+  for (final r in reqs) {
+    if (r.isPending && r.partyId.isNotEmpty) {
+      (map[r.partyId] ??= []).add(r);
+    }
+  }
+  return map;
+});
+
+final pendingRequestPartyIdsProvider = Provider.autoDispose<Set<String>>((ref) {
+  final reqMap = ref.watch(pendingRequestsByPartyProvider);
+  final pendingPays = ref.watch(pendingPaymentsProvider).valueOrNull ?? const <Payment>[];
+  return <String>{
+    ...reqMap.keys,
+    for (final p in pendingPays)
+      if (p.isPending && p.partyId.isNotEmpty) p.partyId,
+  };
 });
 
 final mrRemindersProvider = StreamProvider.autoDispose<List<MrReminder>>((ref) {

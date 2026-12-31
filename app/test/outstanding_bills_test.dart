@@ -310,4 +310,102 @@ void main() {
     expect(find.text('2 selected'), findsOneWidget);
     expect(find.text('₹1,200.00'), findsAtLeastNWidgets(1));
   });
+
+  testWidgets('OutstandingScreen & SettleOutstandingScreen show Payment request pending and Request MR', (tester) async {
+    const manish = AppUser(
+      id: 'mr-manish',
+      name: 'Manish',
+      username: 'manish',
+      email: 'm@test.com',
+      mobile: '',
+      role: UserRole.mr,
+      areaIds: [],
+      companyList: [],
+      active: true,
+    );
+    const pradip = AppUser(
+      id: 'mr-pradip',
+      name: 'Pradip',
+      username: 'pradip',
+      email: 'p@test.com',
+      mobile: '',
+      role: UserRole.mr,
+      areaIds: [],
+      companyList: [],
+      active: true,
+    );
+    const party = Party(
+      id: 'p-1',
+      name: 'SHREEJI PHARMA',
+      areaName: 'Adajan',
+      mrId: 'mr-pradip',
+      mrName: 'Pradip',
+      outstanding: 2500,
+    );
+    const req = PaymentCollectionRequest(
+      id: 'req-1',
+      partyId: 'p-1',
+      partyName: 'SHREEJI PHARMA',
+      areaName: 'Adajan',
+      fromMrId: 'mr-manish',
+      fromMrName: 'Manish',
+      toMrId: 'mr-pradip',
+      toMrName: 'Pradip',
+      amount: 2500,
+      status: 'requested',
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          currentUserProvider.overrideWith((ref) => Stream.value(pradip)),
+          usersProvider.overrideWith((ref) => Stream.value(const [manish, pradip])),
+          partiesProvider.overrideWith((ref) => Stream.value([party])),
+          saleControlsProvider.overrideWith((ref) => Stream.value(const SaleControls())),
+          paymentCollectionRequestsProvider.overrideWith((ref) => Stream.value([req])),
+          pendingPaymentsProvider.overrideWith((ref) => Stream.value(const [])),
+          partyOrdersProvider('p-1').overrideWith((ref) => Stream.value(const [])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const OutstandingScreen(showBack: false),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('SHREEJI PHARMA'), findsOneWidget);
+    expect(find.text('Payment request pending'), findsOneWidget);
+
+    await tester.tap(find.text('SHREEJI PHARMA'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Request MR'), findsOneWidget);
+    expect(find.textContaining('Manish → Pradip'), findsOneWidget);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          currentUserProvider.overrideWith((ref) => Stream.value(pradip)),
+          usersProvider.overrideWith((ref) => Stream.value(const [manish, pradip])),
+          partiesProvider.overrideWith((ref) => Stream.value([party])),
+          saleControlsProvider.overrideWith((ref) => Stream.value(const SaleControls())),
+          paymentCollectionRequestsProvider.overrideWith((ref) => Stream.value([req])),
+          pendingPaymentsProvider.overrideWith((ref) => Stream.value(const [])),
+          partyOrdersProvider('p-1').overrideWith((ref) => Stream.value(const [])),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const SettleOutstandingScreen(initialPartyId: 'p-1', initialRequestId: 'req-1'),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Payment request pending'), findsOneWidget);
+    expect(find.text('Request MR'), findsOneWidget);
+    expect(find.textContaining('Awaiting MR collection'), findsOneWidget);
+  });
 }

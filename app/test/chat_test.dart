@@ -7,7 +7,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:neosoft_mr/core/theme/app_theme.dart';
 import 'package:neosoft_mr/data/models/models.dart';
 import 'package:neosoft_mr/data/providers.dart';
+import 'package:neosoft_mr/data/repository.dart';
 import 'package:neosoft_mr/features/chat/chat_screens.dart';
+
+class _FakeChatRepo implements Repo {
+  @override
+  Future<String> openOrCreateDm({required AppUser me, required AppUser peer}) async => dmChatId(me.id, peer.id);
+
+  @override
+  Future<void> markChatRead(String chatId, String userId) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   test('dmChatId sorts participant IDs deterministically and ChatThread tracks unread state', () {
@@ -39,17 +51,18 @@ void main() {
     expect(thread.unreadCountFor('u3'), 2);
   });
 
-  testWidgets('ChatListScreen displays groups, all salesmen, and Create Group sheet', (tester) async {
+  testWidgets('Salesman ChatListScreen opens direct Admin chat and hides groups/other salesmen', (tester) async {
     const me = AppUser(id: 'u1', name: 'Manish', username: 'manish', email: 'm@t.com', mobile: '9999999999', role: UserRole.mr, areaIds: [], companyList: [], active: true);
     const s2 = AppUser(id: 'u2', name: 'Pradipbhai', username: 'pradip', email: 'p@t.com', mobile: '8888888888', role: UserRole.mr, areaIds: [], companyList: [], active: true);
     const adm = AppUser(id: 'u0', name: 'Boss Admin', username: 'admin', email: 'a@t.com', mobile: '7777777777', role: UserRole.admin, areaIds: [], companyList: [], active: true);
-    final group = ChatThread(
-      id: 'g-1',
-      type: 'group',
-      name: 'Surat Sales Team',
-      memberIds: const ['u0', 'u1', 'u2'],
-      memberNames: const {'u0': 'Boss Admin', 'u1': 'Manish', 'u2': 'Pradipbhai'},
-      lastMessage: 'Target meeting at 5 PM',
+    final dmId = dmChatId(me.id, adm.id);
+    final adminDm = ChatThread(
+      id: dmId,
+      type: 'dm',
+      memberIds: const ['u0', 'u1'],
+      memberNames: const {'u0': 'Boss Admin', 'u1': 'Manish'},
+      memberRoles: const {'u0': 'admin', 'u1': 'mr'},
+      lastMessage: 'Please call Dr. Patel',
       lastMessageAt: DateTime(2026, 12, 30, 14, 0),
       lastSenderId: 'u0',
       lastSenderName: 'Boss Admin',
@@ -58,9 +71,41 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          repoProvider.overrideWithValue(_FakeChatRepo()),
           currentUserProvider.overrideWith((_) => Stream.value(me)),
           usersProvider.overrideWith((_) => Stream.value(const [me, s2, adm])),
-          chatsProvider.overrideWith((_) => Stream.value([group])),
+          chatsProvider.overrideWith((_) => Stream.value([adminDm])),
+          chatThreadProvider(dmId).overrideWith((_) => Stream.value(adminDm)),
+          chatMessagesProvider(dmId).overrideWith((_) => Stream.value(const [])),
+        ],
+        child: MaterialApp(theme: AppTheme.light, home: const ChatListScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Boss Admin'), findsOneWidget);
+    expect(find.text('Admin'), findsOneWidget);
+    expect(find.text('Pradipbhai'), findsNothing);
+    expect(find.text('New group'), findsNothing);
+  });
+
+  testWidgets('Admin ChatListScreen lists all salesmen for 1-on-1 DM without Create Group', (tester) async {
+    const adm = AppUser(id: 'u0', name: 'Boss Admin', username: 'admin', email: 'a@t.com', mobile: '7777777777', role: UserRole.admin, areaIds: [], companyList: [], active: true);
+    const s1 = AppUser(id: 'u1', name: 'Manish', username: 'manish', email: 'm@t.com', mobile: '9999999999', role: UserRole.mr, areaIds: [], companyList: [], active: true);
+    const s2 = AppUser(id: 'u2', name: 'Pradipbhai', username: 'pradip', email: 'p@t.com', mobile: '8888888888', role: UserRole.mr, areaIds: [], companyList: [], active: true);
+    final oldGroup = ChatThread(
+      id: 'g-1',
+      type: 'group',
+      name: 'Old Sales Group',
+      memberIds: const ['u0', 'u1', 'u2'],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          currentUserProvider.overrideWith((_) => Stream.value(adm)),
+          usersProvider.overrideWith((_) => Stream.value(const [adm, s1, s2])),
+          chatsProvider.overrideWith((_) => Stream.value([oldGroup])),
         ],
         child: MaterialApp(theme: AppTheme.light, home: const ChatListScreen()),
       ),
@@ -69,15 +114,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.text('Team Chat'), findsOneWidget);
-    expect(find.text('Surat Sales Team'), findsOneWidget);
+    expect(find.text('Manish'), findsOneWidget);
     expect(find.text('Pradipbhai'), findsOneWidget);
-    expect(find.text('Boss Admin'), findsOneWidget);
-    expect(find.text('New group'), findsOneWidget);
-
-    await tester.tap(find.text('New group'));
-    await tester.pumpAndSettle();
-    expect(find.text('Create Group'), findsOneWidget);
-    expect(find.text('All Salesmen (1)'), findsOneWidget);
+    expect(find.text('New group'), findsNothing);
+    expect(find.text('Old Sales Group'), findsNothing);
   });
 
   testWidgets('ChatRoomScreen renders PDF attachment message and attach button', (tester) async {
@@ -114,6 +154,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          repoProvider.overrideWithValue(_FakeChatRepo()),
           currentUserProvider.overrideWith((_) => Stream.value(me)),
           usersProvider.overrideWith((_) => Stream.value(const [me])),
           chatThreadProvider('g-1').overrideWith((_) => Stream.value(chat)),

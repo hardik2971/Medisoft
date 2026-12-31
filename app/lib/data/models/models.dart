@@ -732,6 +732,7 @@ class MrSaleRule {
   final List<String> allowedCompanies;
   final bool canGenerateBill;
   final bool canAdvanceStage;
+  final bool allowCalculator;
   final String partyMode; // '' (unset) | 'own' | 'all' | 'selected'
   final List<String> allowedPartyIds;
   final bool showAllOutstanding;
@@ -743,6 +744,7 @@ class MrSaleRule {
     this.allowedCompanies = const [],
     this.canGenerateBill = false,
     this.canAdvanceStage = false,
+    this.allowCalculator = false,
     this.partyMode = '',
     this.allowedPartyIds = const [],
     this.showAllOutstanding = false,
@@ -758,6 +760,7 @@ class MrSaleRule {
       allowedCompanies: List<String>.from(m['allowedCompanies'] ?? const []),
       canGenerateBill: m['canGenerateBill'] == true,
       canAdvanceStage: m['canAdvanceStage'] == true,
+      allowCalculator: m['allowCalculator'] == true,
       partyMode: (pm == 'own' || pm == 'all' || pm == 'selected') ? pm : '',
       allowedPartyIds: List<String>.from(m['allowedPartyIds'] ?? const []),
       showAllOutstanding: m['showAllOutstanding'] == true,
@@ -861,7 +864,11 @@ class SaleControls {
   bool canViewAllOutstanding(AppUser? user) => user == null || user.canSeeAll || (mrRules[user.id]?.showAllOutstanding == true);
 
   bool canSeePartyOutstanding(Party p, AppUser? user) => canViewAllOutstanding(user) || p.mrId.isEmpty || p.mrId == user?.id;
+
+  bool canUseCalculator(AppUser? user) => user?.isAdmin == true || (user != null && (mrRules[user.id]?.allowCalculator == true));
 }
+
+bool isMediportCompany(String company) => company.trim().toLowerCase().contains('mediport');
 
 class OrderDraft {
   final String id;
@@ -1661,6 +1668,7 @@ class AppNotification {
   final String type;
   final String orderId;
   final String billNo;
+  final String requestId;
   final String partyId;
   final String partyName;
   final String areaName;
@@ -1680,6 +1688,7 @@ class AppNotification {
     this.type = 'delivery_assigned',
     this.orderId = '',
     this.billNo = '',
+    this.requestId = '',
     this.partyId = '',
     this.partyName = '',
     this.areaName = '',
@@ -1699,6 +1708,7 @@ class AppNotification {
       type: _s(m['type']),
       orderId: _s(m['orderId']),
       billNo: _s(m['billNo']),
+      requestId: _s(m['requestId']),
       partyId: _s(m['partyId']),
       partyName: _s(m['partyName']),
       areaName: _s(m['areaName']),
@@ -1708,6 +1718,68 @@ class AppNotification {
       read: m['read'] == true,
       resolved: m['resolved'] == true,
       createdAt: _ts(m['createdAt']) ?? DateTime.now(),
+    );
+  }
+}
+
+class PaymentCollectionRequest {
+  final String id;
+  final String partyId;
+  final String partyName;
+  final String areaName;
+  final String fromMrId;
+  final String fromMrName;
+  final String toMrId;
+  final String toMrName;
+  final double amount;
+  final List<PaymentBillAllocation> billAllocations;
+  final String note;
+  final String status; // requested | pending_approval | approved | rejected
+  final String paymentId;
+  final DateTime? createdAt;
+
+  const PaymentCollectionRequest({
+    required this.id,
+    required this.partyId,
+    required this.partyName,
+    this.areaName = '',
+    required this.fromMrId,
+    required this.fromMrName,
+    required this.toMrId,
+    required this.toMrName,
+    required this.amount,
+    this.billAllocations = const [],
+    this.note = '',
+    this.status = 'requested',
+    this.paymentId = '',
+    this.createdAt,
+  });
+
+  bool get isAwaitingCollection => status == 'requested';
+  bool get isPendingApproval => status == 'pending_approval';
+  bool get isPending => status == 'requested' || status == 'pending_approval';
+
+  factory PaymentCollectionRequest.fromDoc(DocumentSnapshot d) {
+    final m = (d.data() as Map<String, dynamic>?) ?? {};
+    final st = _s(m['status']);
+    return PaymentCollectionRequest(
+      id: d.id,
+      partyId: _s(m['partyId']),
+      partyName: _s(m['partyName']),
+      areaName: _s(m['areaName']),
+      fromMrId: _s(m['fromMrId']),
+      fromMrName: _s(m['fromMrName']),
+      toMrId: _s(m['toMrId']),
+      toMrName: _s(m['toMrName']),
+      amount: _d(m['amount']),
+      billAllocations: ((m['billAllocations'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => PaymentBillAllocation.fromMap(Map<String, dynamic>.from(e)))
+          .toList(),
+      note: _s(m['note']),
+      status: st.isEmpty ? 'requested' : st,
+      paymentId: _s(m['paymentId']),
+      createdAt: _ts(m['createdAt']),
     );
   }
 }

@@ -8,12 +8,16 @@ import 'package:neosoft_mr/data/repository.dart';
 import 'package:neosoft_mr/features/orders/orders_screen.dart';
 
 class _FakeOrdersRepo implements Repo {
-  _FakeOrdersRepo(this.allOrders);
+  _FakeOrdersRepo(this.allOrders, {this.allSamples = const []});
   final List<SalesOrder> allOrders;
+  final List<SampleIssue> allSamples;
 
   @override
   Stream<List<SalesOrder>> orders({String? mrId, String? partyId, required DateTime from, required DateTime to}) =>
       Stream.value(allOrders);
+
+  @override
+  Stream<List<SampleIssue>> sampleIssues({String? mrId}) => Stream.value(allSamples);
 
   @override
   Stream<List<Party>> parties() => Stream.value(const []);
@@ -234,6 +238,52 @@ void main() {
     await tester.pump();
     expect(find.text('Dispatch (1)'), findsNothing);
     expect(find.text('Mark Delivered (1)'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('OrdersScreen displays Sample orders under All and Sample filter chip', (tester) async {
+    final now = DateTime.now();
+    final sample = SampleIssue(
+      id: 'smp-1',
+      voucherNo: 'SMP-007',
+      mrId: 'mr-manish',
+      mrName: 'Manish',
+      doctorName: 'Amit Patel',
+      date: now,
+      dateKey: '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}',
+      monthKey: '${now.year}-${now.month.toString().padLeft(2, '0')}',
+      totalQty: 5,
+      items: const [SampleItem(productId: 'p1', productName: 'MOXIPORT-625', qty: 5)],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          repoProvider.overrideWithValue(_FakeOrdersRepo(sampleOrders, allSamples: [sample])),
+          currentUserProvider.overrideWith((ref) => Stream.value(mrManish)),
+          orderDraftsProvider.overrideWithValue(const []),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const OrdersScreen(mode: OrdersViewMode.orders),
+        ),
+      ),
+    );
+
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.text('Sample orders (1)'), findsOneWidget);
+    expect(find.text('SMP-007'), findsOneWidget);
+    expect(find.text('• MOXIPORT-625'), findsOneWidget);
+
+    await tester.tap(find.text('Sample (1)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('SMP-007'), findsOneWidget);
+    expect(find.text('OWN PENDING MEDICAL'), findsNothing);
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 1));

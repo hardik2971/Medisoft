@@ -169,12 +169,33 @@ export function Samples() {
   };
 
   const cols: Column<Doc>[] = [
-    { key: "voucherNo", label: "Voucher", render: (r) => <b className="text-amber-700">{r.voucherNo || `SMP-${r.id.slice(-4)}`}</b> },
-    { key: "date", label: "Date", value: (r) => toDate(r.date ?? r.createdAt)?.getTime() ?? 0, render: (r) => fmtDate(r.date ?? r.createdAt) },
-    { key: "mrName", label: "MR / Salesman", render: (r) => <span className="font-semibold">{r.mrName || "—"}</span> },
+    {
+      key: "voucherNo",
+      label: "Voucher",
+      value: (r) => r.voucherNo || `SMP-${r.id.slice(-4)}`,
+      render: (r) => <b className="text-amber-700">{r.voucherNo || `SMP-${r.id.slice(-4)}`}</b>,
+    },
+    {
+      key: "date",
+      label: "Date",
+      value: (r) => toDate(r.date ?? r.createdAt)?.getTime() ?? 0,
+      exportValue: (r) => fmtDate(r.date ?? r.createdAt),
+      render: (r) => fmtDate(r.date ?? r.createdAt),
+    },
+    { key: "mrName", label: "MR / Salesman", value: (r) => r.mrName || "—", render: (r) => <span className="font-semibold">{r.mrName || "—"}</span> },
     {
       key: "items",
       label: "Products",
+      value: (r) =>
+        ((r.items ?? []) as Array<Record<string, unknown>>)
+          .map((i) => {
+            const pName = String(i.productName ?? "").trim();
+            const q = num(toNum(i.qty));
+            const b = String(i.batchNo ?? "").trim();
+            return pName ? `${pName} (${q}${b ? ` · ${b}` : ""})` : "";
+          })
+          .filter(Boolean)
+          .join(", ") || "—",
       render: (r) => {
         const list = ((r.items ?? []) as Array<Record<string, unknown>>);
         const preview = list.slice(0, 2).map((i) => `${String(i.productName ?? "")} (${num(toNum(i.qty))})`).join(", ");
@@ -186,7 +207,12 @@ export function Samples() {
         );
       },
     },
-    { key: "note", label: "Doctor / Note", render: (r) => <span className="text-xs text-muted">{[r.doctorName, r.note].filter(Boolean).join(" · ") || "—"}</span> },
+    {
+      key: "note",
+      label: "Doctor / Note",
+      value: (r) => [r.doctorName, r.note].filter(Boolean).join(" · ") || "—",
+      render: (r) => <span className="text-xs text-muted">{[r.doctorName, r.note].filter(Boolean).join(" · ") || "—"}</span>,
+    },
     { key: "totalQty", label: "Qty", align: "right", value: (r) => toNum(r.totalQty), render: (r) => <b>{num(toNum(r.totalQty))}</b> },
     { key: "totalPurchaseValue", label: "Purchase Value", align: "right", value: (r) => toNum(r.totalPurchaseValue), render: (r) => <b className="text-rose-700">{inr(toNum(r.totalPurchaseValue))}</b> },
     {

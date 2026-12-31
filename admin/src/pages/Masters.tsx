@@ -1397,6 +1397,7 @@ export function Team() {
   const [cfgCompanies, setCfgCompanies] = useState<string[]>([]);
   const [cfgCanBill, setCfgCanBill] = useState(false);
   const [cfgCanAdvance, setCfgCanAdvance] = useState(false);
+  const [cfgAllowCalculator, setCfgAllowCalculator] = useState(false);
   const [cfgPartyMode, setCfgPartyMode] = useState<PartyVisibilityMode>("own");
   const [cfgPartyIds, setCfgPartyIds] = useState<string[]>([]);
   const [cfgPartySearch, setCfgPartySearch] = useState("");
@@ -1426,6 +1427,7 @@ export function Team() {
     setCfgCompanies(Array.isArray(r.allowedCompanies) ? r.allowedCompanies.map(String) : []);
     setCfgCanBill(r.canGenerateBill === true);
     setCfgCanAdvance(r.canAdvanceStage === true);
+    setCfgAllowCalculator(r.allowCalculator === true);
     setCfgPartyMode(r.partyMode === "all" || r.partyMode === "selected" || r.partyMode === "own" ? r.partyMode : "own");
     setCfgPartyIds(Array.isArray(r.allowedPartyIds) ? r.allowedPartyIds.map(String) : []);
     setCfgPartySearch("");
@@ -1499,6 +1501,7 @@ export function Team() {
         allowedCompanies: cfgOnlySelectedCos ? cfgCompanies : [],
         canGenerateBill: cfgCanBill,
         canAdvanceStage: cfgCanAdvance,
+        allowCalculator: cfgAllowCalculator,
         partyMode: cfgPartyMode,
         allowedPartyIds: cfgPartyMode === "selected" ? cfgPartyIds : [],
         showAllOutstanding: cfgShowAllOutstanding,
@@ -1566,7 +1569,7 @@ export function Team() {
       label: "Party / O/S / Bill Access",
       value: (u) => {
         const r = saleControls.mrRules?.[u.id];
-        return `${r?.partyMode || "own"} ${r?.showAllOutstanding ? "allOS" : "ownOS"} ${r?.canGenerateBill ? "Bill" : ""} ${r?.canAdvanceStage ? "Stage" : ""}`;
+        return `${r?.partyMode || "own"} ${r?.showAllOutstanding ? "allOS" : "ownOS"} ${r?.canGenerateBill ? "Bill" : ""} ${r?.canAdvanceStage ? "Stage" : ""} ${r?.allowCalculator ? "Calc" : ""}`;
       },
       render: (u) => {
         if (u.role === "admin" || u.role === "superadmin") return <span className="text-xs text-muted">Full access</span>;
@@ -1578,6 +1581,7 @@ export function Team() {
             <Badge color={r.showAllOutstanding ? "violet" : "gray"}>{r.showAllOutstanding ? "All O/S ✓" : "Own O/S"}</Badge>
             <Badge color={r.canGenerateBill ? "green" : "gray"}>{r.canGenerateBill ? "Bill ✓" : "Bill ✕"}</Badge>
             <Badge color={r.canAdvanceStage ? "blue" : "gray"}>{r.canAdvanceStage ? "Next stage ✓" : "Next stage ✕"}</Badge>
+            {r.allowCalculator && <Badge color="violet">Calc ✓</Badge>}
           </div>
         );
       },
@@ -1721,6 +1725,10 @@ export function Team() {
               <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold">
                 <input type="checkbox" checked={cfgCanAdvance} onChange={(e) => setCfgCanAdvance(e.target.checked)} className="size-4 accent-brand-600" />
                 Salesman can move order to Next Stage (Product ready / Dispatch / Delivered)
+              </label>
+              <label className="flex cursor-pointer items-center gap-2.5 text-sm font-semibold">
+                <input type="checkbox" checked={cfgAllowCalculator} onChange={(e) => setCfgAllowCalculator(e.target.checked)} className="size-4 accent-violet-600" />
+                Show Calculator in MR App (GST &amp; Scheme / Final Rate calculator)
               </label>
               <label className="block pt-1">
                 <span className="mb-1 block text-xs font-bold text-muted">Salesman Commission % (on pre-GST sales)</span>

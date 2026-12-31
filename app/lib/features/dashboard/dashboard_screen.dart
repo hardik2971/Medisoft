@@ -22,6 +22,8 @@ class DashboardScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final user = ref.watch(currentUserProvider).valueOrNull;
+    final sc = ref.watch(saleControlsProvider).valueOrNull;
+    final showCalculator = sc?.canUseCalculator(user) ?? (user?.isAdmin == true);
     final activeFy = ref.watch(activeFyProvider);
     final dash = ref.watch(dashboardProvider);
     final tp = ref.watch(todayTourPlanProvider);
@@ -29,7 +31,7 @@ class DashboardScreen extends ConsumerWidget {
     final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
     final notifications = ref.watch(notificationsProvider).valueOrNull ?? const <AppNotification>[];
     final mrReminders = ref.watch(mrRemindersProvider).valueOrNull ?? const <MrReminder>[];
-    final chats = ref.watch(chatsProvider).valueOrNull ?? const <ChatThread>[];
+    final chats = (ref.watch(chatsProvider).valueOrNull ?? const <ChatThread>[]).where((c) => !c.isGroup).toList();
     final unreadChatsCount = user == null ? 0 : chats.fold<int>(0, (sum, c) => sum + c.unreadCountFor(user.id));
     final todayDueReminders = mrReminders.where((r) => r.isDueOnOrBeforeEndOfToday()).toList();
     final activeNotifs = notifications.where((n) => n.isActive).toList()
@@ -200,9 +202,10 @@ class DashboardScreen extends ConsumerWidget {
                                   : const LinearGradient(colors: [AppColors.primarySoft, Color(0xFFF0F9FF)]),
                               onTap: () {
                                 if (n.isPaymentReminder) {
+                                  final reqSuffix = n.requestId.isNotEmpty ? '&requestId=${Uri.encodeComponent(n.requestId)}' : '';
                                   context.push(
                                     n.partyId.isNotEmpty
-                                        ? '/outstanding/settle?partyId=${Uri.encodeComponent(n.partyId)}'
+                                        ? '/outstanding/settle?partyId=${Uri.encodeComponent(n.partyId)}$reqSuffix'
                                         : '/outstanding',
                                   );
                                 } else {
@@ -271,11 +274,14 @@ class DashboardScreen extends ConsumerWidget {
                                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                       ),
-                                      onPressed: () => context.push(
-                                        n.partyId.isNotEmpty
-                                            ? '/outstanding/settle?partyId=${Uri.encodeComponent(n.partyId)}'
-                                            : '/outstanding',
-                                      ),
+                                      onPressed: () {
+                                        final reqSuffix = n.requestId.isNotEmpty ? '&requestId=${Uri.encodeComponent(n.requestId)}' : '';
+                                        context.push(
+                                          n.partyId.isNotEmpty
+                                              ? '/outstanding/settle?partyId=${Uri.encodeComponent(n.partyId)}$reqSuffix'
+                                              : '/outstanding',
+                                        );
+                                      },
                                       child: const Text('Collect', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
                                     )
                                   else
@@ -323,7 +329,7 @@ class DashboardScreen extends ConsumerWidget {
 
               // ---------------- Quick actions
               box(const SectionHeader('Quick actions')),
-              box(_QuickActions(canSeeAll: user?.canSeeAll == true, isAdmin: user?.isAdmin == true, unreadChatCount: unreadChatsCount)),
+              box(_QuickActions(canSeeAll: user?.canSeeAll == true, isAdmin: user?.isAdmin == true, showCalculator: showCalculator, unreadChatCount: unreadChatsCount)),
 
               // ---------------- Scheduled calls due today
               ..._scheduledCallsToday(context, doctors, sideInset),
@@ -654,9 +660,10 @@ class _HeroCard extends StatelessWidget {
 }
 
 class _QuickActions extends StatelessWidget {
-  const _QuickActions({required this.canSeeAll, this.isAdmin = false, this.unreadChatCount = 0});
+  const _QuickActions({required this.canSeeAll, this.isAdmin = false, this.showCalculator = false, this.unreadChatCount = 0});
   final bool canSeeAll;
   final bool isAdmin;
+  final bool showCalculator;
   final int unreadChatCount;
   @override
   Widget build(BuildContext context) {
@@ -669,6 +676,7 @@ class _QuickActions extends StatelessWidget {
       (Icons.add_business_rounded, 'New party', AppColors.primaryGradient, '/party/new'),
       (Icons.insights_rounded, 'Reports', AppColors.primaryGradient, '/reports'),
       (Icons.medication_rounded, 'Products', AppColors.primaryGradient, '/products'),
+      if (showCalculator) (Icons.calculate_rounded, 'Calculator', AppColors.violetGradient, '/calculator'),
       if (isAdmin) (Icons.manage_accounts_rounded, 'Users', AppColors.primaryGradient, '/users'),
     ];
     return Padding(
