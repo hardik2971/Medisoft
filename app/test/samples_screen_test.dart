@@ -37,14 +37,15 @@ void main() {
         SampleItem(productId: 'p1', productName: 'Boneport CP', qty: 12, batchNo: 'B101', purchaseRate: 154.17, purchaseValue: 1850),
       ],
     );
+    final oldDate = DateTime(now.year, now.month - 2, 10);
     final oldSample = SampleIssue(
       id: 's2',
       sampleNo: 2,
       voucherNo: 'SMP-002',
       mrId: 'u1',
       mrName: 'Mohit',
-      date: DateTime(now.year, now.month - 2, 10),
-      monthKey: '${now.year}-${(now.month - 2).clamp(1, 12).toString().padLeft(2, '0')}',
+      date: oldDate,
+      monthKey: '${oldDate.year}-${oldDate.month.toString().padLeft(2, '0')}',
       totalQty: 5,
       totalPurchaseValue: 500,
       items: const [
