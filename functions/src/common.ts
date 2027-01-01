@@ -35,9 +35,9 @@ export function requireAdmin(c: Caller) {
   if (!c.isAdmin) throw new HttpsError("permission-denied", "Admin access required.");
 }
 
-/** Drops the cached Admin Dashboard payload so the next getAdminDashboard recomputes live data. */
+/** Marks the cached Admin Dashboard payload stale (preserving last snapshot for instant SWR paint). */
 export async function invalidateAdminDashboardCache(): Promise<void> {
-  await db.doc("adminCache/dashboard").delete().catch(() => {});
+  await db.doc("adminCache/dashboard").set({ stale: true }, { merge: true }).catch(() => {});
 }
 
 export const num = (v: unknown, d = 0): number => {

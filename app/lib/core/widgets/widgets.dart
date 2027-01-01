@@ -945,7 +945,7 @@ void toast(BuildContext context, String msg, {bool error = false}) {
 
 /// Subtle staggered fade entrance used by list items.
 extension StaggerX on Widget {
-  Widget stagger(int index) => animate().fadeIn(duration: 220.ms, delay: (math.min(index, 8) * 28).ms);
+  Widget stagger(int index) => index >= 8 ? this : animate().fadeIn(duration: 200.ms, delay: (index * 24).ms);
 }
 
 /// Horizontal from/to date selector used by history and report screens.

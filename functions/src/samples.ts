@@ -46,6 +46,9 @@ export const saveSampleIssue = onCall(async (req) => {
     }))
     .filter((x) => x.productId && x.qty > 0);
   if (items.length === 0) throw new HttpsError("invalid-argument", "Add at least one product with qty > 0.");
+  if (!me.isAdmin && items.some((x) => x.qty > 5000)) {
+    throw new HttpsError("invalid-argument", "Sample quantity above 5000 per item requires Admin.");
+  }
 
   const existingRef = id ? db.collection("sampleIssues").doc(id) : null;
   const counterRef = db.doc(fyInvCfg.resetWithPrefix ? `counters/samples_${fyCode}` : "counters/samples");

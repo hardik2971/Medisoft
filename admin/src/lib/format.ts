@@ -281,8 +281,6 @@ tr.hly td{background:#fef08a}tr.hlr td{background:#fee2e2}
   win.document.close();
 }
 
-export const todayKey = () => new Date().toISOString().slice(0, 10);
-
 export function whatsappUrl(mobile: unknown, text: string): string {
   const digits = String(mobile ?? "").replace(/\D/g, "");
   const phone = digits.length === 10 ? `91${digits}` : digits;

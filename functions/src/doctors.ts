@@ -22,6 +22,7 @@ export const recordDoctorSettlement = onCall(async (req) => {
   const type = str(d.type).toLowerCase() === "advance" ? "advance" : "settlement";
   const amount = round2(num(d.amount));
   if (!(amount > 0)) throw new HttpsError("invalid-argument", "Amount must be greater than 0.");
+  if (amount > 10_000_000) throw new HttpsError("invalid-argument", "Amount exceeds maximum allowed limit.");
 
   const mode = str(d.mode) || "Cash";
   const reference = str(d.reference);
@@ -92,6 +93,25 @@ export const recordDoctorSettlement = onCall(async (req) => {
       }
     }
     const drName = str(dr.name) || doctorId;
+    if (billAllocations.length > 0) {
+      const linkedPartyIds = new Set<string>();
+      if (str(dr.relatedPartyId)) linkedPartyIds.add(str(dr.relatedPartyId));
+      if (Array.isArray(dr.relatedPartyIds)) {
+        for (const pid of dr.relatedPartyIds) {
+          const ps = str(pid);
+          if (ps) linkedPartyIds.add(ps);
+        }
+      }
+      const byDrSnap = await tx.get(db.collection("parties").where("relatedDoctorId", "==", doctorId));
+      for (const ps of byDrSnap.docs) linkedPartyIds.add(ps.id);
+      for (const bs of allocBillSnaps) {
+        if (!bs.exists) throw new HttpsError("not-found", "Allocated bill not found.");
+        const bp = str(bs.data()?.partyId);
+        if (!linkedPartyIds.has(bp)) {
+          throw new HttpsError("invalid-argument", "Allocated bill does not belong to a party linked to this doctor.");
+        }
+      }
+    }
     const bookRef = bookAcc ? db.collection("bookEntries").doc() : null;
 
     tx.set(outRef, {

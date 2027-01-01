@@ -2,13 +2,14 @@ import { motion } from "framer-motion";
 import {
   ArrowRight, BadgeIndianRupee, CalendarDays, Database, HandCoins, Package, RefreshCw, Receipt, RotateCcw, Stethoscope, Store, TrendingUp, UserCog, Wallet,
 } from "lucide-react";
-import { collection, getDocs } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs } from "firebase/firestore";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Line, Pie, PieChart, PolarAngleAxis, RadialBar, RadialBarChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 
+import { useAuth } from "../auth";
 import { Badge, Card, ChartCard, ErrorBox, Skeleton, StatCard, statusColor } from "../components/ui";
 import { api, db } from "../firebase";
 import { consumeDashboardDirty } from "../lib/data";
@@ -37,40 +38,67 @@ const PALETTE = ["#10b981", "#0ea5e9", "#8b5cf6", "#f59e0b", "#f43f5e", "#14b8a6
 const tip = { contentStyle: { borderRadius: 12, border: "1px solid #e2e8f0", boxShadow: "0 10px 30px -10px rgb(15 23 42 / .2)", fontSize: 12 }, cursor: { fill: "rgb(16 185 129 / 0.06)" } };
 const money = (v: unknown) => inrShort(v as number);
 
+const CACHE_TTL_MS = 10 * 60 * 1000;
+let dashMem: { uid: string; dash: Dash } | null = null;
+
 export default function Dashboard() {
-  const [d, setD] = useState<Dash | null>(null);
+  const { user } = useAuth();
+  const uid = user?.uid ?? "";
+  const [d, setD] = useState<Dash | null>(() => (dashMem && dashMem.uid === uid ? dashMem.dash : null));
   const [partyTally, setPartyTally] = useState<{ openingBalance: number; journalAdjustment: number; creditAdvance: number } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [mrMonth, setMrMonth] = useState<string>("");
+  const [mrMonth, setMrMonth] = useState<string>(() => (dashMem && dashMem.uid === uid ? (dashMem.dash.mrMonthly?.months?.[0] ?? "") : ""));
   const nav = useNavigate();
+
+  const applyDash = useCallback(async (dash: Dash) => {
+    if (uid) dashMem = { uid, dash };
+    setD(dash);
+    if (dash.mrMonthly?.months?.length) {
+      setMrMonth((cur) => (cur && dash.mrMonthly!.months.includes(cur) ? cur : dash.mrMonthly!.months[0]));
+    }
+    if (dash.kpis?.openingBalance === undefined) {
+      const snap = await getDocs(collection(db, "parties"));
+      let openingBalance = 0, journalAdjustment = 0, creditAdvance = 0;
+      for (const docSnap of snap.docs) {
+        const p = docSnap.data();
+        openingBalance += Number(p.openingBalance) || 0;
+        journalAdjustment += Number(p.journalAdjustment) || 0;
+        if (p.active !== false && (Number(p.outstanding) || 0) < 0) creditAdvance += -(Number(p.outstanding) || 0);
+      }
+      setPartyTally({ openingBalance, journalAdjustment, creditAdvance });
+    }
+  }, [uid]);
 
   const load = useCallback(async (force = false) => {
     setBusy(true);
     setErr(null);
     try {
-      const dash = await api<Dash>("getAdminDashboard", { force });
-      setD(dash);
-      if (dash.mrMonthly?.months?.length) {
-        setMrMonth((cur) => (cur && dash.mrMonthly!.months.includes(cur) ? cur : dash.mrMonthly!.months[0]));
-      }
-      if (dash.kpis?.openingBalance === undefined) {
-        const snap = await getDocs(collection(db, "parties"));
-        let openingBalance = 0, journalAdjustment = 0, creditAdvance = 0;
-        for (const doc of snap.docs) {
-          const p = doc.data();
-          openingBalance += Number(p.openingBalance) || 0;
-          journalAdjustment += Number(p.journalAdjustment) || 0;
-          if (p.active !== false && (Number(p.outstanding) || 0) < 0) creditAdvance += -(Number(p.outstanding) || 0);
+      // 1. On initial non-forced load, read adminCache/dashboard directly (~150ms) so UI paints immediately.
+      if (!force) {
+        try {
+          const snap = await getDoc(doc(db, "adminCache", "dashboard"));
+          const cData = snap.data();
+          const at = cData?.computedAt?.toMillis?.() ?? 0;
+          if (snap.exists() && cData?.payload) {
+            await applyDash({ ...(cData.payload as Dash), computedAt: at || Date.now(), cached: true });
+            // If still fresh and not marked stale, skip calling the Cloud Function completely.
+            if (!cData.stale && Date.now() - at < CACHE_TTL_MS) {
+              return;
+            }
+          }
+        } catch {
+          // Fall through cleanly to callable if direct cache read fails.
         }
-        setPartyTally({ openingBalance, journalAdjustment, creditAdvance });
       }
+      const dash = await api<Dash>("getAdminDashboard", { force: force || undefined });
+      await applyDash(dash);
     } catch (e: any) {
       setErr(e.message ?? String(e));
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [applyDash]);
   useEffect(() => {
     void load(consumeDashboardDirty());
     const onChanged = () => void load(true);

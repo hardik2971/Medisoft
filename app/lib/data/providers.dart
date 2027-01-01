@@ -75,7 +75,6 @@ final partiesProvider = StreamProvider<List<Party>>((ref) => guardedAuthStream(r
 final productsProvider = StreamProvider<List<Product>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).products(), whenSignedOut: const []));
 final saleControlsProvider = StreamProvider<SaleControls>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).saleControls(), whenSignedOut: const SaleControls()));
 final usersProvider = StreamProvider<List<AppUser>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).users(), whenSignedOut: const []));
-final companiesProvider = StreamProvider<List<Company>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).companies(), whenSignedOut: const []));
 final categoriesProvider = StreamProvider<List<String>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).productCategories(), whenSignedOut: const []));
 
 final doctorProvider = StreamProvider.family<Doctor?, String>((ref, id) => guardedAuthStream(ref, () => ref.watch(repoProvider).doctor(id), whenSignedOut: null));
@@ -97,7 +96,11 @@ final todayTourPlanProvider = StreamProvider<TourPlanDay?>((ref) {
   return _retryOnPermissionDenied(ref, () => ref.watch(repoProvider).tourPlanDay(u.id, DateTime.now()));
 });
 
-final dashboardProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) => ref.watch(repoProvider).dashboard());
+final dashboardProvider = FutureProvider<Map<String, dynamic>>((ref) {
+  final uid = ref.watch(authStateProvider.select((a) => a.valueOrNull?.uid));
+  if (uid == null) return const {};
+  return ref.watch(repoProvider).dashboard();
+});
 
 // ---------------- Stock batches / near expiry
 final productBatchesProvider = StreamProvider.autoDispose.family<List<Batch>, String>((ref, productId) => guardedAuthStream(ref, () => ref.watch(repoProvider).batchesFor(productId), whenSignedOut: const []));
@@ -113,8 +116,6 @@ final expensesProvider = StreamProvider.autoDispose.family<List<Expense>, String
   if (u == null || !u.active) return Stream.value(const []);
   return _retryOnPermissionDenied(ref, () => ref.watch(repoProvider).expenses(month, createdBy: u.canSeeAll ? null : u.id));
 });
-
-final invoiceSettingsProvider = FutureProvider.autoDispose<InvoiceSettings>((ref) => ref.watch(repoProvider).invoiceSettings());
 
 /// In-memory + Firestore-synced order drafts so accidental Back never loses an incomplete order.
 class LocalDraftsNotifier extends Notifier<List<OrderDraft>> {

@@ -38,6 +38,9 @@ const mkLine = (): SampleLineDraft => ({
   qty: 1,
 });
 
+const escHtml = (v: unknown) =>
+  String(v ?? "").replace(/[&<>'"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[c]!);
+
 function printSampleSlip(sm: Doc) {
   const items = ((sm.items ?? []) as Array<Record<string, unknown>>);
   const rowsHtml = items
@@ -45,16 +48,16 @@ function printSampleSlip(sm: Doc) {
       (it, idx) => `
       <tr>
         <td>${idx + 1}</td>
-        <td><b>${String(it.productName ?? "")}</b><br/><span style="color:#64748b;font-size:11px">${String(it.packing ?? "")} ${it.company ? `· ${String(it.company)}` : ""}</span></td>
-        <td>${String(it.batchNo || "—")}</td>
-        <td>${String(it.expiry || "—")}</td>
-        <td style="text-align:right;font-weight:700">${num(toNum(it.qty))}</td>
-        <td style="text-align:right">${inr(toNum(it.purchaseRate))}</td>
-        <td style="text-align:right;font-weight:700">${inr(toNum(it.purchaseValue))}</td>
+        <td><b>${escHtml(it.productName)}</b><br/><span style="color:#64748b;font-size:11px">${escHtml(it.packing)} ${it.company ? `· ${escHtml(it.company)}` : ""}</span></td>
+        <td>${escHtml(it.batchNo || "—")}</td>
+        <td>${escHtml(it.expiry || "—")}</td>
+        <td style="text-align:right;font-weight:700">${escHtml(num(toNum(it.qty)))}</td>
+        <td style="text-align:right">${escHtml(inr(toNum(it.purchaseRate)))}</td>
+        <td style="text-align:right;font-weight:700">${escHtml(inr(toNum(it.purchaseValue)))}</td>
       </tr>`,
     )
     .join("");
-  const html = `<!doctype html><html><head><title>Sample Voucher ${String(sm.voucherNo || sm.id)}</title>
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Sample Voucher ${escHtml(sm.voucherNo || sm.id)}</title>
     <style>
       body{font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#0f172a}
       .hdr{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:14px}
@@ -68,16 +71,16 @@ function printSampleSlip(sm: Doc) {
     <div class="hdr">
       <div>
         <div class="tag">PRODUCT SAMPLE VOUCHER · STOCK ONLY (NO BILLING / NO REWARD)</div>
-        <h2 style="margin:8px 0 2px">${String(sm.voucherNo || sm.id)}</h2>
-        <div style="font-size:13px;color:#475569">MR: <b>${String(sm.mrName || "—")}</b> · Date: <b>${fmtDate(sm.date)}</b>${sm.doctorName ? ` · Doctor: <b>${String(sm.doctorName)}</b>` : ""}</div>
-        ${sm.note ? `<div style="font-size:12px;color:#64748b;margin-top:4px">Note: ${String(sm.note)}</div>` : ""}
+        <h2 style="margin:8px 0 2px">${escHtml(sm.voucherNo || sm.id)}</h2>
+        <div style="font-size:13px;color:#475569">MR: <b>${escHtml(sm.mrName || "—")}</b> · Date: <b>${escHtml(fmtDate(sm.date))}</b>${sm.doctorName ? ` · Doctor: <b>${escHtml(sm.doctorName)}</b>` : ""}</div>
+        ${sm.note ? `<div style="font-size:12px;color:#64748b;margin-top:4px">Note: ${escHtml(sm.note)}</div>` : ""}
       </div>
       <button class="no-print" onclick="window.print()" style="padding:8px 14px;cursor:pointer">Print</button>
     </div>
     <table>
       <thead><tr><th>#</th><th>Product</th><th>Batch</th><th>Exp</th><th style="text-align:right">Qty</th><th style="text-align:right">Purch. Rate</th><th style="text-align:right">Purch. Value</th></tr></thead>
       <tbody>${rowsHtml}</tbody>
-      <tfoot><tr class="tot"><td colspan="4">Total (${items.length} products)</td><td style="text-align:right">${num(toNum(sm.totalQty))}</td><td></td><td style="text-align:right">${inr(toNum(sm.totalPurchaseValue))}</td></tr></tfoot>
+      <tfoot><tr class="tot"><td colspan="4">Total (${items.length} products)</td><td style="text-align:right">${escHtml(num(toNum(sm.totalQty)))}</td><td></td><td style="text-align:right">${escHtml(inr(toNum(sm.totalPurchaseValue)))}</td></tr></tfoot>
     </table>
     <script>setTimeout(()=>window.print(),250);</script>
   </body></html>`;

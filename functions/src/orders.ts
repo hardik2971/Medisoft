@@ -471,6 +471,7 @@ export const placeOrder = onCall(async (req) => {
         if (
           p.saleBlocked === true ||
           pBlockedMrs.has(effectiveMrId) ||
+          pBlockedMrs.has(me.uid) ||
           (co && globalBlockedCos.has(co)) ||
           (globalMode === "onlySelected" && !globalAllowed.has(pid)) ||
           mrBlockedProds.has(pid) ||
@@ -482,6 +483,9 @@ export const placeOrder = onCall(async (req) => {
       }
       const bid = str(it.batchId);
       const b = bid ? batches.get(bid) : undefined;
+      if (bid && b && str(b.productId) !== pid) {
+        throw new HttpsError("invalid-argument", `Batch does not belong to product ${str(p.name)}.`);
+      }
       const validBatch = b && str(b.productId) === pid ? b : undefined;
       const rawQty = Math.max(0, Math.floor(num(it.qty)));
       const isPtrToNet = it.ptrToNet === true;
@@ -490,6 +494,9 @@ export const placeOrder = onCall(async (req) => {
       const reqFree = Math.max(0, Math.floor(num(it.free)));
       if (rawQty === 0 && reqFree === 0) {
         throw new HttpsError("invalid-argument", `${str(p.name)}: Qty and Free cannot both be 0.`);
+      }
+      if (!me.isAdmin && rawQty === 0 && reqFree > 0) {
+        throw new HttpsError("permission-denied", `${str(p.name)}: Free-only lines without paid qty require Admin.`);
       }
       const schAutoFree = schemeBuy > 0 && rawQty >= schemeBuy ? Math.floor(rawQty / schemeBuy) * schemeFree : 0;
       const free = (isPtrToNet || underSchemeMin) ? 0 : Math.max(reqFree, schAutoFree);
@@ -538,7 +545,7 @@ export const placeOrder = onCall(async (req) => {
       const blockBelowMargin = sc.blockBelowMargin !== false;
       const minMarginPct = Math.max(0, num(sc.minMarginPct, 0));
       const baseCost = num(validBatch?.landingCost) || num(p.landingCost) || num(validBatch?.purchaseRate) || num(p.purchaseRate);
-      if (!me.isAdmin && blockBelowMargin && baseCost > 0 && qty > 0) {
+      if (!me.isAdmin && blockBelowMargin && baseCost > 0 && qty + free > 0) {
         const stdFree = schemeBuy > 0 && !isPtrToNet && !underSchemeMin && !useCustom ? Math.floor(qty / schemeBuy) * schemeFree : 0;
         const extraFree = Math.max(0, free - stdFree);
         const effectiveUnitRate = round2((qty * rate * (1 - discPct / 100)) / (qty + extraFree));
@@ -833,7 +840,7 @@ export const setOrderStatus = onCall(async (req) => {
       if (rule.canGenerateBill !== true) throw new HttpsError("permission-denied", "Admin permission required to generate bills.");
     } else if (status === "cancelled" || status === "pending") {
       throw new HttpsError("permission-denied", "Only admin can cancel or reopen bills.");
-    } else if (!mrCanAdvanceStage && !new Set(["ready", "dispatched", "delivered"]).has(status)) {
+    } else if (!mrCanAdvanceStage && new Set(["ready", "dispatched", "delivered"]).has(status)) {
       throw new HttpsError("permission-denied", "Admin permission required to advance order stages.");
     }
   }
@@ -870,6 +877,9 @@ export const setOrderStatus = onCall(async (req) => {
     const s = await tx.get(ref);
     if (!s.exists) throw new HttpsError("not-found", "Order not found.");
     const o = s.data()!;
+    if (!me.isAdmin && status === "billed" && str(o.mrId) !== me.uid && str(o.bookedById) !== me.uid && str(o.deliveryMrId) !== me.uid) {
+      throw new HttpsError("permission-denied", "You can only generate bills for your own or assigned orders.");
+    }
     if (!me.isAdmin && new Set(["ready", "dispatched", "delivered"]).has(status) && str(o.deliveryMrId) !== me.uid) {
       throw new HttpsError(
         "permission-denied",
@@ -1101,6 +1111,9 @@ export const recordPayment = onCall(async (req) => {
   if (amount <= 0 && rawCnAllocs.length === 0) {
     throw new HttpsError("invalid-argument", "Amount must be positive (or select a CN to adjust).");
   }
+  if (amount > 100_000_000) {
+    throw new HttpsError("invalid-argument", "Amount exceeds maximum allowed limit.");
+  }
   const payNow = new Date();
   const payFyCode = await assertDateWritable(payNow);
   const partyRef = db.doc(`parties/${partyId}`);
@@ -1133,6 +1146,13 @@ export const recordPayment = onCall(async (req) => {
       : null;
     const linkedReqs: FirebaseFirestore.DocumentSnapshot[] = [];
     if (explicitReqSnap?.exists && str(explicitReqSnap.data()?.status) === "requested") {
+      const reqData = explicitReqSnap.data()!;
+      if (str(reqData.partyId) !== partyId) {
+        throw new HttpsError("invalid-argument", "Collection request does not match this party.");
+      }
+      if (!me.isAdmin && str(reqData.toMrId) !== me.uid && str(reqData.fromMrId) !== me.uid) {
+        throw new HttpsError("permission-denied", "This collection request is not assigned to you.");
+      }
       linkedReqs.push(explicitReqSnap);
     } else if (matchedReqSnap && !matchedReqSnap.empty) {
       linkedReqs.push(...matchedReqSnap.docs);
@@ -1254,6 +1274,9 @@ export const createPaymentCollectionRequest = onCall(async (req) => {
   }
   if (amount <= 0) {
     throw new HttpsError("invalid-argument", "Collection amount must be greater than zero.");
+  }
+  if (amount > 100_000_000) {
+    throw new HttpsError("invalid-argument", "Collection amount exceeds maximum allowed limit.");
   }
 
   const partyRef = db.doc(`parties/${partyId}`);
@@ -1409,6 +1432,7 @@ export const deleteOrder = onCall(async (req) => {
 /** Save a Sales Return (Normal, Expired, or Damaged). Only Normal returns add qty back to sellable stock. */
 export const saveSaleReturn = onCall(async (req) => {
   const me = await caller(req);
+  requireAdmin(me);
   const d = (req.data ?? {}) as Record<string, unknown>;
   const partyId = str(d.partyId);
   const returnType = d.returnType === "expired" ? "expired" : d.returnType === "damaged" ? "damaged" : "normal";
@@ -1424,8 +1448,8 @@ export const saveSaleReturn = onCall(async (req) => {
     const partySnap = await tx.get(partyRef);
     if (!partySnap.exists) throw new HttpsError("not-found", "Party not found.");
     const party = partySnap.data()!;
-    if (!me.isAdmin && str(party.mrId) !== me.uid) {
-      throw new HttpsError("permission-denied", "Only admin or the assigned MR for this party can record a sale return.");
+    if (party.approval === "pending" || party.approval === "rejected") {
+      throw new HttpsError("failed-precondition", "Cannot record a sale return for a pending or rejected party.");
     }
 
     const pids = [...new Set(rawItems.map((i) => str(i.productId)).filter(Boolean))];
@@ -1452,6 +1476,9 @@ export const saveSaleReturn = onCall(async (req) => {
       const gst = (taxable * gstPct) / 100;
       const bid = str(it.batchId);
       const b = bid ? batches.get(bid) : undefined;
+      if (bid && b && str(b.productId) !== pid) {
+        throw new HttpsError("invalid-argument", `Batch does not belong to product ${str(p.name)}.`);
+      }
       return {
         productId: pid,
         productName: str(p.name),

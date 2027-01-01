@@ -8,3 +8,6 @@ firebase-debug.log
 secret/
 MEDI202627.xlsx
 NeoSoftMedicalInventoryMaster_db_Tables.xlsx
+app/android/key.properties
+*.jks
+*.keystore

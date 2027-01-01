@@ -544,9 +544,7 @@ class Repo {
   Future<Map<String, dynamic>> dashboard() => call('getDashboard');
 
   // ---------------------------------------------------------------- Masters imported from Excel
-  Stream<List<Company>> companies() => db.collection('companies').snapshots().map((s) => s.docs.map(Company.fromDoc).toList());
   Stream<List<String>> productCategories() => db.collection('productCategories').orderBy('name').snapshots().map((s) => s.docs.map((d) => '${d['name']}').toList());
-  Stream<List<Map<String, dynamic>>> states() => db.collection('states').orderBy('code').snapshots().map((s) => s.docs.map((d) => d.data()).toList());
 
   // ---------------------------------------------------------------- Sales targets
   Future<Map<String, dynamic>> targets(String month) => call('getTargets', {'month': month});
@@ -876,45 +874,6 @@ class Repo {
     return chatId;
   }
 
-  Future<String> createChatGroup({
-    required AppUser me,
-    required String name,
-    required List<AppUser> members,
-  }) async {
-    final unique = <String, AppUser>{me.id: me};
-    for (final m in members) {
-      if (m.id.isNotEmpty) unique[m.id] = m;
-    }
-    final ids = unique.keys.toList()..sort();
-    final ref = await db.collection('chats').add({
-      'type': 'group',
-      'name': name.trim(),
-      'memberIds': ids,
-      'memberNames': {for (final e in unique.entries) e.key: e.value.name},
-      'memberRoles': {for (final e in unique.entries) e.key: e.value.role.name},
-      'createdBy': me.id,
-      'createdByName': me.name,
-      'createdAt': FieldValue.serverTimestamp(),
-      'lastMessage': '',
-      'lastSenderId': '',
-      'lastSenderName': '',
-      'lastReadAt': {me.id: FieldValue.serverTimestamp()},
-    });
-    return ref.id;
-  }
-
-  Future<void> updateChatGroup(String chatId, {String? name, List<AppUser>? members}) async {
-    final patch = <String, dynamic>{};
-    if (name != null && name.trim().isNotEmpty) patch['name'] = name.trim();
-    if (members != null) {
-      final unique = <String, AppUser>{for (final m in members) if (m.id.isNotEmpty) m.id: m};
-      patch['memberIds'] = unique.keys.toList()..sort();
-      patch['memberNames'] = {for (final e in unique.entries) e.key: e.value.name};
-      patch['memberRoles'] = {for (final e in unique.entries) e.key: e.value.role.name};
-    }
-    if (patch.isNotEmpty) await db.collection('chats').doc(chatId).update(patch);
-  }
-
   Future<void> sendChatMessage({
     required String chatId,
     required AppUser sender,
@@ -993,16 +952,5 @@ class Repo {
     if (isLatest && clean.isNotEmpty) {
       await db.collection('chats').doc(chatId).update({'lastMessage': clean});
     }
-  }
-
-  Future<void> deleteChatGroup(String chatId) async {
-    final chatRef = db.collection('chats').doc(chatId);
-    final msgsSnap = await chatRef.collection('messages').limit(300).get();
-    final batch = db.batch();
-    for (final d in msgsSnap.docs) {
-      batch.delete(d.reference);
-    }
-    batch.delete(chatRef);
-    await batch.commit();
   }
 }

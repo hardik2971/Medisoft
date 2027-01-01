@@ -16,20 +16,40 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
   const cacheRef = db.doc("adminCache/dashboard");
   if (!req.data?.force) {
     const c = await cacheRef.get();
-    const at = c.data()?.computedAt?.toMillis?.() ?? 0;
-    if (c.exists && Date.now() - at < CACHE_TTL_MS) return { ...c.data()!.payload, computedAt: at, cached: true };
+    const cData = c.data();
+    const at = cData?.computedAt?.toMillis?.() ?? 0;
+    if (c.exists && cData?.payload && !cData?.stale && Date.now() - at < CACHE_TTL_MS) {
+      return { ...cData.payload, computedAt: at, cached: true };
+    }
   }
 
-  const [ordersS, partiesS, productsS, doctorsS, usersS, areasS, paymentsS, rawDbS, visitsCount] = await Promise.all([
-    db.collection("orders").get(),
-    db.collection("parties").get(),
-    db.collection("products").get(),
-    db.collection("doctors").get(),
-    db.collection("users").get(),
-    db.collection("areas").get(),
-    db.collection("payments").get(),
-    db.collection("rawDatabases").get(),
+  const today = istDayKey(new Date());
+  const month = today.slice(0, 7);
+  const monthStart = new Date(Date.parse(month + "-01T00:00:00+05:30"));
+
+  const [ordersS, partiesS, productsS, doctorsCount, usersS, areasCount, paymentsS, rawDbS, visitsCount, batchS, alertsS, expS, purS, tgtS] = await Promise.all([
+    db.collection("orders")
+      .select("status", "total", "subTotal", "gst", "isReturn", "monthKey", "dateKey", "partyId", "partyName", "mrName", "areaName", "items", "createdAt", "billNo", "orderNo", "source")
+      .get(),
+    db.collection("parties")
+      .select("name", "areaName", "mrName", "active", "outstanding", "openingBalance", "journalAdjustment", "approval")
+      .get(),
+    db.collection("products")
+      .select("stock", "ptr", "category", "name", "company")
+      .get(),
+    db.collection("doctors").count().get(),
+    db.collection("users").select("role").get(),
+    db.collection("areas").count().get(),
+    db.collection("payments")
+      .select("approval", "amount", "date", "monthKey", "partyId", "mrId", "mrName")
+      .get(),
+    db.collection("rawDatabases").select("name", "tables", "rows").get(),
     db.collection("visits").count().get(),
+    db.collection("batches").where("stock", ">", 0).select("stock", "ptr", "expiry", "expiryLabel", "productName", "batchNo").get(),
+    db.collection("priceAlerts").where("status", "==", "pending").count().get(),
+    db.collection("expenses").where("monthKey", "==", month).select("type", "amount").get(),
+    db.collection("purchases").where("billDate", ">=", monthStart).select("total").get(),
+    db.collection("targets").where("monthKey", "==", month).select("amount").get(),
   ]);
 
   const orders = ordersS.docs.map((d) => d.data()).filter((o) => o.status !== "cancelled");
@@ -37,8 +57,6 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
   const adminUids = new Set(usersS.docs.filter((u) => u.data().role === "admin").map((u) => u.id));
   const parties = partiesS.docs.map((d) => d.data()).filter((p) => p.active !== false);
   const products = productsS.docs.map((d) => d.data());
-  const today = istDayKey(new Date());
-  const month = today.slice(0, 7);
 
   const inc = (m: Map<string, number>, k: string, v: number) => m.set(k, (m.get(k) ?? 0) + v);
   const byMonth = new Map<string, number>(), byMonthCount = new Map<string, number>();
@@ -199,14 +217,7 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
     .slice(0, 8)
     .map((o) => ({ id: o.id, no: o.billNo || o.orderNo, party: o.partyName, mr: o.mrName, total: num(o.total), status: o.status, date: o.dateKey }));
 
-  // ---- inventory, purchase, expense & target health
-  const [batchS, alertsS, expS, purS, tgtS] = await Promise.all([
-    db.collection("batches").where("stock", ">", 0).get(),
-    db.collection("priceAlerts").where("status", "==", "pending").count().get(),
-    db.collection("expenses").where("monthKey", "==", month).get(),
-    db.collection("purchases").where("billDate", ">=", new Date(Date.parse(month + "-01T00:00:00+05:30"))).get(),
-    db.collection("targets").where("monthKey", "==", month).get(),
-  ]);
+  // ---- inventory, purchase, expense & target health (fetched in initial parallel batch)
   const nowMs = Date.now(), sixMonths = nowMs + 183 * 864e5;
   const batches = batchS.docs.map((d) => d.data());
   const expMs = (b: Record<string, any>) => b.expiry?.toMillis?.() ?? Infinity;
@@ -237,8 +248,8 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
       invoices, pending, outstanding: round2(outstanding), creditAdvance: round2(creditAdvance),
       netOutstanding: round2(outstanding - creditAdvance), openingBalance: round2(openingBalance),
       journalAdjustment: round2(journalAdjustment), dueParties, receipts: round2(receipts),
-      parties: parties.length, products: products.length, doctors: doctorsS.size, salesmen: usersS.docs.filter((u) => u.data().role === "mr").length,
-      users: usersS.size, areas: areasS.size, visits: visitsCount.data().count, avgInvoice: invoices ? round2((fySales + returns) / invoices) : 0,
+      parties: parties.length, products: products.length, doctors: doctorsCount.data().count, salesmen: usersS.docs.filter((u) => u.data().role === "mr").length,
+      users: usersS.size, areas: areasCount.data().count, visits: visitsCount.data().count, avgInvoice: invoices ? round2((fySales + returns) / invoices) : 0,
       stockValue: round2(products.reduce((s, p) => s + num(p.stock) * num(p.ptr), 0)),
     },
     monthly: months.map((m) => ({ month: m, sales: round2(byMonth.get(m) ?? 0), receipts: round2(receiptsByMonth.get(m) ?? 0), invoices: byMonthCount.get(m) ?? 0 })),
@@ -256,6 +267,6 @@ export const getAdminDashboard = onCall({ memory: "1GiB", timeoutSeconds: 120 },
     recent,
     databases: rawDbS.docs.map((d) => ({ id: d.id, name: d.data().name, tables: num(d.data().tables), rows: num(d.data().rows) })),
   };
-  await cacheRef.set({ payload, computedAt: FieldValue.serverTimestamp() });
+  await cacheRef.set({ payload, stale: false, computedAt: FieldValue.serverTimestamp() });
   return { ...payload, computedAt: Date.now(), cached: false };
 });

@@ -32,11 +32,11 @@ export const resolveLogin = onCall(async (req) => {
   const s = await db.collection("users").where("username", "==", username).limit(1).get();
   if (s.empty || s.docs[0].data().active === false) throw new HttpsError("not-found", "Invalid username or password.");
   const email = str(s.docs[0].data().email);
-  if (!email) throw new HttpsError("failed-precondition", "Login not activated yet. Ask admin to set a password.");
+  if (!email) throw new HttpsError("not-found", "Invalid username or password.");
   return { email };
 });
 
-/** Admin creates a salesman / manager / admin login. */
+/** Admin creates a salesman / manager / admin login (only superadmin can create superadmin). */
 export const createUser = onCall(async (req) => {
   const me = await caller(req);
   requireAdmin(me);
@@ -48,6 +48,9 @@ export const createUser = onCall(async (req) => {
   if (!name) throw new HttpsError("invalid-argument", "Name is required.");
   if (password.length < 6) throw new HttpsError("invalid-argument", "Password must be at least 6 characters.");
   if (!ROLES.includes(role)) throw new HttpsError("invalid-argument", "Invalid role.");
+  if (role === "superadmin" && me.role !== "superadmin") {
+    throw new HttpsError("permission-denied", "Only SuperAdmin can create a SuperAdmin account.");
+  }
   const dup = await db.collection("users").where("username", "==", username).limit(1).get();
   if (!dup.empty) throw new HttpsError("already-exists", `Username "${username}" is already taken.`);
 
@@ -77,12 +80,18 @@ export const updateUser = onCall(async (req) => {
   const userSnap = await userRef.get();
   if (!userSnap.exists) throw new HttpsError("not-found", "User profile not found.");
   const cur = userSnap.data()!;
+  if (str(cur.role).toLowerCase() === "superadmin" && me.role !== "superadmin") {
+    throw new HttpsError("permission-denied", "Only SuperAdmin can modify a SuperAdmin account.");
+  }
 
   const patch: Record<string, unknown> = { updatedAt: FieldValue.serverTimestamp() };
   if (Array.isArray(req.data?.areaIds)) patch.areaIds = req.data.areaIds.map(str);
   if (req.data?.role !== undefined) {
     const nextRole = str(req.data.role);
     if (!ROLES.includes(nextRole)) throw new HttpsError("invalid-argument", "Invalid role.");
+    if (nextRole === "superadmin" && me.role !== "superadmin") {
+      throw new HttpsError("permission-denied", "Only SuperAdmin can assign the SuperAdmin role.");
+    }
     patch.role = nextRole;
   }
   if (req.data?.name !== undefined) {

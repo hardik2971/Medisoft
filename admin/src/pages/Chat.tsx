@@ -108,11 +108,27 @@ function readAsDataUrl(file: File): Promise<string> {
   });
 }
 
+const ALLOWED_ATTACHMENT_MIMES = new Set([
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+]);
+
+function isSafeAttachmentDataUrl(dataUrl: string): boolean {
+  const m = dataUrl.match(/^data:([^;,]+);base64,/i);
+  return !!m && ALLOWED_ATTACHMENT_MIMES.has(m[1].toLowerCase());
+}
+
 function openDataUrl(dataUrl: string, fileName: string, downloadOnly = false) {
   const [header, b64] = dataUrl.split(",");
   if (!b64) return;
-  const mimeMatch = header.match(/data:([^;]+)/);
-  const mime = mimeMatch ? mimeMatch[1] : "application/octet-stream";
+  const mimeMatch = header.match(/^data:([^;,]+);base64$/i);
+  const mime = mimeMatch ? mimeMatch[1].toLowerCase() : "";
+  if (!ALLOWED_ATTACHMENT_MIMES.has(mime)) return;
+  const safeName = (fileName || "attachment").replace(/[\\/:*?"<>|\x00-\x1f]/g, "_");
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -121,7 +137,7 @@ function openDataUrl(dataUrl: string, fileName: string, downloadOnly = false) {
   if (downloadOnly) {
     const a = document.createElement("a");
     a.href = url;
-    a.download = fileName || "attachment";
+    a.download = safeName;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -584,7 +600,7 @@ export default function Chat() {
                           mine ? "rounded-br-sm bg-emerald-600 text-white" : "rounded-bl-sm border border-line bg-white text-ink",
                         )}
                       >
-                        {m.type === "image" && m.attachmentData && (
+                        {m.type === "image" && m.attachmentData && isSafeAttachmentDataUrl(m.attachmentData) && (
                           <button
                             type="button"
                             onClick={() => setPreviewImg({ src: m.attachmentData!, name: m.attachmentName || "photo.jpg" })}
@@ -593,7 +609,7 @@ export default function Chat() {
                             <img src={m.attachmentData} alt={m.attachmentName || "Attachment"} className="max-h-60 max-w-[260px] object-cover" />
                           </button>
                         )}
-                        {m.type === "pdf" && m.attachmentData && (
+                        {m.type === "pdf" && m.attachmentData && isSafeAttachmentDataUrl(m.attachmentData) && (
                           <div
                             className={clsx(
                               "mb-1.5 flex items-center gap-2.5 rounded-xl border px-3 py-2",

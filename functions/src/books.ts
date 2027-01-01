@@ -1282,15 +1282,30 @@ export const onExpenseUpdated = onDocumentUpdated("expenses/{id}", async (ev) =>
 export const onExpenseCreated = onDocumentCreated("expenses/{id}", async (ev) => {
   const e = ev.data?.data();
   if (!e || e.bookEntryId || String(e.source ?? "").startsWith("NeoSoft")) return;
+  const amount = round2(num(e.amount));
+  if (!(amount > 0) || amount > 10_000_000) return;
+  const date = (e.date as FirebaseFirestore.Timestamp)?.toDate?.() ?? new Date();
+  const fyCode = fyCodeForDate(date);
+  const fySnap = await db.doc(`financialYears/${fyCode}`).get();
+  if (fySnap.exists && fySnap.data()?.status === "closed") return;
+  const createdBy = str(e.createdBy);
+  if (createdBy) {
+    const uSnap = await db.doc(`users/${createdBy}`).get();
+    if (!uSnap.exists || uSnap.data()?.active === false) return;
+  }
+  const categoryId = str(e.categoryId);
+  if (categoryId) {
+    const cSnap = await db.doc(`expenseCategories/${categoryId}`).get();
+    if (!cSnap.exists) return;
+  }
   const book = bookOfMode(str(e.mode));
   const acc = await bookAccount(book);
-  const date = (e.date as FirebaseFirestore.Timestamp)?.toDate?.() ?? new Date();
   const id = `exp-${ev.params.id}`;
   await db.doc(`bookEntries/${id}`).set({
-    ...entryBase(book, acc.id, e.type === "in" ? "receipt" : "payment", num(e.amount), date),
-    accountKind: "expense", accountId: str(e.categoryId), accountName: str(e.categoryName), accountGroup: "Office Expense",
+    ...entryBase(book, acc.id, e.type === "in" ? "receipt" : "payment", amount, date),
+    accountKind: "expense", accountId: categoryId, accountName: str(e.categoryName), accountGroup: "Office Expense",
     narration: [str(e.paidTo), str(e.note)].filter(Boolean).join(" · "), chequeNo: "", mode: str(e.mode) || "Cash", voucherNo: "",
-    source: "Office expense", expenseId: ev.params.id, createdBy: str(e.createdBy), createdByName: str(e.createdByName), createdAt: FieldValue.serverTimestamp(),
+    source: "Office expense", expenseId: ev.params.id, createdBy, createdByName: str(e.createdByName), createdAt: FieldValue.serverTimestamp(),
   });
   await ev.data!.ref.update({ bookEntryId: id });
   await invalidateAdminDashboardCache();

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
-import '../../core/utils/formatters.dart';
 import '../../core/widgets/widgets.dart';
 import '../../data/models/models.dart';
 import '../../data/providers.dart';
@@ -197,59 +196,6 @@ class UsersScreen extends ConsumerWidget {
               );
             },
           ),
-        ),
-      ],
-    );
-  }
-}
-
-// ============================================================ Companies (imported from Excel CompanyMaster)
-class CompaniesScreen extends ConsumerWidget {
-  const CompaniesScreen({super.key});
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final companies = ref.watch(companiesProvider);
-    return PremiumPage(
-      title: 'Companies',
-      subtitle: 'Financial years from company master',
-      slivers: [
-        AsyncSliver(
-          value: companies,
-          builder: (list) => list.isEmpty
-              ? const SliverFillRemaining(hasScrollBody: false, child: EmptyState(icon: Icons.business_outlined, title: 'No companies', message: 'Run the Excel seed script to import CompanyMaster.'))
-              : SliverList.builder(
-                  itemCount: list.length,
-                  itemBuilder: (_, i) {
-                    final c = list[i];
-                    return Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                      child: GlassCard(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Row(children: [
-                            const IconBubble(icon: Icons.business_rounded, size: 42),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                Text(c.name, style: const TextStyle(fontWeight: FontWeight.w800)),
-                                Text(c.id, style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
-                              ]),
-                            ),
-                            Pill('${fmtDateShort(c.fromDate)} – ${fmtDate(c.toDate)}', color: AppColors.accent),
-                          ]),
-                          const SizedBox(height: 10),
-                          Text('${c.address}, ${c.city}, ${c.state}', style: const TextStyle(color: AppColors.textMuted)),
-                          const SizedBox(height: 6),
-                          Wrap(spacing: 6, runSpacing: 6, children: [
-                            if (c.gstin.isNotEmpty) Pill('GST ${c.gstin}', color: AppColors.gold),
-                            if (c.dl1.isNotEmpty) Pill('DL ${c.dl1}', color: AppColors.violet),
-                            if (c.dl2.isNotEmpty) Pill('DL ${c.dl2}', color: AppColors.violet),
-                            if (c.phone.isNotEmpty) Pill(c.phone, color: AppColors.primary, icon: Icons.phone_rounded),
-                          ]),
-                        ]),
-                      ).stagger(i),
-                    );
-                  },
-                ),
         ),
       ],
     );

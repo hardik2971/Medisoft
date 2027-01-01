@@ -108,7 +108,7 @@ export function isRegisteredTaxParty(p?: Row | null): boolean {
   return str(p.taxCategory) === "tax_party";
 }
 
-export function splitGst(taxable: number, gstTotal: number, partyGstin: string, companyStateCode = "24") {
+export function splitGst(_taxable: number, gstTotal: number, partyGstin: string, companyStateCode = "24") {
   const g = round2(gstTotal);
   const pCode = str(partyGstin).slice(0, 2);
   const cCode = str(companyStateCode) || "24";

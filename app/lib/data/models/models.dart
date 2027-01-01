@@ -1470,40 +1470,6 @@ class Payment {
   }
 }
 
-class Company {
-  final String id;
-  final String name;
-  final String address;
-  final String city;
-  final String state;
-  final String gstin;
-  final String phone;
-  final String email;
-  final String dl1;
-  final String dl2;
-  final DateTime? fromDate;
-  final DateTime? toDate;
-  const Company({required this.id, required this.name, this.address = '', this.city = '', this.state = '', this.gstin = '', this.phone = '', this.email = '', this.dl1 = '', this.dl2 = '', this.fromDate, this.toDate});
-
-  factory Company.fromDoc(DocumentSnapshot d) {
-    final m = (d.data() as Map<String, dynamic>?) ?? {};
-    return Company(
-      id: d.id,
-      name: _s(m['name']),
-      address: _s(m['address']),
-      city: _s(m['city']),
-      state: _s(m['state']),
-      gstin: _s(m['gstin']),
-      phone: _s(m['phone']),
-      email: _s(m['email']),
-      dl1: _s(m['dlNo1']),
-      dl2: _s(m['dlNo2']),
-      fromDate: _ts(m['fromDate']),
-      toDate: _ts(m['toDate']),
-    );
-  }
-}
-
 // ============================================================ Office expense
 class ExpenseCategory {
   final String id;

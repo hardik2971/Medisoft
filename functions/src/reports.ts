@@ -34,7 +34,7 @@ import {
   reportSalesmanTopProducts,
   reportTaxCategoryPartySale,
 } from "./reportSales";
-import { loadOrders, loadParties, ReportParams, ReportResult, SOLD_STATUSES } from "./reportUtils";
+import { ReportParams, ReportResult, SOLD_STATUSES } from "./reportUtils";
 
 const ADMIN_ONLY_REPORTS = new Set<string>([
   "unregPartySale",
@@ -157,23 +157,50 @@ export const getDashboard = onCall(async (req) => {
   const mrId = me.canSeeAll ? undefined : me.uid;
   const now = new Date();
   const todayStart = istStartOfDay(now);
-  const monthStart = new Date(Date.parse(istDayKey(now).slice(0, 8) + "01T00:00:00Z") - 5.5 * 3600e3);
+  const todayKey = istDayKey(now);
+  const monthKey = todayKey.slice(0, 7);
+  const monthStart = new Date(Date.parse(todayKey.slice(0, 8) + "01T00:00:00Z") - 5.5 * 3600e3);
   const weekStart = new Date(todayStart.getTime() - 6 * 864e5);
   const rangeStart = monthStart < weekStart ? monthStart : weekStart;
+
+  let oq: FirebaseFirestore.Query = db
+    .collection("orders")
+    .where("createdAt", ">=", ts(rangeStart))
+    .where("createdAt", "<=", ts(now));
+  if (mrId) oq = oq.where("mrId", "==", mrId);
 
   let vq: FirebaseFirestore.Query = db.collection("visits").where("visitAt", ">=", ts(todayStart));
   if (mrId) vq = vq.where("mrId", "==", mrId);
 
+  const pq = (mrId
+    ? db.collection("parties").select("outstanding", "active", "mrId")
+    : db.collection("parties").select("outstanding", "active"));
+  const tq = mrId
+    ? db.collection("targets").where("mrId", "==", mrId).where("monthKey", "==", monthKey)
+    : db.collection("targets").where("monthKey", "==", monthKey);
+
+  const [ordersS, partiesS, visitsToday, targetS, scSnap] = await Promise.all([
+    oq.select("status", "isReturn", "total", "createdAt", "dateKey", "partyId").get(),
+    pq.get(),
+    vq.count().get(),
+    tq.select("amount").get(),
+    mrId ? db.doc("settings/saleControls").get() : Promise.resolve(null),
+  ]);
+
   let showAllOutstanding = me.canSeeAll;
-  if (mrId) {
-    const scSnap = await db.doc("settings/saleControls").get();
+  if (mrId && scSnap) {
     const mrRule = ((scSnap.data()?.mrRules ?? {}) as Record<string, any>)[mrId] ?? {};
     if (mrRule.showAllOutstanding === true) showAllOutstanding = true;
   }
 
-  const [allOrders, parties, visitsToday] = await Promise.all([loadOrders(rangeStart, now, mrId, true), loadParties(showAllOutstanding ? undefined : mrId), vq.count().get()]);
+  const allOrders = ordersS.docs
+    .map((d) => ({ id: d.id, ...d.data() } as Record<string, any>))
+    .filter((o) => o.status !== "cancelled");
+  const parties = partiesS.docs
+    .map((d) => d.data())
+    .filter((p) => p.active !== false && (showAllOutstanding || !mrId || str(p.mrId) === mrId));
+
   const orders = allOrders.filter((o) => o.isReturn === true || SOLD_STATUSES.has(str(o.status)));
-  const todayKey = istDayKey(now);
   const monthOrders = orders.filter((o) => (o.createdAt as FirebaseFirestore.Timestamp).toDate() >= monthStart);
   const todayOrders = orders.filter((o) => o.dateKey === todayKey);
 
@@ -184,9 +211,7 @@ export const getDashboard = onCall(async (req) => {
   });
 
   // Monthly target (set by admin) vs billed sales this month.
-  const monthKey = todayKey.slice(0, 7);
-  const tq = mrId ? db.collection("targets").where("mrId", "==", mrId).where("monthKey", "==", monthKey) : db.collection("targets").where("monthKey", "==", monthKey);
-  const targetAmount = (await tq.get()).docs.reduce((s, d) => s + num(d.data().amount), 0);
+  const targetAmount = targetS.docs.reduce((s, d) => s + num(d.data().amount), 0);
   const achieved = round2(monthOrders.filter((o) => SOLD_STATUSES.has(str(o.status))).reduce((s, o) => s + num(o.total), 0));
 
   return {

@@ -28,11 +28,6 @@ async function load(key: string, path: string, constraints: QueryConstraint[]): 
 
 let dashboardDirty = false;
 
-/** Marks the Admin Dashboard cache stale so the next visit passes force=true. */
-export function markDashboardDirty() {
-  dashboardDirty = true;
-}
-
 /** Returns whether client-side mutations occurred since the last Dashboard load, resetting the flag. */
 export function consumeDashboardDirty(): boolean {
   const dirty = dashboardDirty;
