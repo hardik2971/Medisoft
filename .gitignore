@@ -6,3 +6,5 @@ tools/seed/serviceAccount*.json
 .firebase/
 firebase-debug.log
 secret/
+MEDI202627.xlsx
+NeoSoftMedicalInventoryMaster_db_Tables.xlsx
