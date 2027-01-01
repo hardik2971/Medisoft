@@ -415,4 +415,56 @@ void main() {
     expect(find.text('Manish'), findsOneWidget);
     expect(find.text('Send Request'), findsOneWidget);
   });
+
+  test('billScopeMrIdProvider is null when MR has showAllOutstanding and falls back to mrId otherwise', () async {
+    const pradip = AppUser(
+      id: 'sm-03FQO',
+      name: 'Pradip',
+      username: 'pradip',
+      email: 'p@test.com',
+      mobile: '',
+      role: UserRole.mr,
+      areaIds: [],
+      companyList: [],
+      active: true,
+    );
+
+    final allowedContainer = ProviderContainer(
+      overrides: [
+        currentUserProvider.overrideWith((_) => Stream.value(pradip)),
+        saleControlsProvider.overrideWith(
+          (_) => Stream.value(
+            const SaleControls(
+              mrRules: {
+                'sm-03FQO': MrSaleRule(partyMode: 'all', showAllOutstanding: true),
+              },
+            ),
+          ),
+        ),
+      ],
+    );
+    addTearDown(allowedContainer.dispose);
+    await allowedContainer.read(currentUserProvider.future);
+    await allowedContainer.read(saleControlsProvider.future);
+    expect(allowedContainer.read(billScopeMrIdProvider), isNull);
+
+    final scopedContainer = ProviderContainer(
+      overrides: [
+        currentUserProvider.overrideWith((_) => Stream.value(pradip)),
+        saleControlsProvider.overrideWith(
+          (_) => Stream.value(
+            const SaleControls(
+              mrRules: {
+                'sm-03FQO': MrSaleRule(partyMode: 'own', showAllOutstanding: false),
+              },
+            ),
+          ),
+        ),
+      ],
+    );
+    addTearDown(scopedContainer.dispose);
+    await scopedContainer.read(currentUserProvider.future);
+    await scopedContainer.read(saleControlsProvider.future);
+    expect(scopedContainer.read(billScopeMrIdProvider), 'sm-03FQO');
+  });
 }

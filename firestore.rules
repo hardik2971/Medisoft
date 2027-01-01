@@ -11,6 +11,11 @@ service cloud.firestore {
     function role() { return me().role; }
     function isAdmin() { return active() && role() in ['admin', 'superadmin']; }
     function canSeeAll() { return active() && role() in ['admin', 'superadmin', 'manager']; }
+    function hasAllOutstandingAccess() {
+      return active()
+        && exists(/databases/$(database)/documents/settings/saleControls)
+        && get(/databases/$(database)/documents/settings/saleControls).data.get('mrRules', {}).get(request.auth.uid, {}).get('showAllOutstanding', false) == true;
+    }
     function changes() { return request.resource.data.diff(resource.data).affectedKeys(); }
     function nonEmpty(f) { return f is string && f.size() > 0 && f.size() <= 200; }
     function isAssignedDoctor(d) {
@@ -90,7 +95,7 @@ service cloud.firestore {
 
     // ---------- Server-owned
     match /orders/{id} {
-      allow read: if canSeeAll() || (active() && (resource.data.mrId == request.auth.uid || resource.data.deliveryMrId == request.auth.uid || resource.data.bookedById == request.auth.uid));
+      allow read: if canSeeAll() || hasAllOutstandingAccess() || (active() && (resource.data.mrId == request.auth.uid || resource.data.deliveryMrId == request.auth.uid || resource.data.bookedById == request.auth.uid));
       allow write: if false;
     }
     match /sampleIssues/{id} {

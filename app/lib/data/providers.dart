@@ -60,6 +60,15 @@ final scopeMrIdProvider = Provider<String?>((ref) {
   return u.id;
 });
 
+/// Null when the signed-in user may inspect party bill dues across salesmen (Admin/Manager or MR with `showAllOutstanding`).
+final billScopeMrIdProvider = Provider<String?>((ref) {
+  final u = ref.watch(currentUserProvider).valueOrNull;
+  if (u == null || u.canSeeAll) return null;
+  final sc = ref.watch(saleControlsProvider).valueOrNull;
+  if (sc?.canViewAllOutstanding(u) == true) return null;
+  return u.id;
+});
+
 final areasProvider = StreamProvider<List<Area>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).areas(), whenSignedOut: const []));
 final doctorsProvider = StreamProvider<List<Doctor>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).doctors(), whenSignedOut: const []));
 final partiesProvider = StreamProvider<List<Party>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).parties(), whenSignedOut: const []));
@@ -73,7 +82,7 @@ final doctorProvider = StreamProvider.family<Doctor?, String>((ref, id) => guard
 final partyProvider = StreamProvider.family<Party?, String>((ref, id) => guardedAuthStream(ref, () => ref.watch(repoProvider).party(id), whenSignedOut: null));
 final orderProvider = StreamProvider.family<SalesOrder?, String>((ref, id) => guardedAuthStream(ref, () => ref.watch(repoProvider).order(id), whenSignedOut: null));
 final partyOrdersProvider = StreamProvider.autoDispose.family<List<SalesOrder>, String>((ref, id) {
-  final scope = ref.watch(scopeMrIdProvider);
+  final scope = ref.watch(billScopeMrIdProvider);
   final now = DateTime.now();
   return guardedAuthStream(
     ref,

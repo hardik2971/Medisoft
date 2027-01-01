@@ -631,7 +631,7 @@ Future<void> sharePartyOutstanding(WidgetRef ref, Party p) async {
   if (orders == null) {
     try {
       final now = DateTime.now();
-      final scope = ref.read(scopeMrIdProvider);
+      final scope = ref.read(billScopeMrIdProvider);
       orders = await ref
           .read(repoProvider)
           .orders(partyId: p.id, mrId: scope, from: DateTime(now.year - 2, now.month, now.day), to: now)

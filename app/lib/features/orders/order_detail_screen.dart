@@ -392,7 +392,7 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen> {
     setState(() => _pdfBusy = true);
     try {
       final pdf = InvoicePdf(ref.read(repoProvider));
-      final scope = ref.read(scopeMrIdProvider);
+      final scope = ref.read(billScopeMrIdProvider);
       share ? await pdf.share(o, scopeMrId: scope) : await pdf.printOrPreview(o, scopeMrId: scope);
     } catch (e) {
       if (mounted) toast(context, friendlyError(e), error: true);
