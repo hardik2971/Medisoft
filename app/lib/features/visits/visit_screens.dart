@@ -129,7 +129,8 @@ class _VisitFormScreenState extends ConsumerState<VisitFormScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
+    final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
+    final doctors = mergeDoctorsWithDoctorParties(ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[], parties);
     final me = ref.watch(currentUserProvider).valueOrNull;
     final sc = ref.watch(saleControlsProvider).valueOrNull;
     final allProducts = ref.watch(productsProvider).valueOrNull ?? const <Product>[];

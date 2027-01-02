@@ -1065,9 +1065,15 @@ export async function reportOutstandingCollection(p: ReportParams): Promise<Repo
     const status = str(pay.approval) === "pending" ? "Pending" : "Approved";
     if (status === "Pending") pendingAmt = round2(pendingAmt + amt);
     else approvedAmt = round2(approvedAmt + amt);
+    const allocs = Array.isArray(pay.billAllocations) ? (pay.billAllocations as Array<Record<string, unknown>>) : [];
+    const billList = allocs.map((a) => str(a.billNo)).filter(Boolean);
+    const cnAllocs = Array.isArray(pay.cnAllocations) ? (pay.cnAllocations as Array<Record<string, unknown>>) : [];
+    const cnList = cnAllocs.map((a) => str(a.billNo)).filter(Boolean).map((n) => `CN ${n}`);
+    const billNos = [...billList, ...cnList].join(", ") || "On-account";
     return {
       date: fmtDmy(pay.date),
       partyName: str(pay.partyName),
+      billNos,
       salesman: str(pay.mrName) || "Admin",
       mode: str(pay.mode) || "Cash",
       amount: amt,
@@ -1079,6 +1085,7 @@ export async function reportOutstandingCollection(p: ReportParams): Promise<Repo
       ? [
           { key: "date", label: "Date" },
           { key: "partyName", label: "Party Name" },
+          { key: "billNos", label: "Bill No." },
           { key: "mode", label: "Mode" },
           { key: "amount", label: "Amount", type: "money", align: "right" },
           { key: "status", label: "Status" },
@@ -1086,6 +1093,7 @@ export async function reportOutstandingCollection(p: ReportParams): Promise<Repo
       : [
           { key: "date", label: "Date" },
           { key: "partyName", label: "Party Name" },
+          { key: "billNos", label: "Bill No." },
           { key: "salesman", label: "Salesman" },
           { key: "mode", label: "Mode" },
           { key: "amount", label: "Amount", type: "money", align: "right" },
@@ -1278,7 +1286,7 @@ export async function reportLegacyDoctorCommission(p: ReportParams): Promise<Rep
         const factor = effQty !== pa.qty && pa.qty !== 0 ? effQty / pa.qty : 1;
         const isBizDr = str(dr.rewardMode) === "biz";
         const adjTaxable = pa.taxable * factor;
-        const adjInc = isBizDr ? adjTaxable : pa.incentive * factor;
+        const adjInc = Math.round(isBizDr ? adjTaxable : pa.incentive * factor);
         adjDrSales += adjTaxable;
         adjDrCommission += adjInc;
 
@@ -1326,7 +1334,7 @@ export async function reportLegacyDoctorCommission(p: ReportParams): Promise<Rep
       }
 
       const sales = round2(adjDrSales);
-      const incentive = round2(adjDrCommission);
+      const incentive = Math.round(adjDrCommission);
       const isBizDr = str(dr.rewardMode) === "biz";
       const pct = isBizDr ? 100 : (Math.abs(sales) > 0.01 ? round2((incentive / sales) * 100) : num(dr.commissionPct));
       const mapProd = (pa: ProdAcc) => ({
@@ -1336,7 +1344,7 @@ export async function reportLegacyDoctorCommission(p: ReportParams): Promise<Rep
         free: pa.free,
         taxable: round2(pa.taxable),
         pct: isBizDr ? 100 : (Math.abs(pa.taxable) > 0.01 ? round2((pa.incentive / pa.taxable) * 100) : ([...pa.pctSet][0] ?? 0)),
-        incentive: round2(pa.incentive),
+        incentive: Math.round(pa.incentive),
       });
       const products = [...mergedProds.values()]
         .map(mapProd)
@@ -1346,7 +1354,7 @@ export async function reportLegacyDoctorCommission(p: ReportParams): Promise<Rep
           partyId: pt.partyId,
           partyName: pt.partyName,
           sales: round2(pt.sales),
-          incentive: round2(pt.incentive),
+          incentive: Math.round(pt.incentive),
           products: [...pt.products.values()]
             .map(mapProd)
             .sort((x, y) => x.productName.localeCompare(y.productName)),

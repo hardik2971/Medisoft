@@ -117,6 +117,8 @@ void main() {
     const drLinkedParty = Doctor(id: 'dr-b', name: 'Dr. Linked', areaId: 'a1', areaName: 'Adajan', relatedPartyId: 'p-mr1');
     const drOther = Doctor(id: 'dr-c', name: 'Dr. Other', areaId: 'a2', areaName: 'Katargam', mrId: 'mr-2');
     const partyMr1 = Party(id: 'p-mr1', name: 'Medical 1', areaName: 'Adajan', mrId: 'mr-1', relatedDoctorId: 'dr-b');
+    const drTypePartyOwn = Party(id: 'p-dr-1', name: 'Dr. Billing Own', areaName: 'Adajan', partyType: 'Doctor', mrId: 'mr-1');
+    const drTypePartyOther = Party(id: 'p-dr-2', name: 'Dr. Billing Other', areaName: 'Katargam', partyType: 'Doctor', mrId: 'mr-2');
 
     await tester.pumpWidget(
       ProviderScope(
@@ -125,7 +127,7 @@ void main() {
           authStateProvider.overrideWith((ref) => Stream.value(null)),
           currentUserProvider.overrideWith((ref) => Stream.value(mr1)),
           doctorsProvider.overrideWith((ref) => Stream.value([drAssigned, drLinkedParty, drOther])),
-          partiesProvider.overrideWith((ref) => Stream.value([partyMr1])),
+          partiesProvider.overrideWith((ref) => Stream.value([partyMr1, drTypePartyOwn, drTypePartyOther])),
           areasProvider.overrideWith((ref) => Stream.value(const [])),
           saleControlsProvider.overrideWith((ref) => Stream.value(const SaleControls())),
         ],
@@ -141,8 +143,10 @@ void main() {
 
     expect(find.text('Dr. Assigned'), findsOneWidget);
     expect(find.text('Dr. Linked'), findsOneWidget);
+    expect(find.text('Dr. Billing Own'), findsOneWidget);
     expect(find.text('Dr. Other'), findsNothing);
-    expect(find.text('2 doctors in your territory'), findsOneWidget);
+    expect(find.text('Dr. Billing Other'), findsNothing);
+    expect(find.text('3 doctors in your territory'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 1));

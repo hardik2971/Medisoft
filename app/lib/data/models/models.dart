@@ -768,6 +768,47 @@ class MrSaleRule {
   }
 }
 
+const String kPartyDoctorPrefix = 'party_';
+
+bool isPartyBackedDoctorId(String id) => id.startsWith(kPartyDoctorPrefix);
+
+String unwrapPartyDoctorId(String id) => isPartyBackedDoctorId(id) ? id.substring(kPartyDoctorPrefix.length) : id;
+
+Doctor partyAsDoctor(Party p) => Doctor(
+      id: '$kPartyDoctorPrefix${p.id}',
+      name: p.name,
+      mobile: p.mobile,
+      address: p.address,
+      areaId: p.areaId,
+      areaName: p.areaName,
+      mrId: p.mrId,
+      relatedPartyId: p.id,
+      relatedPartyName: p.name,
+      relatedPartyIds: [p.id],
+      relatedPartyNames: [p.name],
+      active: p.active,
+    );
+
+/// Combines [doctors] with active [parties] of type `Doctor` that are not already linked to a doctor record.
+List<Doctor> mergeDoctorsWithDoctorParties(List<Doctor> doctors, List<Party> parties) {
+  final docIds = {for (final d in doctors) d.id};
+  final coveredPartyIds = <String>{
+    for (final d in doctors) ...[
+      if (d.relatedPartyId.isNotEmpty) d.relatedPartyId,
+      ...d.relatedPartyIds,
+    ],
+    for (final p in parties)
+      if (p.relatedDoctorId.isNotEmpty && docIds.contains(p.relatedDoctorId)) p.id,
+  };
+  final extra = [
+    for (final p in parties)
+      if (p.active && p.partyType.trim().toLowerCase() == 'doctor' && !coveredPartyIds.contains(p.id))
+        partyAsDoctor(p),
+  ];
+  if (extra.isEmpty) return doctors;
+  return [...doctors, ...extra]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+}
+
 class SaleControls {
   final String mode; // 'all' | 'onlySelected'
   final List<String> allowedProductIds;

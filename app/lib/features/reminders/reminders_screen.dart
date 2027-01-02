@@ -328,7 +328,7 @@ class _ReminderFormSheetState extends ConsumerState<_ReminderFormSheet> {
   @override
   Widget build(BuildContext context) {
     final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
-    final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
+    final doctors = mergeDoctorsWithDoctorParties(ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[], parties);
     final me = ref.watch(currentUserProvider).valueOrNull;
 
     if (!_init) {

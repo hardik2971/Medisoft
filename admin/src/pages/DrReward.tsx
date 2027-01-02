@@ -8,7 +8,7 @@ import { DataTable, DateRange, type Column } from "../components/DataTable";
 import { Badge, Drawer, Empty, ErrorBox, KV, PageHeader, StatCard, Toast } from "../components/ui";
 import { api, db } from "../firebase";
 import { notifyChanged, useCollection, useRange, type Doc } from "../lib/data";
-import { downloadCsv, fmtDate, fmtDateTime, inr, toDate } from "../lib/format";
+import { downloadCsv, fmtDate, fmtDateTime, inr, inrShort, toDate } from "../lib/format";
 import { useFy } from "../lib/fy";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -29,6 +29,7 @@ const shiftMonthRange = (offset: number) => {
 
 const SOLD_STATUSES = new Set(["billed", "ready", "dispatched", "delivered"]);
 const r2 = (n: number) => Math.round(n * 100) / 100;
+const r0 = (n: number) => Math.round(n);
 
 interface ProductLineBreakdown {
   productId: string;
@@ -170,12 +171,12 @@ export default function DrReward() {
         drArea: String(d.areaName || ""),
         openingPayable: 0,
         openingAdvance: 0,
-        fyEarned: Number(d.totalEarned) || 0,
-        advCut: Number(d.totalAdvanceCut) || 0,
-        fySettled: Number(d.totalSettled) || 0,
-        closingPayable: Number(d.closingPayable) || 0,
-        closingAdvance: Number(d.closingAdvanceBalance) || 0,
-        netPending: r2((Number(d.closingPayable) || 0) - (Number(d.closingAdvanceBalance) || 0)),
+        fyEarned: r0(Number(d.totalEarned) || 0),
+        advCut: r0(Number(d.totalAdvanceCut) || 0),
+        fySettled: r0(Number(d.totalSettled) || 0),
+        closingPayable: r0(Number(d.closingPayable) || 0),
+        closingAdvance: r0(Number(d.closingAdvanceBalance) || 0),
+        netPending: r0((Number(d.closingPayable) || 0) - (Number(d.closingAdvanceBalance) || 0)),
       }));
     }
 
@@ -259,16 +260,16 @@ export default function DrReward() {
       .map((drId) => {
         const dr = drMap.get(drId)!;
         const prev = prevMap.get(drId);
-        const openingPayable = Number(prev?.closingPayable ?? 0);
-        const openingAdvance = Number(prev?.closingAdvanceBalance ?? 0);
-        const fyEarned = earnedByDr.get(drId) ?? 0;
-        const fySettled = r2((settledByDr.get(drId) ?? 0) + (advGivenByDr.get(drId) ?? 0));
-        const advAvail = r2(openingAdvance + (advGivenByDr.get(drId) ?? 0));
-        const rawAfterSettle = r2(openingPayable - openingAdvance + fyEarned - fySettled);
-        const grossDue = r2(Math.max(0, openingPayable + fyEarned - (settledByDr.get(drId) ?? 0)));
-        const advCut = r2(Math.min(grossDue, advAvail));
-        const closingPayable = r2(Math.max(0, rawAfterSettle));
-        const closingAdvance = r2(Math.max(0, -rawAfterSettle));
+        const openingPayable = r0(Number(prev?.closingPayable ?? 0));
+        const openingAdvance = r0(Number(prev?.closingAdvanceBalance ?? 0));
+        const fyEarned = r0(earnedByDr.get(drId) ?? 0);
+        const fySettled = r0((settledByDr.get(drId) ?? 0) + (advGivenByDr.get(drId) ?? 0));
+        const advAvail = r0(openingAdvance + (advGivenByDr.get(drId) ?? 0));
+        const rawAfterSettle = r0(openingPayable - openingAdvance + fyEarned - fySettled);
+        const grossDue = r0(Math.max(0, openingPayable + fyEarned - (settledByDr.get(drId) ?? 0)));
+        const advCut = r0(Math.min(grossDue, advAvail));
+        const closingPayable = r0(Math.max(0, rawAfterSettle));
+        const closingAdvance = r0(Math.max(0, -rawAfterSettle));
         const netPending = rawAfterSettle;
         return {
           drId,
@@ -530,7 +531,7 @@ export default function DrReward() {
           const factor = qtyDelta !== 0 && pa.qty !== 0 ? effectiveQty / pa.qty : 1;
           const adjTaxable = r2(pa.taxable * factor);
           const adjGross = r2(pa.grossAmt * factor);
-          const adjReward = r2(pa.reward * factor);
+          const adjReward = r0(pa.reward * factor);
           return {
             productId: pa.productId,
             productName: pa.productName,
@@ -551,12 +552,12 @@ export default function DrReward() {
 
       const adjPairTaxable = r2(products.reduce((s, p) => s + p.taxable, 0));
       const adjPairGross = r2(products.reduce((s, p) => s + p.grossAmt, 0));
-      const adjPairReward = r2(products.reduce((s, p) => s + p.reward, 0));
+      const adjPairReward = r0(products.reduce((s, p) => s + p.reward, 0));
       const effectivePct = Math.abs(adjPairTaxable) > 0.01 ? r2((adjPairReward / adjPairTaxable) * 100) : (Number(dr.commissionPct) || 0);
       const qtyAdjustedLines = products.filter((p) => p.qtyDelta !== 0).length;
 
       const bills: BillBreakdown[] = [...acc.billAcc.values()]
-        .map((b) => ({ ...b, taxable: r2(b.taxable), grossAmt: r2(b.grossAmt), reward: r2(b.reward) }))
+        .map((b) => ({ ...b, taxable: r2(b.taxable), grossAmt: r2(b.grossAmt), reward: r0(b.reward) }))
         .sort((a, b) => (toDate(b.date)?.getTime() ?? 0) - (toDate(a.date)?.getTime() ?? 0));
 
       pairRows.push({
@@ -617,7 +618,7 @@ export default function DrReward() {
       cur.billCount += row.billCount;
       cur.taxableSales = r2(cur.taxableSales + row.taxableSales);
       cur.grossSales = r2(cur.grossSales + row.grossSales);
-      cur.reward = r2(cur.reward + row.reward);
+      cur.reward = r0(cur.reward + row.reward);
       cur.effectivePct = Math.abs(cur.taxableSales) > 0.01 ? r2((cur.reward / cur.taxableSales) * 100) : cur.drDefaultPct;
       drAgg.set(row.drId, cur);
     }
@@ -625,7 +626,7 @@ export default function DrReward() {
     // Ensure doctors with Last Year Carry Forward or FY Paid/Pending appear even with ₹0 sales in this date filter.
     for (const ye of yearEndRows) {
       if (drAgg.has(ye.drId)) continue;
-      const openingNet = r2(ye.openingPayable - ye.openingAdvance);
+      const openingNet = r0(ye.openingPayable - ye.openingAdvance);
       if (Math.abs(openingNet) <= 0.01 && Math.abs(ye.netPending) <= 0.01 && ye.fySettled <= 0.01) continue;
       const dr = drMap.get(ye.drId);
       if (!dr) continue;
@@ -657,7 +658,7 @@ export default function DrReward() {
 
     const doctorRows = [...drAgg.values()].sort((a, b) => b.reward - a.reward || Math.abs(b.netPending) - Math.abs(a.netPending) || a.drName.localeCompare(b.drName));
 
-    const totalReward = r2(pairRows.reduce((s, r) => s + r.reward, 0));
+    const totalReward = r0(pairRows.reduce((s, r) => s + r.reward, 0));
     const totalSales = r2(pairRows.reduce((s, r) => s + r.taxableSales, 0));
     const activeDrCount = new Set(pairRows.filter((r) => r.billCount > 0 || r.returnCount > 0).map((r) => r.drId)).size;
 
@@ -929,9 +930,10 @@ export default function DrReward() {
       }
       if (!matchedAny) continue;
       const cur = mMap.get(mk) ?? { monthKey: mk, bills: 0, sales: 0, earned: 0 };
+      const billRewardRounded = r0(ordEarned);
       if (!o.isReturn) cur.bills += 1;
       cur.sales = r2(cur.sales + ordSales);
-      cur.earned = r2(cur.earned + ordEarned);
+      cur.earned = r0(cur.earned + billRewardRounded);
       mMap.set(mk, cur);
       billList.push({
         orderId: o.id,
@@ -942,38 +944,38 @@ export default function DrReward() {
         status: o.isReturn ? "return" : String(o.status || "billed"),
         isReturn: Boolean(o.isReturn),
         taxable: r2(ordSales),
-        reward: r2(ordEarned),
+        reward: billRewardRounded,
       });
     }
 
     const explicitByMonth = new Map<string, number>();
-    let generalPool = r2(ye?.openingAdvance ?? 0);
+    let generalPool = r0(ye?.openingAdvance ?? 0);
     for (const s of history) {
-      const amt = Number(s.amount) || 0;
+      const amt = r0(Number(s.amount) || 0);
       const sm = String(s.settledMonth ?? "");
       if (sm && /^\d{4}-\d{2}$/.test(sm)) {
-        explicitByMonth.set(sm, r2((explicitByMonth.get(sm) ?? 0) + amt));
+        explicitByMonth.set(sm, r0((explicitByMonth.get(sm) ?? 0) + amt));
         if (!mMap.has(sm)) mMap.set(sm, { monthKey: sm, bills: 0, sales: 0, earned: 0 });
       } else {
-        generalPool = r2(generalPool + amt);
+        generalPool = r0(generalPool + amt);
       }
     }
 
-    let opDueRem = r2(ye?.openingPayable ?? 0);
+    let opDueRem = r0(ye?.openingPayable ?? 0);
     let opCut = 0;
     if (opDueRem > 0.01 && generalPool > 0.01) {
-      opCut = r2(Math.min(opDueRem, generalPool));
-      opDueRem = r2(opDueRem - opCut);
-      generalPool = r2(generalPool - opCut);
+      opCut = r0(Math.min(opDueRem, generalPool));
+      opDueRem = r0(opDueRem - opCut);
+      generalPool = r0(generalPool - opCut);
     }
-    const openingPayable = r2(ye?.openingPayable ?? 0);
-    const openingAdvance = r2(ye?.openingAdvance ?? 0);
+    const openingPayable = r0(ye?.openingPayable ?? 0);
+    const openingAdvance = r0(ye?.openingAdvance ?? 0);
     const openingRow = openingPayable > 0.01 || openingAdvance > 0.01
       ? {
           label: `Last Year C/F${selectedFy.prevFyCode ? ` (${selectedFy.prevFyCode})` : ""}`,
           earned: openingPayable,
-          paid: r2(openingAdvance + opCut),
-          pending: openingAdvance > 0.01 && openingPayable <= 0.01 ? r2(-openingAdvance) : opDueRem,
+          paid: r0(openingAdvance + opCut),
+          pending: openingAdvance > 0.01 && openingPayable <= 0.01 ? r0(-openingAdvance) : opDueRem,
         }
       : null;
 
@@ -981,20 +983,20 @@ export default function DrReward() {
       .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
       .map((m) => {
         const direct = explicitByMonth.get(m.monthKey) ?? 0;
-        let bal = r2(m.earned - direct);
+        let bal = r0(m.earned - direct);
         let fifoPaid = 0;
         if (bal > 0.01 && generalPool > 0.01) {
-          fifoPaid = r2(Math.min(bal, generalPool));
-          generalPool = r2(generalPool - fifoPaid);
-          bal = r2(bal - fifoPaid);
+          fifoPaid = r0(Math.min(bal, generalPool));
+          generalPool = r0(generalPool - fifoPaid);
+          bal = r0(bal - fifoPaid);
         }
         return {
           monthKey: m.monthKey,
           label: fmtMonthLabel(m.monthKey),
           bills: m.bills,
           sales: m.sales,
-          earned: m.earned,
-          paid: r2(direct + fifoPaid),
+          earned: r0(m.earned),
+          paid: r0(direct + fifoPaid),
           pending: bal,
         };
       });
@@ -1033,13 +1035,13 @@ export default function DrReward() {
               <tr className="bg-amber-50/50">
                 <td className="px-3 py-2 font-bold text-amber-900 whitespace-nowrap">{openingRow.label}</td>
                 <td className="px-3 py-2 text-right text-muted tabular-nums">—</td>
-                <td className="px-3 py-2 text-right font-bold text-ink tabular-nums">{openingRow.earned > 0.01 ? inr(openingRow.earned) : "—"}</td>
-                <td className="px-3 py-2 text-right font-semibold text-emerald-700 tabular-nums">{openingRow.paid > 0.01 ? inr(openingRow.paid) : "—"}</td>
+                <td className="px-3 py-2 text-right font-bold text-ink tabular-nums">{openingRow.earned > 0.01 ? inrShort(openingRow.earned) : "—"}</td>
+                <td className="px-3 py-2 text-right font-semibold text-emerald-700 tabular-nums">{openingRow.paid > 0.01 ? inrShort(openingRow.paid) : "—"}</td>
                 <td className="px-3 py-2 text-right tabular-nums">
                   {openingRow.pending > 0.01 ? (
-                    <b className="text-amber-700">{inr(openingRow.pending)}</b>
+                    <b className="text-amber-700">{inrShort(openingRow.pending)}</b>
                   ) : openingRow.pending < -0.01 ? (
-                    <b className="text-violet-700">{inr(openingRow.pending)}</b>
+                    <b className="text-violet-700">{inrShort(openingRow.pending)}</b>
                   ) : (
                     <Badge color="green">Settled</Badge>
                   )}
@@ -1066,13 +1068,13 @@ export default function DrReward() {
                   <span className="ml-1.5 text-[10.5px] font-normal text-muted">({m.bills}b)</span>
                 </td>
                 <td className="px-3 py-2 text-right text-muted tabular-nums">{inr(m.sales)}</td>
-                <td className="px-3 py-2 text-right font-bold text-ink tabular-nums">{inr(m.earned)}</td>
-                <td className="px-3 py-2 text-right font-semibold text-emerald-700 tabular-nums">{m.paid > 0.01 ? inr(m.paid) : "—"}</td>
+                <td className="px-3 py-2 text-right font-bold text-ink tabular-nums">{inrShort(m.earned)}</td>
+                <td className="px-3 py-2 text-right font-semibold text-emerald-700 tabular-nums">{m.paid > 0.01 ? inrShort(m.paid) : "—"}</td>
                 <td className="px-3 py-2 text-right tabular-nums">
                   {m.pending > 0.01 ? (
-                    <b className="text-rose-600">{inr(m.pending)}</b>
+                    <b className="text-rose-600">{inrShort(m.pending)}</b>
                   ) : m.pending < -0.01 ? (
-                    <b className="text-violet-700">{inr(m.pending)}</b>
+                    <b className="text-violet-700">{inrShort(m.pending)}</b>
                   ) : (
                     <Badge color="green">Settled</Badge>
                   )}
@@ -1169,7 +1171,7 @@ export default function DrReward() {
     { key: "billCount", label: "Bills", align: "center", value: (r) => r.billCount },
     { key: "taxableSales", label: "Total Sales (Without Tax)", align: "right", value: (r) => r.taxableSales, render: (r) => <span className="font-semibold tabular-nums">{inr(r.taxableSales)}</span> },
     { key: "effectivePct", label: "Avg % / Mode", align: "right", value: (r) => (r.drRewardMode === "biz" ? 100 : r.effectivePct), render: (r) => (r.drRewardMode === "biz" ? <Badge color="blue">Biz (Excl. GST)</Badge> : <Badge color="violet">{r.effectivePct}%</Badge>) },
-    { key: "reward", label: "Period Reward", align: "right", value: (r) => r.reward, render: (r) => <b className="text-base text-emerald-600 tabular-nums">{inr(r.reward)}</b> },
+    { key: "reward", label: "Period Reward", align: "right", value: (r) => r.reward, render: (r) => <b className="text-base text-emerald-600 tabular-nums">{inrShort(r.reward)}</b> },
     {
       key: "openingNet",
       label: "Last Year C/F",
@@ -1177,14 +1179,14 @@ export default function DrReward() {
       value: (r) => r.openingNet,
       render: (r) =>
         r.openingNet > 0.01 ? (
-          <b className="text-amber-700 tabular-nums">{inr(r.openingNet)}</b>
+          <b className="text-amber-700 tabular-nums">{inrShort(r.openingNet)}</b>
         ) : r.openingNet < -0.01 ? (
-          <b className="text-violet-700 tabular-nums">{inr(r.openingNet)}</b>
+          <b className="text-violet-700 tabular-nums">{inrShort(r.openingNet)}</b>
         ) : (
           <span className="text-muted">—</span>
         ),
     },
-    { key: "fySettled", label: "FY Paid", align: "right", value: (r) => r.fySettled, render: (r) => <span className="font-semibold text-emerald-700 tabular-nums">{r.fySettled > 0.01 ? inr(r.fySettled) : "—"}</span> },
+    { key: "fySettled", label: "FY Paid", align: "right", value: (r) => r.fySettled, render: (r) => <span className="font-semibold text-emerald-700 tabular-nums">{r.fySettled > 0.01 ? inrShort(r.fySettled) : "—"}</span> },
     {
       key: "netPending",
       label: "FY Pending",
@@ -1192,9 +1194,9 @@ export default function DrReward() {
       value: (r) => r.netPending,
       render: (r) =>
         r.netPending > 0.01 ? (
-          <b className="text-rose-600 tabular-nums">{inr(r.netPending)}</b>
+          <b className="text-rose-600 tabular-nums">{inrShort(r.netPending)}</b>
         ) : r.netPending < -0.01 ? (
-          <b className="text-violet-700 tabular-nums">{inr(r.netPending)}</b>
+          <b className="text-violet-700 tabular-nums">{inrShort(r.netPending)}</b>
         ) : (
           <Badge color="green">Settled</Badge>
         ),
@@ -1234,15 +1236,15 @@ export default function DrReward() {
       value: (r) => r.openingPayable - r.openingAdvance,
       render: (r) => (
         <div className="flex flex-col items-end gap-0.5 text-xs">
-          {r.openingPayable > 0.01 && <Badge color="amber">Due {inr(r.openingPayable)}</Badge>}
-          {r.openingAdvance > 0.01 && <Badge color="violet">Adv {inr(r.openingAdvance)}</Badge>}
+          {r.openingPayable > 0.01 && <Badge color="amber">Due {inrShort(r.openingPayable)}</Badge>}
+          {r.openingAdvance > 0.01 && <Badge color="violet">Adv {inrShort(r.openingAdvance)}</Badge>}
           {r.openingPayable <= 0.01 && r.openingAdvance <= 0.01 && <span className="text-muted">—</span>}
         </div>
       ),
     },
-    { key: "fyEarned", label: `${selectedFy.label} Earned`, align: "right", value: (r) => r.fyEarned, render: (r) => <span className="font-semibold tabular-nums">{inr(r.fyEarned)}</span> },
-    { key: "advCut", label: "Adv Cut", align: "right", value: (r) => r.advCut, render: (r) => <span className="font-semibold text-violet-700 tabular-nums">{r.advCut > 0 ? inr(r.advCut) : "—"}</span> },
-    { key: "fySettled", label: `Settled (${selectedFy.label})`, align: "right", value: (r) => r.fySettled, render: (r) => <span className="font-semibold text-emerald-700 tabular-nums">{r.fySettled > 0 ? inr(r.fySettled) : "—"}</span> },
+    { key: "fyEarned", label: `${selectedFy.label} Earned`, align: "right", value: (r) => r.fyEarned, render: (r) => <span className="font-semibold tabular-nums">{inrShort(r.fyEarned)}</span> },
+    { key: "advCut", label: "Adv Cut", align: "right", value: (r) => r.advCut, render: (r) => <span className="font-semibold text-violet-700 tabular-nums">{r.advCut > 0 ? inrShort(r.advCut) : "—"}</span> },
+    { key: "fySettled", label: `Settled (${selectedFy.label})`, align: "right", value: (r) => r.fySettled, render: (r) => <span className="font-semibold text-emerald-700 tabular-nums">{r.fySettled > 0 ? inrShort(r.fySettled) : "—"}</span> },
     {
       key: "netPending",
       label: "Closing Balance",
@@ -1388,7 +1390,7 @@ export default function DrReward() {
           footer={(rows) => {
             const sSales = rows.reduce((s, r) => s + r.taxableSales, 0);
             const sRew = rows.reduce((s, r) => s + r.reward, 0);
-            return <span className="font-semibold text-ink">Total Sales {inr(sSales)} · Final Doctor Reward <b className="text-emerald-700">{inr(sRew)}</b></span>;
+            return <span className="font-semibold text-ink">Total Sales {inr(sSales)} · Final Doctor Reward <b className="text-emerald-700">{inrShort(sRew)}</b></span>;
           }}
         />
       ) : (
@@ -1411,7 +1413,7 @@ export default function DrReward() {
           footer={(rows) => {
             const sPay = rows.reduce((s, r) => s + r.closingPayable, 0);
             const sAdv = rows.reduce((s, r) => s + r.closingAdvance, 0);
-            return <span className="font-semibold text-ink">Payable <b className="text-rose-600">{inr(sPay)}</b> · Advance B/F <b className="text-violet-700">{inr(sAdv)}</b></span>;
+            return <span className="font-semibold text-ink">Payable <b className="text-rose-600">{inrShort(sPay)}</b> · Advance B/F <b className="text-violet-700">{inrShort(sAdv)}</b></span>;
           }}
         />
       )}
@@ -1429,7 +1431,7 @@ export default function DrReward() {
               <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Taxable Sales</div><div className="font-extrabold tabular-nums">{inr(selectedPair.taxableSales)}</div></div>
               <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Bill Total</div><div className="font-extrabold tabular-nums">{inr(selectedPair.grossSales)}</div></div>
               <div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-muted">Effective %</div><div className="font-extrabold text-violet-700 tabular-nums">{selectedPair.effectivePct}%</div></div>
-              <div className="rounded-xl bg-gradient-to-br from-emerald-500 to-teal-500 p-3 text-white"><div className="text-xs text-white/80">Calculated Reward</div><div className="font-extrabold tabular-nums">{inr(selectedPair.reward)}</div></div>
+              <div className="rounded-xl bg-gradient-to-br from-emerald-500 to-teal-500 p-3 text-white"><div className="text-xs text-white/80">Calculated Reward</div><div className="font-extrabold tabular-nums">{inrShort(selectedPair.reward)}</div></div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-slate-50/70 px-3.5 py-2.5 text-sm">
@@ -1624,7 +1626,7 @@ export default function DrReward() {
                               )}
                             </td>
                             <td className={clsx("px-3 py-2 text-right font-bold tabular-nums", p.reward >= 0 ? "text-emerald-600" : "text-rose-600")}>
-                              {inr(p.reward)}
+                              {inrShort(p.reward)}
                             </td>
                           </tr>
                         );
@@ -1658,7 +1660,7 @@ export default function DrReward() {
                           <td className="px-3 py-2 text-muted">{fmtDate(b.date)}</td>
                           <td className="px-3 py-2"><Badge color={b.isReturn ? "violet" : "green"}>{b.status}</Badge></td>
                           <td className="px-3 py-2 text-right tabular-nums">{inr(b.taxable)}</td>
-                          <td className={clsx("px-3 py-2 text-right font-bold tabular-nums", b.reward >= 0 ? "text-emerald-600" : "text-rose-600")}>{inr(b.reward)}</td>
+                          <td className={clsx("px-3 py-2 text-right font-bold tabular-nums", b.reward >= 0 ? "text-emerald-600" : "text-rose-600")}>{inrShort(b.reward)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1738,24 +1740,24 @@ export default function DrReward() {
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               <div className="rounded-xl bg-slate-50 p-2.5">
                 <div className="text-[11px] text-muted">Period Reward</div>
-                <div className="font-extrabold text-ink tabular-nums">{inr(settleLedger.periodReward)}</div>
+                <div className="font-extrabold text-ink tabular-nums">{inrShort(settleLedger.periodReward)}</div>
               </div>
               <div className="rounded-xl bg-slate-50 p-2.5">
                 <div className="text-[11px] text-muted">FY Earned{settleLedger.openingPayable > 0.01 ? " + B/F" : ""}</div>
-                <div className="font-extrabold text-ink tabular-nums">{inr(r2(settleLedger.fyEarned + settleLedger.openingPayable))}</div>
+                <div className="font-extrabold text-ink tabular-nums">{inrShort(r0(settleLedger.fyEarned + settleLedger.openingPayable))}</div>
               </div>
               <div className="rounded-xl bg-emerald-50 p-2.5">
                 <div className="text-[11px] text-emerald-700">FY Paid{settleLedger.openingAdvance > 0.01 ? " + Adv B/F" : ""}</div>
-                <div className="font-extrabold text-emerald-700 tabular-nums">{inr(r2(settleLedger.fySettled + settleLedger.openingAdvance))}</div>
+                <div className="font-extrabold text-emerald-700 tabular-nums">{inrShort(r0(settleLedger.fySettled + settleLedger.openingAdvance))}</div>
               </div>
               <div className={clsx("rounded-xl p-2.5 text-white", settleLedger.netPending > 0.01 ? "bg-gradient-to-br from-rose-500 to-amber-500" : settleLedger.netPending < -0.01 ? "bg-gradient-to-br from-violet-600 to-indigo-600" : "bg-gradient-to-br from-emerald-500 to-teal-500")}>
                 <div className="text-[11px] text-white/85">Net Pending</div>
-                <div className="font-extrabold tabular-nums">{inr(settleLedger.netPending)}</div>
+                <div className="font-extrabold tabular-nums">{inrShort(settleLedger.netPending)}</div>
               </div>
             </div>
             {settleLedger.netPending < -0.01 && (
               <div className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-800">
-                Overpaid / Credit balance of <b>{inr(Math.abs(settleLedger.netPending))}</b> ({inr(settleLedger.netPending)}) — automatically settles against future earned bills.
+                Overpaid / Credit balance of <b>{inrShort(Math.abs(settleLedger.netPending))}</b> ({inrShort(settleLedger.netPending)}) — automatically settles against future earned bills.
               </div>
             )}
 
@@ -1767,12 +1769,12 @@ export default function DrReward() {
                     <div className="flex flex-wrap gap-1.5">
                       {settleLedger.netPending > 0.01 && (
                         <button type="button" onClick={() => setSettleAmt(String(settleLedger.netPending))} className="rounded-lg border border-emerald-300 bg-white px-2 py-1 font-bold text-emerald-700 hover:bg-emerald-50">
-                          Fill Pending {inr(settleLedger.netPending)}
+                          Fill Pending {inrShort(settleLedger.netPending)}
                         </button>
                       )}
                       {settleLedger.periodReward > 0.01 && settleLedger.periodReward !== settleLedger.netPending && (
                         <button type="button" onClick={() => setSettleAmt(String(settleLedger.periodReward))} className="rounded-lg border border-sky-300 bg-white px-2 py-1 font-bold text-sky-700 hover:bg-sky-50">
-                          Fill Period {inr(settleLedger.periodReward)}
+                          Fill Period {inrShort(settleLedger.periodReward)}
                         </button>
                       )}
                     </div>
@@ -1808,7 +1810,7 @@ export default function DrReward() {
                       <option value="">Auto FIFO (All)</option>
                       {settleLedger.monthRows.map((m) => (
                         <option key={m.monthKey} value={m.monthKey}>
-                          {m.label}{m.pending > 0.01 ? ` (${inr(m.pending)})` : " (Settled)"}
+                          {m.label}{m.pending > 0.01 ? ` (${inrShort(m.pending)})` : " (Settled)"}
                         </option>
                       ))}
                     </select>
@@ -1946,7 +1948,7 @@ export default function DrReward() {
                             </td>
                             <td className="px-3 py-1.5 text-right tabular-nums">{inr(b.taxable)}</td>
                             <td className={clsx("px-3 py-1.5 text-right font-extrabold tabular-nums", b.reward >= 0 ? "text-emerald-700" : "text-rose-600")}>
-                              {inr(b.reward)}
+                              {inrShort(b.reward)}
                             </td>
                           </tr>
                         ))}
@@ -2000,7 +2002,7 @@ export default function DrReward() {
                               {s.note ? <div>{String(s.note)}</div> : (!s.accountBookName ? "—" : null)}
                             </td>
                             <td className={clsx("px-3 py-2 text-right font-extrabold tabular-nums", isAdv ? "text-violet-700" : "text-emerald-700")}>
-                              {inr(amt)}
+                              {inrShort(amt)}
                             </td>
                             {!isClosedView && (
                               <td className="px-3 py-2 text-right">

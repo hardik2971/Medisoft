@@ -357,7 +357,7 @@ export const updateBookEntry = onCall(async (req) => {
       return;
     }
 
-    const kind = ["party", "supplier", "expense", "ledger"].includes(d.accountKind) ? d.accountKind : "ledger";
+    const kind = ["party", "supplier", "expense", "doctor", "ledger"].includes(d.accountKind) ? d.accountKind : "ledger";
     const accountId = str(d.accountId);
     let accountName = str(d.accountName);
     const oldAllocs = Array.isArray(old.billAllocations) ? (old.billAllocations as Array<Record<string, any>>) : [];
@@ -374,6 +374,8 @@ export const updateBookEntry = onCall(async (req) => {
       ? db.doc(`${kind === "party" ? "parties" : "suppliers"}/${accountId}`) : null;
     const catRef = kind === "expense" && accountId ? db.doc(`expenseCategories/${accountId}`) : null;
     const ledRef = kind === "ledger" && accountId ? db.doc(`ledgers/${accountId}`) : null;
+    const drRef = kind === "doctor" && accountId ? db.doc(`doctors/${accountId}`) : null;
+    const oldDrSettleRef = old.doctorSettlementId ? db.doc(`doctorSettlements/${str(old.doctorSettlementId)}`) : null;
 
     const oldBillRefs = (old.accountKind === "party" || old.accountKind === "supplier")
       ? oldAllocs.map((a) => db.doc(`${oldBillCol}/${str(a.billId)}`)) : [];
@@ -387,6 +389,8 @@ export const updateBookEntry = onCall(async (req) => {
     const newSnap = newPartyRef ? (samePartyRef ? oldSnap : await tx.get(newPartyRef)) : null;
     const catSnap = catRef ? await tx.get(catRef) : null;
     const ledSnap = ledRef ? await tx.get(ledRef) : null;
+    const drSnap = drRef ? await tx.get(drRef) : null;
+    const oldDrSettleSnap = oldDrSettleRef ? await tx.get(oldDrSettleRef) : null;
     const oldBillSnaps = oldBillRefs.length ? await tx.getAll(...oldBillRefs) : [];
     const newBillSnaps = newBillRefs.length ? await tx.getAll(...newBillRefs) : [];
     const oldCnSnaps = oldCnRefs.length ? await tx.getAll(...oldCnRefs) : [];
@@ -404,6 +408,9 @@ export const updateBookEntry = onCall(async (req) => {
       accountName = str(catSnap.data()!.name);
       accountAltName = str(catSnap.data()!.altName);
       accountGroup = "Office Expense";
+    } else if (kind === "doctor") {
+      accountName = accountName || str(old.accountName) || "Dr. Reward Advance";
+      accountGroup = str(old.accountGroup) || "Doctor Reward";
     } else if (kind === "ledger" && ledSnap?.exists) {
       accountName = str(ledSnap.data()!.name);
       accountGroup = str(ledSnap.data()!.group);
@@ -484,7 +491,24 @@ export const updateBookEntry = onCall(async (req) => {
     let paymentId = str(old.paymentId);
     let supplierPaymentId = str(old.supplierPaymentId);
     let expenseId = str(old.expenseId);
-    const paidToVal = str(d.paidTo).slice(0, 120);
+    const paidToVal = str(d.paidTo).slice(0, 120)
+      || (kind === "doctor" ? (str(old.paidTo) || (drSnap?.exists ? `Dr. ${str(drSnap.data()!.name)}` : "")) : "");
+
+    if (kind === "doctor" && oldDrSettleSnap?.exists) {
+      tx.update(oldDrSettleSnap.ref, {
+        amount,
+        date: Timestamp.fromDate(date),
+        dateKey: base.dateKey,
+        monthKey: base.monthKey,
+        fyCode: base.fyCode,
+        mode,
+        reference: chequeNo,
+        note: narration,
+        book,
+        accountBookId: str(acc.id),
+        accountBookName: str(acc.name),
+      });
+    }
 
     if (kind === "party" && type === "receipt") {
       const pRef = paymentId ? db.doc(`payments/${paymentId}`) : db.collection("payments").doc();

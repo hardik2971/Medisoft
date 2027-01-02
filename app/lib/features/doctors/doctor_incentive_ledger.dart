@@ -1,6 +1,7 @@
 import '../../data/models/models.dart';
 
 double _r2(double v) => (v * 100).roundToDouble() / 100;
+double _r0(double v) => v.roundToDouble();
 
 class DoctorBillProductLine {
   final String productId;
@@ -171,6 +172,7 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
       billEarned += lineInc;
       final rawQty = (o.isReturn ? -1 : 1) * it.qty.abs();
       final adjQty = (rawQty * scale).round();
+      final lineIncRounded = _r0(lineInc);
       prodLines.add(DoctorBillProductLine(
         productId: it.productId,
         productName: it.productName.isEmpty ? it.productId : it.productName,
@@ -178,14 +180,14 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
         free: (o.isReturn ? -1 : 1) * it.free.abs(),
         taxable: _r2(lineTaxable),
         pct: pct,
-        incentive: _r2(lineInc),
+        incentive: lineIncRounded,
       ));
     }
 
     final bt = _r2(billTaxable);
-    final be = _r2(billEarned);
+    final be = _r0(billEarned);
     totalSales = _r2(totalSales + bt);
-    totalEarned = _r2(totalEarned + be);
+    totalEarned = _r0(totalEarned + be);
     final effPct = isBizMode ? 100.0 : (bt.abs() > 0.01 ? _r2((be / bt) * 100) : doctor.commissionPct);
 
     baseBills.add(DoctorBillIncentive(
@@ -211,18 +213,18 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
   for (final s in sortedEntries) {
     if (s.amount <= 0) continue;
     if (s.isAdvance) {
-      totalAdvanceGiven = _r2(totalAdvanceGiven + s.amount);
+      totalAdvanceGiven = _r0(totalAdvanceGiven + s.amount);
     } else {
-      totalSettled = _r2(totalSettled + s.amount);
+      totalSettled = _r0(totalSettled + s.amount);
       var allocatedOnBills = 0.0;
       for (final a in s.billAllocations) {
         if (a.orderId.isEmpty || a.amount <= 0) continue;
-        explicitByBill[a.orderId] = _r2((explicitByBill[a.orderId] ?? 0) + a.amount);
-        allocatedOnBills = _r2(allocatedOnBills + a.amount);
+        explicitByBill[a.orderId] = _r0((explicitByBill[a.orderId] ?? 0) + a.amount);
+        allocatedOnBills = _r0(allocatedOnBills + a.amount);
       }
-      final leftover = _r2(s.amount - allocatedOnBills);
+      final leftover = _r0(s.amount - allocatedOnBills);
       if (leftover > 0.01) {
-        unallocSettlePool = _r2(unallocSettlePool + leftover);
+        unallocSettlePool = _r0(unallocSettlePool + leftover);
       }
     }
   }
@@ -233,29 +235,29 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
     if (b.isReturn || b.earned <= 0) continue;
     final expAmt = explicitByBill[b.order.id] ?? 0;
     final capDirect = expAmt > b.earned ? b.earned : expAmt;
-    var used = _r2(capDirect);
-    final excessExp = _r2(expAmt - capDirect);
-    if (excessExp > 0.01) unallocSettlePool = _r2(unallocSettlePool + excessExp);
+    var used = _r0(capDirect);
+    final excessExp = _r0(expAmt - capDirect);
+    if (excessExp > 0.01) unallocSettlePool = _r0(unallocSettlePool + excessExp);
 
-    var rem = _r2(b.earned - used);
+    var rem = _r0(b.earned - used);
     if (rem > 0.01 && unallocSettlePool > 0.01) {
       final take = rem < unallocSettlePool ? rem : unallocSettlePool;
-      used = _r2(used + take);
-      unallocSettlePool = _r2(unallocSettlePool - take);
+      used = _r0(used + take);
+      unallocSettlePool = _r0(unallocSettlePool - take);
     }
     settledMap[b.order.id] = used;
   }
 
   // 2) Apply return credits FIFO against positive unsettled bills.
-  var returnPool = _r2(baseBills.where((b) => b.earned < 0).fold<double>(0, (s, b) => s + b.earned.abs()));
+  var returnPool = _r0(baseBills.where((b) => b.earned < 0).fold<double>(0, (s, b) => s + b.earned.abs()));
   final returnAdjMap = <String, double>{};
   for (final b in baseBills) {
     if (b.isReturn || b.earned <= 0 || returnPool <= 0.01) continue;
-    final rem = _r2(b.earned - (settledMap[b.order.id] ?? 0));
+    final rem = _r0(b.earned - (settledMap[b.order.id] ?? 0));
     if (rem <= 0.01) continue;
     final adj = rem < returnPool ? rem : returnPool;
-    returnAdjMap[b.order.id] = _r2(adj);
-    returnPool = _r2(returnPool - adj);
+    returnAdjMap[b.order.id] = _r0(adj);
+    returnPool = _r0(returnPool - adj);
   }
 
   // 3) Automatically cut given advances FIFO from remaining compensation on current & future bills!
@@ -266,12 +268,12 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
   for (final b in baseBills) {
     if (b.isReturn || b.earned <= 0 || advancePool <= 0.01) continue;
     final used = (settledMap[b.order.id] ?? 0) + (returnAdjMap[b.order.id] ?? 0);
-    final rem = _r2(b.earned - used);
+    final rem = _r0(b.earned - used);
     if (rem <= 0.01) continue;
     final cut = rem < advancePool ? rem : advancePool;
-    advCutMap[b.order.id] = _r2(cut);
-    advancePool = _r2(advancePool - cut);
-    totalAdvanceCut = _r2(totalAdvanceCut + cut);
+    advCutMap[b.order.id] = _r0(cut);
+    advancePool = _r0(advancePool - cut);
+    totalAdvanceCut = _r0(totalAdvanceCut + cut);
   }
 
   final finalBills = <DoctorBillIncentive>[];
@@ -282,11 +284,11 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
     final sAmt = settledMap[b.order.id] ?? 0;
     final rAmt = returnAdjMap[b.order.id] ?? 0;
     final aAmt = advCutMap[b.order.id] ?? 0;
-    final netDue = b.isReturn ? 0.0 : _r2((b.earned - sAmt - rAmt - aAmt).clamp(0, double.infinity));
+    final netDue = b.isReturn ? 0.0 : _r0((b.earned - sAmt - rAmt - aAmt).clamp(0, double.infinity));
     final prevFy = activeFyStartDate != null && b.date.isBefore(activeFyStartDate);
-    sumNetPayable = _r2(sumNetPayable + netDue);
-    if (prevFy) sumPrevFyPayable = _r2(sumPrevFyPayable + netDue);
-    if (!prevFy && !b.isReturn) sumCurrFyEarned = _r2(sumCurrFyEarned + b.earned);
+    sumNetPayable = _r0(sumNetPayable + netDue);
+    if (prevFy) sumPrevFyPayable = _r0(sumPrevFyPayable + netDue);
+    if (!prevFy && !b.isReturn) sumCurrFyEarned = _r0(sumCurrFyEarned + b.earned);
     finalBills.add(DoctorBillIncentive(
       order: b.order,
       date: b.date,
@@ -303,7 +305,7 @@ DoctorIncentiveSummary computeDoctorBillIncentives({
   }
 
   final displayBills = finalBills.reversed.toList();
-  final netPayableAfterExcess = _r2((sumNetPayable - returnPool).clamp(0, double.infinity));
+  final netPayableAfterExcess = _r0((sumNetPayable - returnPool).clamp(0, double.infinity));
 
   return DoctorIncentiveSummary(
     bills: displayBills,

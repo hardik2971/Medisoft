@@ -117,7 +117,9 @@ class Repo {
     final batch = db.batch();
     batch.set(_visits.doc(), v.toMap());
     if (v.doctorId.isNotEmpty) {
-      batch.update(_doctors.doc(v.doctorId), {'lastVisitAt': Timestamp.fromDate(v.visitAt), 'visitCount': FieldValue.increment(1)});
+      if (!isPartyBackedDoctorId(v.doctorId)) {
+        batch.update(_doctors.doc(v.doctorId), {'lastVisitAt': Timestamp.fromDate(v.visitAt), 'visitCount': FieldValue.increment(1)});
+      }
       // Mark the doctor as visited on that day's tour plan, if planned.
       final tpRef = _tp.doc('${v.mrId}_${dayKey(v.visitAt)}');
       final tp = await tpRef.get();
@@ -268,6 +270,132 @@ class Repo {
       sub3.cancel();
     };
     return c.stream;
+  }
+
+  static String _normPartyText(String s) => s.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+
+  /// Streams all sold non-return orders accessible to this user for instant outstanding bill counts & sharing.
+  Stream<List<SalesOrder>> soldOrdersForOutstanding({String? mrId}) {
+    const soldValues = ['billed', 'ready', 'dispatched', 'delivered'];
+    if (mrId == null) {
+      return _orders
+          .where('status', whereIn: soldValues)
+          .snapshots()
+          .map((s) => s.docs.map(SalesOrder.fromDoc).where((o) => !o.isReturn).toList());
+    }
+    final c = StreamController<List<SalesOrder>>();
+    var byMr = <SalesOrder>[];
+    var byDel = <SalesOrder>[];
+    var byBooked = <SalesOrder>[];
+    void emit() {
+      if (c.isClosed) return;
+      final merged = <String, SalesOrder>{
+        for (final o in byMr) o.id: o,
+        for (final o in byBooked) o.id: o,
+        for (final o in byDel) o.id: o,
+      }.values.where((o) => o.status.isSold && !o.isReturn).toList();
+      c.add(merged);
+    }
+
+    final sub1 = _orders.where('mrId', isEqualTo: mrId).snapshots().listen((s) {
+      byMr = s.docs.map(SalesOrder.fromDoc).toList();
+      emit();
+    }, onError: (_) {
+      byMr = <SalesOrder>[];
+      emit();
+    });
+    final sub2 = _orders.where('deliveryMrId', isEqualTo: mrId).snapshots().listen((s) {
+      byDel = s.docs.map(SalesOrder.fromDoc).toList();
+      emit();
+    }, onError: (_) {
+      byDel = <SalesOrder>[];
+      emit();
+    });
+    final sub3 = _orders.where('bookedById', isEqualTo: mrId).snapshots().listen((s) {
+      byBooked = s.docs.map(SalesOrder.fromDoc).toList();
+      emit();
+    }, onError: (_) {
+      byBooked = <SalesOrder>[];
+      emit();
+    });
+    c.onCancel = () {
+      sub1.cancel();
+      sub2.cancel();
+      sub3.cancel();
+    };
+    return c.stream;
+  }
+
+  /// Fetches all orders for a single party (no 2-year / 500-doc cutoff; matches duplicate partyName when [allowNameFallback]).
+  Stream<List<SalesOrder>> partyOrdersAll(Party p, {String? mrId, bool allowNameFallback = false}) {
+    if (mrId != null) {
+      return orders(partyId: p.id, mrId: mrId, from: DateTime(2000), to: DateTime.now().add(const Duration(days: 1)));
+    }
+    return _orders.where('partyId', isEqualTo: p.id).snapshots().asyncMap((snap) async {
+      final merged = <String, SalesOrder>{
+        for (final d in snap.docs) d.id: SalesOrder.fromDoc(d),
+      };
+      if (allowNameFallback && p.name.trim().isNotEmpty) {
+        try {
+          final byName = await _orders.where('partyName', isEqualTo: p.name.trim()).get();
+          final targetName = _normPartyText(p.name);
+          final targetArea = _normPartyText(p.areaName);
+          for (final d in byName.docs) {
+            final o = SalesOrder.fromDoc(d);
+            if (o.partyId == p.id) {
+              merged[o.id] = o;
+              continue;
+            }
+            if (_normPartyText(o.partyName) != targetName) continue;
+            final oArea = _normPartyText(o.areaName);
+            if (targetArea.isNotEmpty && oArea.isNotEmpty && oArea != targetArea) continue;
+            merged[o.id] = o;
+          }
+        } catch (_) {}
+      }
+      return merged.values.toList()..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    });
+  }
+
+  /// One-shot fetch of all orders for [p] used for reliable WhatsApp outstanding sharing.
+  Future<List<SalesOrder>> fetchPartyOrdersForShare(Party p, {String? mrId, bool allowNameFallback = false}) async {
+    final merged = <String, SalesOrder>{};
+    if (mrId == null) {
+      final queries = <Future<QuerySnapshot<Map<String, dynamic>>?>>[
+        _orders.where('partyId', isEqualTo: p.id).get().then<QuerySnapshot<Map<String, dynamic>>?>((s) => s).catchError((_) => null),
+        if (allowNameFallback && p.name.trim().isNotEmpty)
+          _orders.where('partyName', isEqualTo: p.name.trim()).get().then<QuerySnapshot<Map<String, dynamic>>?>((s) => s).catchError((_) => null),
+      ];
+      final snaps = await Future.wait(queries);
+      final targetName = _normPartyText(p.name);
+      final targetArea = _normPartyText(p.areaName);
+      for (final snap in snaps) {
+        if (snap == null) continue;
+        for (final d in snap.docs) {
+          final o = SalesOrder.fromDoc(d);
+          if (o.partyId != p.id) {
+            if (_normPartyText(o.partyName) != targetName) continue;
+            final oArea = _normPartyText(o.areaName);
+            if (targetArea.isNotEmpty && oArea.isNotEmpty && oArea != targetArea) continue;
+          }
+          merged[o.id] = o;
+        }
+      }
+    } else {
+      final snaps = await Future.wait([
+        _orders.where('mrId', isEqualTo: mrId).where('partyId', isEqualTo: p.id).get().then<QuerySnapshot<Map<String, dynamic>>?>((s) => s).catchError((_) => null),
+        _orders.where('deliveryMrId', isEqualTo: mrId).get().then<QuerySnapshot<Map<String, dynamic>>?>((s) => s).catchError((_) => null),
+        _orders.where('bookedById', isEqualTo: mrId).get().then<QuerySnapshot<Map<String, dynamic>>?>((s) => s).catchError((_) => null),
+      ]);
+      for (final snap in snaps) {
+        if (snap == null) continue;
+        for (final d in snap.docs) {
+          final o = SalesOrder.fromDoc(d);
+          if (o.partyId == p.id) merged[o.id] = o;
+        }
+      }
+    }
+    return merged.values.toList()..sort((a, b) => a.createdAt.compareTo(b.createdAt));
   }
 
   Stream<SalesOrder?> order(String id) => _orders.doc(id).snapshots().map((d) => d.exists ? SalesOrder.fromDoc(d) : null);
@@ -548,6 +676,13 @@ class Repo {
 
   Future<void> markNotificationRead(String id) =>
       db.collection('notifications').doc(id).update({'read': true, 'readAt': FieldValue.serverTimestamp()});
+
+  Future<void> registerFcmToken(String token) async {
+    if (token.isEmpty) return;
+    try {
+      await call('registerFcmToken', {'token': token});
+    } catch (_) {}
+  }
 
   // ---------------------------------------------------------------- Doctor incentives & settlements
   Stream<List<FinancialYear>> financialYears() => db

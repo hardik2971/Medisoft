@@ -27,7 +27,7 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
   final Set<String> _collapsed = {};
   Future<({Map<String, dynamic> report, List<DoctorSettlement> settlements})>? _future;
 
-  double _r2(double v) => (v * 100).roundToDouble() / 100;
+  double _r0(double v) => v.roundToDouble();
 
   @override
   void initState() {
@@ -84,9 +84,9 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
       if (s.doctorId.isEmpty || s.amount <= 0) continue;
       drMetaById[s.doctorId] = s;
       if (s.isAdvance) {
-        advByDr[s.doctorId] = _r2((advByDr[s.doctorId] ?? 0) + s.amount);
+        advByDr[s.doctorId] = _r0((advByDr[s.doctorId] ?? 0) + s.amount);
       } else {
-        cashByDr[s.doctorId] = _r2((cashByDr[s.doctorId] ?? 0) + s.amount);
+        cashByDr[s.doctorId] = _r0((cashByDr[s.doctorId] ?? 0) + s.amount);
       }
     }
 
@@ -96,10 +96,11 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
       final d = Map<String, dynamic>.from(raw);
       final id = '${d['drId'] ?? ''}';
       seenIds.add(id);
-      final earned = (d['incentive'] as num?)?.toDouble() ?? 0;
+      final earned = _r0((d['incentive'] as num?)?.toDouble() ?? 0);
       final adv = advByDr[id] ?? 0;
       final cash = cashByDr[id] ?? 0;
-      final pending = _r2(earned - cash - adv);
+      final pending = _r0(earned - cash - adv);
+      d['incentive'] = earned;
       d['advancePaid'] = adv;
       d['cashPaid'] = cash;
       d['pendingCash'] = pending.abs() > 0.01 ? pending : 0.0;
@@ -126,7 +127,7 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
         'products': const <Map>[],
         'advancePaid': advByDr[id] ?? 0,
         'cashPaid': cashByDr[id] ?? 0,
-        'pendingCash': _r2(-(advByDr[id] ?? 0) - (cashByDr[id] ?? 0)),
+        'pendingCash': _r0(-(advByDr[id] ?? 0) - (cashByDr[id] ?? 0)),
       });
     }
 
@@ -138,7 +139,7 @@ class _DoctorIncentiveScreenState extends ConsumerState<DoctorIncentiveScreen> {
     return qNum == qNum.roundToDouble() ? '${qNum.toInt()}' : qNum.toStringAsFixed(2);
   }
 
-  String _pdfRs(double v) => 'Rs. ${v.toStringAsFixed(2)}';
+  String _pdfRs(double v) => 'Rs. ${v.round()}';
 
   Future<void> _shareDoctorsPdf(
     BuildContext context,
@@ -655,7 +656,7 @@ class _DoctorIncentiveCard extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
                         Text(
-                          inr(mainValue),
+                          inrCompact(mainValue.round()),
                           style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5, color: mainColor, fontFeatures: const [FontFeature.tabularFigures()]),
                         ),
                         Text(
@@ -675,10 +676,10 @@ class _DoctorIncentiveCard extends StatelessWidget {
               spacing: 6,
               runSpacing: 6,
               children: [
-                if (adv > 0.01) Pill('Adv ${inr(adv)}', color: AppColors.violet, icon: Icons.payments_outlined),
-                if (cash > 0.01) Pill('Paid ${inr(cash)}', color: AppColors.primaryDeep, icon: Icons.check_circle_outline_rounded),
-                if (pending > 0.01) Pill('Pending ${inr(pending)}', color: AppColors.danger, icon: Icons.schedule_rounded),
-                if (pending < -0.01) Pill('Pending ${inr(pending)}', color: AppColors.violet, icon: Icons.auto_fix_high_rounded),
+                if (adv > 0.01) Pill('Adv ${inrCompact(adv.round())}', color: AppColors.violet, icon: Icons.payments_outlined),
+                if (cash > 0.01) Pill('Paid ${inrCompact(cash.round())}', color: AppColors.primaryDeep, icon: Icons.check_circle_outline_rounded),
+                if (pending > 0.01) Pill('Pending ${inrCompact(pending.round())}', color: AppColors.danger, icon: Icons.schedule_rounded),
+                if (pending < -0.01) Pill('Pending ${inrCompact(pending.round())}', color: AppColors.violet, icon: Icons.auto_fix_high_rounded),
               ],
             ),
           ],
@@ -771,7 +772,7 @@ class _DoctorIncentiveCard extends StatelessWidget {
                                         Padding(
                                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                                           child: Text(
-                                            inr(pInc),
+                                            inrCompact(pInc.round()),
                                             textAlign: TextAlign.right,
                                             style: TextStyle(
                                               fontSize: 12,
@@ -805,7 +806,7 @@ class _DoctorIncentiveCard extends StatelessWidget {
                                     Padding(
                                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                                       child: Text(
-                                        inr(paTotal),
+                                        inrCompact(paTotal.round()),
                                         textAlign: TextAlign.right,
                                         style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: AppColors.primaryDeep, fontFeatures: [FontFeature.tabularFigures()]),
                                       ),
@@ -839,7 +840,7 @@ class _DoctorIncentiveCard extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      inr(incentive),
+                      inrCompact(incentive.round()),
                       style: const TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w900,
@@ -885,7 +886,7 @@ class _DoctorIncentiveCard extends StatelessWidget {
                       Expanded(
                         flex: 3,
                         child: Text(
-                          inr(pInc),
+                          inrCompact(pInc.round()),
                           textAlign: TextAlign.right,
                           style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: pInc >= 0 ? AppColors.primaryDeep : AppColors.danger),
                         ),

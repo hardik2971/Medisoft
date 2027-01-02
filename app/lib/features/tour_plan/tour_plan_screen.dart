@@ -36,8 +36,9 @@ class _TourPlanScreenState extends ConsumerState<TourPlanScreen> {
     final mr = _mr ?? me;
     final plans = ref.watch(_monthPlanProvider((mrId: mr.id, month: monthKey(_focused))));
     final areas = ref.watch(areasProvider).valueOrNull ?? const <Area>[];
-    final allDoctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
+    final rawDoctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
     final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
+    final allDoctors = mergeDoctorsWithDoctorParties(rawDoctors, parties);
     final monthPlans = plans.valueOrNull ?? const <TourPlanDay>[];
     final byDay = {for (final p in monthPlans) p.dateKey: p};
     final today = byDay[dayKey(_selected)];

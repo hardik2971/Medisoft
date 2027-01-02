@@ -1970,8 +1970,7 @@ export function Outstanding() {
     const dueMap = computeEffectiveBillDues(partyBills, new Map(), Number(selectedParty.outstanding) || 0);
     return [...partyBills]
       .map((b) => ({ bill: b, ...(dueMap.get(b.id) ?? { total: Number(b.total) || 0, paidOther: 0, due: Number(b.total) || 0 }) }))
-      .filter((x) => x.due > 0.01)
-      .reverse();
+      .filter((x) => x.due > 0.01);
   }, [partyBills, selectedParty, isClosedView]);
   const due = useMemo(
     () => (isClosedView ? closedBalRows : (data ?? []).filter((p) => p.active !== false && Number(p.outstanding) > 0)),
@@ -1999,8 +1998,7 @@ export function Outstanding() {
       const dueMap = computeEffectiveBillDues(rows, new Map(), Number(p.outstanding) || 0);
       billRows = [...rows]
         .map((b) => ({ bill: b, due: dueMap.get(b.id)?.due ?? (Number(b.total) || 0) }))
-        .filter((x) => x.due > 0.01)
-        .reverse();
+        .filter((x) => x.due > 0.01);
     }
     const text = buildOutstandingWhatsAppText({
       partyName: String(p.name ?? ""),

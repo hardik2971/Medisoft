@@ -67,7 +67,7 @@ class _DoctorsScreenState extends ConsumerState<DoctorsScreen> {
       return due;
     }
 
-    final allRawDocs = doctors.valueOrNull ?? const <Doctor>[];
+    final allRawDocs = mergeDoctorsWithDoctorParties(doctors.valueOrNull ?? const <Doctor>[], parties);
     final isScopedMr = me != null && !me.canSeeAll;
     bool canSeeDoctor(Doctor d) =>
         !isScopedMr || (sc ?? const SaleControls()).isDoctorAssigned(d, me, parties);
@@ -127,7 +127,8 @@ class _DoctorsScreenState extends ConsumerState<DoctorsScreen> {
             ref.invalidate(areasProvider);
           },
           builder: (all) {
-            final list = all.where((d) {
+            final combined = mergeDoctorsWithDoctorParties(all, parties);
+            final list = combined.where((d) {
               if (!canSeeDoctor(d)) return false;
               if (_callTodayOnly && !d.isCallDueToday) return false;
               if (_withDueOnly && duePartiesFor(d).isEmpty) return false;

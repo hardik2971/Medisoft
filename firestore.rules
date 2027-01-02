@@ -107,7 +107,15 @@ service cloud.firestore {
 
     // ---------- Server-owned
     match /orders/{id} {
-      allow read: if canSeeAll() || hasAllOutstandingAccess() || (active() && (resource.data.mrId == request.auth.uid || resource.data.deliveryMrId == request.auth.uid || resource.data.bookedById == request.auth.uid));
+      allow read: if canSeeAll()
+        || hasAllOutstandingAccess()
+        || (active() && (
+          resource.data.mrId == request.auth.uid
+          || resource.data.deliveryMrId == request.auth.uid
+          || resource.data.bookedById == request.auth.uid
+          || (resource.data.partyId is string && resource.data.partyId != ''
+              && get(/databases/$(database)/documents/parties/$(resource.data.partyId)).data.get('mrId', '') == request.auth.uid)
+        ));
       allow write: if false;
     }
     match /sampleIssues/{id} {

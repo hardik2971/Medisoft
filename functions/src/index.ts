@@ -25,4 +25,5 @@ export { decidePriceAlert, deletePurchase, deletePurchaseOrder, saveBatch, saveP
 export { getTargets } from "./targets";
 export { deleteDoctorSettlement, recordDoctorSettlement } from "./doctors";
 export { adjustSupplierAdvance, decideCollectionRequest, decidePaymentApproval, deleteBookEntry, deleteReceipt, onExpenseCreated, onExpenseDeleted, onExpenseUpdated, postBookEntry, updateBookEntry, updateReceipt } from "./books";
+export { onNotificationCreated, registerFcmToken } from "./notifications";
 export { closeYearEndAndRollover, freezeYearEndStock, getYearEndPreview, reopenFinancialYear, saveYearEndStockTally } from "./yearEnd";

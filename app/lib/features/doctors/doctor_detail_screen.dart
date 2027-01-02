@@ -218,7 +218,11 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
         if (d != null && canManageDoctor)
           IconButton(
             icon: const Icon(Icons.edit_rounded),
-            onPressed: () => context.push('/doctor/${widget.id}/edit'),
+            onPressed: () => context.push(
+              isPartyBackedDoctorId(d.id)
+                  ? '/party/${unwrapPartyDoctorId(d.id)}/edit'
+                  : '/doctor/${widget.id}/edit',
+            ),
           ),
       ],
       slivers: [
@@ -1949,16 +1953,13 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
           : null,
       maxFyEndDate: isClosedFyView ? viewedFy.endDate : null,
     );
-    final creditLeft =
-        ((summary.remainingAdvance + summary.unallocatedSettlement) * 100)
-            .round() /
-        100;
+    final creditLeft = (summary.remainingAdvance + summary.unallocatedSettlement).roundToDouble();
     final hasPrevBal =
         !isClosedFyView &&
         (summary.prevFyPayable > 0.01 ||
             (prevYeBal?.closingPayable ?? 0) > 0.01);
     final prevAdvBf = !isClosedFyView
-        ? (prevYeBal?.closingAdvanceBalance ?? 0)
+        ? (prevYeBal?.closingAdvanceBalance ?? 0).roundToDouble()
         : 0.0;
     final visibleSettlements = settlements.where((s) {
       if (isClosedFyView)
@@ -1974,7 +1975,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
         activeFy.prevFyCode.isNotEmpty &&
         settlements.any((s) => s.date.isBefore(activeFy.startDate));
 
-    double r2(double v) => (v * 100).roundToDouble() / 100;
+    double r0(double v) => v.roundToDouble();
     const monthsShort = [
       'Jan',
       'Feb',
@@ -2002,20 +2003,20 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
       final prev = mEarnedMap[mk] ?? (bills: 0, earned: 0.0);
       mEarnedMap[mk] = (
         bills: prev.bills + (b.isReturn ? 0 : 1),
-        earned: r2(prev.earned + b.earned),
+        earned: r0(prev.earned + b.earned),
       );
     }
     final explicitMonthPaid = <String, double>{};
-    var generalPayPool = r2(prevAdvBf);
+    var generalPayPool = r0(prevAdvBf);
     for (final s in visibleSettlements) {
       if (s.amount <= 0) continue;
       if (s.settledMonth.isNotEmpty) {
-        explicitMonthPaid[s.settledMonth] = r2(
+        explicitMonthPaid[s.settledMonth] = r0(
           (explicitMonthPaid[s.settledMonth] ?? 0) + s.amount,
         );
         mEarnedMap.putIfAbsent(s.settledMonth, () => (bills: 0, earned: 0.0));
       } else {
-        generalPayPool = r2(generalPayPool + s.amount);
+        generalPayPool = r0(generalPayPool + s.amount);
       }
     }
     final sortedKeys = mEarnedMap.keys.toList()..sort();
@@ -2030,19 +2031,19 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
     for (final mk in sortedKeys) {
       final entry = mEarnedMap[mk]!;
       final direct = explicitMonthPaid[mk] ?? 0.0;
-      var rem = r2(entry.earned - direct);
+      var rem = r0(entry.earned - direct);
       var fifo = 0.0;
       if (rem > 0.01 && generalPayPool > 0.01) {
         fifo = rem < generalPayPool ? rem : generalPayPool;
-        generalPayPool = r2(generalPayPool - fifo);
-        rem = r2(rem - fifo);
+        generalPayPool = r0(generalPayPool - fifo);
+        rem = r0(rem - fifo);
       }
       monthRowsChron.add((
         monthKey: mk,
         label: fmtMk(mk),
         bills: entry.bills,
         earned: entry.earned,
-        paid: r2(direct + fifo),
+        paid: r0(direct + fifo),
         pending: rem,
       ));
     }
@@ -2079,7 +2080,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
           prodMap[prKey] = (
             productName: pl.productName,
             qty: prevPr.qty + pl.qty,
-            incentive: r2(prevPr.incentive + pl.incentive),
+            incentive: r0(prevPr.incentive + pl.incentive),
           );
         }
       } else {
@@ -2089,12 +2090,12 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
         prodMap[fallbackKey] = (
           productName: b.order.invoiceNo,
           qty: prevPr.qty,
-          incentive: r2(prevPr.incentive + b.earned),
+          incentive: r0(prevPr.incentive + b.earned),
         );
       }
       pMap[pKey] = (
         partyName: existingParty.partyName,
-        total: r2(existingParty.total + b.earned),
+        total: r0(existingParty.total + b.earned),
         products: prodMap,
       );
     }
@@ -2135,7 +2136,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                             ),
                           ),
                           Text(
-                            '${d.rewardMode == 'biz' ? 'Biz (Excl. GST)' : 'Default ${d.commissionPct.toStringAsFixed(1)}%'} · ${monthRows.length} months · ${summary.signedNetPending < -0.01 ? 'Net Pending ${inr(summary.signedNetPending)}' : 'Payable ${inr(summary.signedNetPending)}'}',
+                            '${d.rewardMode == 'biz' ? 'Biz (Excl. GST)' : 'Default ${d.commissionPct.toStringAsFixed(1)}%'} · ${monthRows.length} months · ${summary.signedNetPending < -0.01 ? 'Net Pending ${inrCompact(summary.signedNetPending)}' : 'Payable ${inrCompact(summary.signedNetPending)}'}',
                             style: const TextStyle(
                               fontSize: 11,
                               color: AppColors.textMuted,
@@ -2171,7 +2172,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                         const SizedBox(width: 7),
                         Expanded(
                           child: Text(
-                            'Year-End B/F (${activeFy.prevFyCode}) Payable: ${inr(summary.prevFyPayable > 0.01 ? summary.prevFyPayable : (prevYeBal?.closingPayable ?? 0))} · Settlements post strictly in ${activeFy.label}',
+                            'Year-End B/F (${activeFy.prevFyCode}) Payable: ${inrCompact(summary.prevFyPayable > 0.01 ? summary.prevFyPayable : (prevYeBal?.closingPayable ?? 0))} · Settlements post strictly in ${activeFy.label}',
                             style: const TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w700,
@@ -2208,8 +2209,8 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                         Expanded(
                           child: Text(
                             prevAdvBf > 0.01
-                                ? 'Advance B/F ${inr(creditLeft)} active — automatically cuts from future bill compensations.'
-                                : 'Advance balance ${inr(creditLeft)} active — automatically cuts from future bill compensations.',
+                                ? 'Advance B/F ${inrCompact(creditLeft)} active — automatically cuts from future bill compensations.'
+                                : 'Advance balance ${inrCompact(creditLeft)} active — automatically cuts from future bill compensations.',
                             style: const TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w700,
@@ -2255,7 +2256,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
               final partyMap = monthPartyProd[m.monthKey] ?? const {};
               final partiesList = partyMap.values.toList()
                 ..sort((a, b) => a.partyName.compareTo(b.partyName));
-              final monthGrandTotal = r2(
+              final monthGrandTotal = r0(
                 partiesList.fold<double>(0, (s, p) => s + p.total),
               );
 
@@ -2298,7 +2299,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
                               Text(
-                                'Earned ${inr(m.earned)}',
+                                'Earned ${inrCompact(m.earned)}',
                                 style: const TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w800,
@@ -2308,10 +2309,10 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                               ),
                               Text(
                                 m.pending > 0.01
-                                    ? 'Paid ${inr(m.paid)} · Bal ${inr(m.pending)}'
+                                    ? 'Paid ${inrCompact(m.paid)} · Bal ${inrCompact(m.pending)}'
                                     : m.pending < -0.01
-                                        ? 'Paid ${inr(m.paid)} · Adv ${inr(m.pending)}'
-                                        : 'Settled (${inr(m.paid)})',
+                                        ? 'Paid ${inrCompact(m.paid)} · Adv ${inrCompact(m.pending)}'
+                                        : 'Settled (${inrCompact(m.paid)})',
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w700,
@@ -2407,7 +2408,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                                               Padding(
                                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                                                 child: Text(
-                                                  inr(prods[idx].incentive),
+                                                  inrCompact(prods[idx].incentive),
                                                   textAlign: TextAlign.right,
                                                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()]),
                                                 ),
@@ -2435,7 +2436,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                                             Padding(
                                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                                               child: Text(
-                                                inr(party.total),
+                                                inrCompact(party.total),
                                                 textAlign: TextAlign.right,
                                                 style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: AppColors.primaryDeep, fontFeatures: [FontFeature.tabularFigures()]),
                                               ),
@@ -2471,7 +2472,7 @@ class _DoctorDetailScreenState extends ConsumerState<DoctorDetailScreen> {
                                 ),
                               ),
                               Text(
-                                inr(monthGrandTotal),
+                                inrCompact(monthGrandTotal),
                                 style: const TextStyle(
                                   fontSize: 13.5,
                                   fontWeight: FontWeight.w900,

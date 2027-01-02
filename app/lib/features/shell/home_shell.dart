@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/services/notification_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../data/providers.dart';
 
 /// Clean docked bottom navigation bar aligned with Admin Web (`#FFFFFF`, `1px` top border, emerald highlight).
 /// Hosted at the outer authenticated `ShellRoute` so bottom tabs stay visible across every screen.
@@ -71,10 +74,13 @@ class HomeShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final activeIdx = _selectedIndex();
+    final body = NotificationService.instance.isDisabled
+        ? child
+        : _NotificationSyncHost(child: child);
     return Scaffold(
       extendBody: false,
       backgroundColor: AppColors.bg,
-      body: child,
+      body: body,
       bottomNavigationBar: Container(
         decoration: const BoxDecoration(
           color: Colors.white,
@@ -155,5 +161,33 @@ class HomeShell extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _NotificationSyncHost extends ConsumerStatefulWidget {
+  const _NotificationSyncHost({required this.child});
+  final Widget child;
+
+  @override
+  ConsumerState<_NotificationSyncHost> createState() => _NotificationSyncHostState();
+}
+
+class _NotificationSyncHostState extends ConsumerState<_NotificationSyncHost> {
+  String? _syncedUid;
+
+  @override
+  Widget build(BuildContext context) {
+    final me = ref.watch(currentUserProvider).valueOrNull;
+    if (me != null && me.id != _syncedUid) {
+      _syncedUid = me.id;
+      NotificationService.instance.syncFcmToken((t) => ref.read(repoProvider).registerFcmToken(t));
+    }
+    ref.listen(mrRemindersProvider, (_, next) {
+      final list = next.valueOrNull;
+      if (list != null) {
+        NotificationService.instance.syncReminders(list);
+      }
+    });
+    return widget.child;
   }
 }

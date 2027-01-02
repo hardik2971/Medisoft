@@ -28,7 +28,11 @@ class DashboardScreen extends ConsumerWidget {
     final dash = ref.watch(dashboardProvider);
     final tp = ref.watch(todayTourPlanProvider);
     final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
-    final doctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
+    final rawDoctors = ref.watch(doctorsProvider).valueOrNull ?? const <Doctor>[];
+    final isScopedMr = user != null && !user.canSeeAll;
+    final doctors = isScopedMr
+        ? rawDoctors.where((d) => (sc ?? const SaleControls()).isDoctorAssigned(d, user, parties)).toList()
+        : rawDoctors;
     final notifications = ref.watch(notificationsProvider).valueOrNull ?? const <AppNotification>[];
     final mrReminders = ref.watch(mrRemindersProvider).valueOrNull ?? const <MrReminder>[];
     final chats = (ref.watch(chatsProvider).valueOrNull ?? const <ChatThread>[]).where((c) => !c.isGroup).toList();

@@ -176,7 +176,7 @@ void main() {
     expect(find.text('Monthly Incentive Reward'), findsOneWidget);
     expect(find.text('Give Advance'), findsNothing);
     expect(find.textContaining('Bill-wise Compensation'), findsNothing);
-    expect(find.textContaining('₹500.00 active — automatically cuts from future bill compensations'), findsOneWidget);
+    expect(find.textContaining('₹500 active — automatically cuts from future bill compensations'), findsOneWidget);
 
     // Switch to Ledger tab: should only show Dr only and Medical only + Share PDF.
     await tester.ensureVisible(find.text('Ledger'));

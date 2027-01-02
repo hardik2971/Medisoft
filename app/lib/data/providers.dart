@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'models/models.dart';
@@ -77,17 +78,87 @@ final saleControlsProvider = StreamProvider<SaleControls>((ref) => guardedAuthSt
 final usersProvider = StreamProvider<List<AppUser>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).users(), whenSignedOut: const []));
 final categoriesProvider = StreamProvider<List<String>>((ref) => guardedAuthStream(ref, () => ref.watch(repoProvider).productCategories(), whenSignedOut: const []));
 
-final doctorProvider = StreamProvider.family<Doctor?, String>((ref, id) => guardedAuthStream(ref, () => ref.watch(repoProvider).doctor(id), whenSignedOut: null));
+final doctorProvider = StreamProvider.family<Doctor?, String>((ref, id) {
+  if (isPartyBackedDoctorId(id)) {
+    final pid = unwrapPartyDoctorId(id);
+    return guardedAuthStream(
+      ref,
+      () => ref.watch(repoProvider).party(pid).map((p) => p == null ? null : partyAsDoctor(p)),
+      whenSignedOut: null,
+    );
+  }
+  return guardedAuthStream(ref, () => ref.watch(repoProvider).doctor(id), whenSignedOut: null);
+});
 final partyProvider = StreamProvider.family<Party?, String>((ref, id) => guardedAuthStream(ref, () => ref.watch(repoProvider).party(id), whenSignedOut: null));
 final orderProvider = StreamProvider.family<SalesOrder?, String>((ref, id) => guardedAuthStream(ref, () => ref.watch(repoProvider).order(id), whenSignedOut: null));
 final partyOrdersProvider = StreamProvider.autoDispose.family<List<SalesOrder>, String>((ref, id) {
   final scope = ref.watch(billScopeMrIdProvider);
+  final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
+  final party = parties.where((p) => p.id == id).firstOrNull;
+  final canReadByParty = scope == null || (party != null && party.mrId == scope);
+  if (party != null) {
+    return guardedAuthStream(
+      ref,
+      () => ref.watch(repoProvider).partyOrdersAll(
+            party,
+            mrId: canReadByParty ? null : scope,
+            allowNameFallback: scope == null,
+          ),
+      whenSignedOut: const [],
+    );
+  }
   final now = DateTime.now();
   return guardedAuthStream(
     ref,
-    () => ref.watch(repoProvider).orders(partyId: id, mrId: scope, from: DateTime(now.year - 2, now.month, now.day), to: now),
+    () => ref.watch(repoProvider).orders(partyId: id, mrId: scope, from: DateTime(now.year - 5, now.month, now.day), to: now),
     whenSignedOut: const [],
   );
+});
+
+final outstandingSoldOrdersProvider = StreamProvider.autoDispose<List<SalesOrder>>((ref) {
+  if (Firebase.apps.isEmpty) return Stream.value(const <SalesOrder>[]);
+  final scope = ref.watch(billScopeMrIdProvider);
+  return guardedAuthStream(
+    ref,
+    () => ref.watch(repoProvider).soldOrdersForOutstanding(mrId: scope),
+    whenSignedOut: const [],
+  );
+});
+
+final partyPendingBillCountProvider = Provider.autoDispose<Map<String, int>>((ref) {
+  final ordersAsync = ref.watch(outstandingSoldOrdersProvider);
+  final sold = ordersAsync.valueOrNull;
+  if (sold == null) return const {};
+  final parties = ref.watch(partiesProvider).valueOrNull ?? const <Party>[];
+  final byPartyId = <String, List<SalesOrder>>{};
+  final byName = <String, List<SalesOrder>>{};
+  String norm(String s) => s.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+  for (final o in sold) {
+    if (o.partyId.isNotEmpty) (byPartyId[o.partyId] ??= []).add(o);
+    final nm = norm(o.partyName);
+    if (nm.isNotEmpty) (byName[nm] ??= []).add(o);
+  }
+  final scope = ref.watch(billScopeMrIdProvider);
+  final counts = <String, int>{};
+  for (final p in parties) {
+    if (p.outstanding <= 0) continue;
+    final direct = byPartyId[p.id];
+    List<SalesOrder> list = direct ?? const [];
+    if (scope == null && p.name.trim().isNotEmpty) {
+      final pArea = norm(p.areaName);
+      final nameMatches = byName[norm(p.name)] ?? const <SalesOrder>[];
+      if (nameMatches.isNotEmpty) {
+        final merged = <String, SalesOrder>{for (final o in list) o.id: o};
+        for (final o in nameMatches) {
+          final oArea = norm(o.areaName);
+          if (pArea.isEmpty || oArea.isEmpty || oArea == pArea) merged[o.id] = o;
+        }
+        list = merged.values.toList();
+      }
+    }
+    counts[p.id] = effectiveUnpaidBills(list, p.outstanding).length;
+  }
+  return counts;
 });
 
 final todayTourPlanProvider = StreamProvider<TourPlanDay?>((ref) {

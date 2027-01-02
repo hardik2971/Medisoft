@@ -13,7 +13,7 @@ import { SearchSelect } from "../components/Forms";
 import { Badge, Card, ChartCard, Empty, ErrorBox, Modal, PageHeader, StatCard, Toast } from "../components/ui";
 import { api, db } from "../firebase";
 import { notifyChanged, useCollection, type Doc } from "../lib/data";
-import { buildPaymentWhatsAppText, downloadCsv, fmtDate, inr, inrShort, toDate, whatsappUrl } from "../lib/format";
+import { buildPaymentWhatsAppText, downloadCsv, fmtDate, fmtDateTime, inr, inrShort, toDate, whatsappUrl } from "../lib/format";
 import { useFy } from "../lib/fy";
 
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -1305,7 +1305,7 @@ export function PendingPaymentApprovals({
                   )}
                 </div>
                 <div className="mt-0.5 text-xs text-muted">
-                  {fmtDate(item.date ?? item.createdAt)} · {item._col === "paymentCollectionRequests" ? `assigned to ${item.toMrName || "MR"}` : `by ${item.mrName || item.createdByName || "User"}`}
+                  {fmtDateTime(item.date ?? item.createdAt)} · {item._col === "paymentCollectionRequests" ? `assigned to ${item.toMrName || "MR"}` : `by ${item.mrName || item.createdByName || "User"}`}
                   {item.note ? ` · ${item.note}` : ""}
                   {item.reference ? ` · Ref ${item.reference}` : ""}
                 </div>
@@ -1370,6 +1370,9 @@ export function PendingPaymentApprovals({
                 <div className="mt-1 flex items-center gap-2">
                   <span className="shrink-0 font-bold">{review.mode}</span>
                   <DateInput value={reviewDate} onChange={(v) => v && setReviewDate(v)} required />
+                </div>
+                <div className="mt-1 text-[11px] font-medium text-muted">
+                  Entry time: {fmtDateTime(review.createdAt ?? review.date)}
                 </div>
               </div>
             </div>
@@ -1583,11 +1586,11 @@ function ExpenseEntryForm({
   const [contraDir, setContraDir] = useState<"cashToBank" | "bankToCash">(
     isContraInit && initialEntry?.book === "bank" ? "bankToCash" : "cashToBank",
   );
-  const initAccKind: "expense" | "party" | "supplier" | "ledger" =
-    initialEntry && !isContraInit && ["expense", "party", "supplier", "ledger"].includes(String(initialEntry.accountKind))
-      ? (initialEntry.accountKind as "expense" | "party" | "supplier" | "ledger")
+  const initAccKind: "expense" | "party" | "supplier" | "doctor" | "ledger" =
+    initialEntry && !isContraInit && ["expense", "party", "supplier", "doctor", "ledger"].includes(String(initialEntry.accountKind))
+      ? (initialEntry.accountKind as "expense" | "party" | "supplier" | "doctor" | "ledger")
       : (defaultAccKind ?? "expense");
-  const [accKind, setAccKind] = useState<"expense" | "party" | "supplier" | "ledger">(initAccKind);
+  const [accKind, setAccKind] = useState<"expense" | "party" | "supplier" | "doctor" | "ledger">(initAccKind);
   const [accountId, setAccountId] = useState<string>(initialEntry && !isContraInit ? String(initialEntry.accountId ?? "") : (defaultAccountId ?? ""));
   const [accountNameInput, setAccountNameInput] = useState<string>(initialEntry?.accountKind === "ledger" && !initialEntry?.accountId ? String(initialEntry.accountName ?? "") : "");
   const [amountStr, setAmountStr] = useState<string>(initialEntry?.amount ? String(initialEntry.amount) : "");
@@ -1859,7 +1862,7 @@ function ExpenseEntryForm({
   const submit = async () => {
     const amount = Math.max(0, Number(amountStr) || 0);
     if (!(amount > 0) && totalCnAllocated <= 0) return setErr("Enter a positive amount or select a CN to adjust.");
-    if (kind !== "contra" && !accountId && !(accKind === "ledger" && accountNameInput.trim())) {
+    if (kind !== "contra" && accKind !== "doctor" && !accountId && !(accKind === "ledger" && accountNameInput.trim())) {
       return setErr(accKind === "expense" ? "Select an expense category." : "Select the account.");
     }
     let effectiveVatav = vatavVal;
@@ -2089,42 +2092,55 @@ function ExpenseEntryForm({
           )}
 
           {/* Account / Category type */}
-          <div className="col-span-2">
-            <div className="mb-1 flex items-center justify-between">
-              <span className="label mb-0">Category / Account</span>
-              {accKind === "expense" && onOpenCategories && (
-                <button type="button" className="text-[11px] font-bold text-brand-700 underline" onClick={onOpenCategories}>+ Manage categories</button>
-              )}
+          {accKind === "doctor" ? (
+            <div className="col-span-2 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-2 text-xs">
+              <div className="font-bold text-violet-900">
+                {String(initialEntry?.accountName || "Doctor Reward / Advance")}
+              </div>
+              <div className="text-violet-700">
+                {paidTo || String(initialEntry?.paidTo || "Linked to Doctor Reward ledger")}
+              </div>
             </div>
-            <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1">
-              {([["expense", "Expense cat."], ["party", "Sale party"], ["supplier", "Purchase party"], ["ledger", "Other ledger"]] as const).map(([k, l]) => (
-                <button
-                  type="button"
-                  key={k}
-                  onClick={() => {
-                    setAccKind(k);
-                    setAccountId("");
-                    setBillAllocs({});
-                    if (!initialEntry && k === "party") setKind("receipt");
-                    if (!initialEntry && k === "supplier") setKind("payment");
-                  }}
-                  className={clsx("rounded-lg py-1.5 text-xs font-bold", accKind === k ? "bg-white text-brand-700 shadow" : "text-muted")}
-                >
-                  {l}
-                </button>
-              ))}
-            </div>
-          </div>
+          ) : (
+            <>
+              <div className="col-span-2">
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="label mb-0">Category / Account</span>
+                  {accKind === "expense" && onOpenCategories && (
+                    <button type="button" className="text-[11px] font-bold text-brand-700 underline" onClick={onOpenCategories}>+ Manage categories</button>
+                  )}
+                </div>
+                <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1">
+                  {([["expense", "Expense cat."], ["party", "Sale party"], ["supplier", "Purchase party"], ["ledger", "Other ledger"]] as const).map(([k, l]) => (
+                    <button
+                      type="button"
+                      key={k}
+                      onClick={() => {
+                        setAccKind(k);
+                        setAccountId("");
+                        setBillAllocs({});
+                        if (!initialEntry && k === "party") setKind("receipt");
+                        if (!initialEntry && k === "supplier") setKind("payment");
+                      }}
+                      className={clsx("rounded-lg py-1.5 text-xs font-bold", accKind === k ? "bg-white text-brand-700 shadow" : "text-muted")}
+                    >
+                      {l}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-          <div className="col-span-2">
-            <SearchSelect
-              options={opts}
-              value={accountId}
-              onChange={(v) => { setAccountId(v); setBillAllocs({}); setCnAllocs({}); setIsAdvance(false); setBillSearch(""); }}
-              placeholder={accKind === "expense" ? "Select expense category…" : accKind === "party" ? "Search sale party…" : accKind === "supplier" ? "Search purchase party…" : "Search ledger…"}
-            />
-            {accKind === "ledger" && !accountId && <input value={accountNameInput} onChange={(e) => setAccountNameInput(e.target.value)} className="input mt-2" placeholder="…or type an account name" />}
-          </div>
+              <div className="col-span-2">
+                <SearchSelect
+                  options={opts}
+                  value={accountId}
+                  onChange={(v) => { setAccountId(v); setBillAllocs({}); setCnAllocs({}); setIsAdvance(false); setBillSearch(""); }}
+                  placeholder={accKind === "expense" ? "Select expense category…" : accKind === "party" ? "Search sale party…" : accKind === "supplier" ? "Search purchase party…" : "Search ledger…"}
+                />
+                {accKind === "ledger" && !accountId && <input value={accountNameInput} onChange={(e) => setAccountNameInput(e.target.value)} className="input mt-2" placeholder="…or type an account name" />}
+              </div>
+            </>
+          )}
 
           {accKind === "supplier" && kind === "payment" && accountId && (
             <label className="col-span-2 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-semibold text-emerald-900">

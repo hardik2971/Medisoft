@@ -628,17 +628,37 @@ Future<void> shareOutstanding(Party p, {List<({SalesOrder order, double due})> u
 
 Future<void> sharePartyOutstanding(WidgetRef ref, Party p) async {
   var orders = ref.read(partyOrdersProvider(p.id)).valueOrNull;
-  if (orders == null) {
+  final scope = ref.read(billScopeMrIdProvider);
+  final canReadAllPartyBills = scope == null || p.mrId == scope;
+  if (orders == null || (orders.isEmpty && p.outstanding > 0.01)) {
+    final cachedSold = ref.read(outstandingSoldOrdersProvider).valueOrNull;
+    if (cachedSold != null) {
+      String norm(String s) => s.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+      final pName = norm(p.name);
+      final pArea = norm(p.areaName);
+      final matched = cachedSold.where((o) {
+        if (o.partyId == p.id) return true;
+        if (scope == null && pName.isNotEmpty && norm(o.partyName) == pName) {
+          final oArea = norm(o.areaName);
+          return pArea.isEmpty || oArea.isEmpty || oArea == pArea;
+        }
+        return false;
+      }).toList();
+      if (matched.isNotEmpty) orders = matched;
+    }
+  }
+  if (orders == null || (orders.isEmpty && p.outstanding > 0.01)) {
     try {
-      final now = DateTime.now();
-      final scope = ref.read(billScopeMrIdProvider);
       orders = await ref
           .read(repoProvider)
-          .orders(partyId: p.id, mrId: scope, from: DateTime(now.year - 2, now.month, now.day), to: now)
-          .first
-          .timeout(const Duration(seconds: 3));
+          .fetchPartyOrdersForShare(
+            p,
+            mrId: canReadAllPartyBills ? null : scope,
+            allowNameFallback: scope == null,
+          )
+          .timeout(const Duration(seconds: 12));
     } catch (_) {
-      orders = const [];
+      orders ??= const [];
     }
   }
   final unpaid = effectiveUnpaidBills(orders, p.outstanding);

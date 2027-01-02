@@ -34,6 +34,7 @@ class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
     final parties = ref.watch(partiesProvider);
     ref.watch(usersProvider);
     final pendingIds = ref.watch(pendingRequestPartyIdsProvider);
+    final billCountMap = ref.watch(partyPendingBillCountProvider);
     final sc = ref.watch(saleControlsProvider).valueOrNull;
     final scope = ref.watch(scopeMrIdProvider);
     final seeAllOs = sc?.canViewAllOutstanding(me) ?? (scope == null);
@@ -233,6 +234,7 @@ class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
                                   for (final p in groups[k]!)
                                     () {
                                       final pExpanded = _expandedParties.contains(p.id);
+                                      final billCount = billCountMap[p.id];
                                       final now = DateTime.now();
                                       final nowDay = DateTime(now.year, now.month, now.day);
                                       final lastDays = p.lastOrderAt == null
@@ -264,7 +266,7 @@ class _OutstandingScreenState extends ConsumerState<OutstandingScreen> {
                                                 mainAxisSize: MainAxisSize.min,
                                                 children: [
                                                   Text(
-                                                    '${p.areaName.isNotEmpty ? '${p.areaName} · ' : ''}${lastDays != null ? '${lastDays}d · ' : ''}Tap for bill dues',
+                                                    '${p.areaName.isNotEmpty ? '${p.areaName} · ' : ''}${lastDays != null ? '${lastDays}d · ' : ''}Tap for bill dues${billCount != null ? (billCount > 0 ? ' · $billCount ${billCount == 1 ? 'pending bill' : 'pending bills'}' : ' · On-account') : ''}',
                                                     style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5),
                                                   ),
                                                   if (pendingIds.contains(p.id))
@@ -354,11 +356,11 @@ class _PartyDueBillsPanel extends ConsumerWidget {
           final activeFy = ref.watch(activeFyProvider);
           final pendingIds = ref.watch(pendingRequestPartyIdsProvider);
           final partyReqs = ref.watch(pendingRequestsByPartyProvider)[party.id] ?? const <PaymentCollectionRequest>[];
-          final unpaid = effectiveUnpaidBills(orders, party.outstanding).reversed.toList();
+          final unpaid = effectiveUnpaidBills(orders, party.outstanding);
           final saleReturns = orders
               .where((o) => o.isReturn && o.status.isSold && o.total.abs() > 0.01)
               .toList()
-            ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+            ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
           final now = DateTime.now();
           final nowDay = DateTime(now.year, now.month, now.day);
           int billDaysFor(SalesOrder o) {
