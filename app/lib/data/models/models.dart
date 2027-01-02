@@ -864,7 +864,8 @@ class SaleControls {
       ...d.relatedPartyIds,
     };
     final linked = parties.where((p) => p.active && (linkedIds.contains(p.id) || p.relatedDoctorId == d.id)).toList();
-    if (linked.any((p) => p.mrId == user.id)) return true;
+    final meName = user.name.trim().toLowerCase();
+    if (linked.any((p) => p.mrId == user.id || (p.mrId.isEmpty && meName.isNotEmpty && p.mrName.trim().toLowerCase() == meName))) return true;
     return linked.isEmpty && d.createdBy == user.id;
   }
 
