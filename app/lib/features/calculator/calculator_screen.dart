@@ -30,9 +30,9 @@ double _r2(double x) => (x * 100).roundToDouble() / 100;
   required double mrp,
   double retailDiscPct = 23.81,
   double? manualPtr,
-  bool agencyMarginOn = true,
+  bool agencyMarginOn = false,
   double drCutPct = 0,
-  double schemeDiscPct = 0,
+  double schemeDiscPct = 20,
   int buyQty = 10,
   int freeQty = 0,
 }) {
@@ -79,9 +79,8 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
   final _mrpCtrl = TextEditingController();
   final _retailDiscCtrl = TextEditingController(text: '23.81');
   final _ptrManualCtrl = TextEditingController();
-  bool _agencyOn = true;
+  bool _agencyOn = false;
   final _drCutCtrl = TextEditingController(text: '0');
-  final _schemeDiscCtrl = TextEditingController(text: '0');
   final _buyQtyCtrl = TextEditingController(text: '10');
   final _freeQtyCtrl = TextEditingController(text: '0');
 
@@ -93,7 +92,6 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
       _retailDiscCtrl,
       _ptrManualCtrl,
       _drCutCtrl,
-      _schemeDiscCtrl,
       _buyQtyCtrl,
       _freeQtyCtrl,
     ]) {
@@ -245,7 +243,7 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
     final retailDisc = (double.tryParse(_retailDiscCtrl.text.trim()) ?? 23.81).clamp(0.0, 99.9);
     final manualPtr = double.tryParse(_ptrManualCtrl.text.trim());
     final drCut = (double.tryParse(_drCutCtrl.text.trim()) ?? 0).clamp(0.0, 100.0);
-    final schemeDisc = (double.tryParse(_schemeDiscCtrl.text.trim()) ?? 0).clamp(0.0, 100.0);
+    const schemeDisc = 20.0;
     final buyQty = int.tryParse(_buyQtyCtrl.text.trim()) ?? 10;
     final freeQty = int.tryParse(_freeQtyCtrl.text.trim()) ?? 0;
 
@@ -319,8 +317,8 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
                 SegmentedButton<bool>(
                   style: ButtonStyle(visualDensity: VisualDensity.compact),
                   segments: const [
-                    ButtonSegment(value: true, label: Text('Yes')),
                     ButtonSegment(value: false, label: Text('No')),
+                    ButtonSegment(value: true, label: Text('Yes')),
                   ],
                   selected: {_agencyOn},
                   onSelectionChanged: (s) => setState(() => _agencyOn = s.first),
@@ -400,7 +398,21 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
           ),
           const SizedBox(height: 12),
           Row(children: [
-            Expanded(child: _numField(controller: _schemeDiscCtrl, label: 'MRP Disc %', hint: '0')),
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AppColors.violet.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.violet.withValues(alpha: 0.25)),
+                ),
+                child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('MRP Disc % (Fix)', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: AppColors.textMuted)),
+                  SizedBox(height: 1),
+                  Text('20%', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w900, color: AppColors.violet, fontFeatures: [FontFeature.tabularFigures()])),
+                ]),
+              ),
+            ),
             const SizedBox(width: 10),
             Expanded(child: _numField(controller: _buyQtyCtrl, label: 'Buy Qty', hint: '10', isInt: true)),
             const SizedBox(width: 10),
@@ -418,7 +430,7 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
               spacing: 12,
               runSpacing: 4,
               children: [
-                Text('A = MRP − $schemeDisc% = ${inr(_r2(res.aVal))}', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.violet)),
+                Text('A = MRP − 20% = ${inr(_r2(res.aVal))}', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.violet)),
                 Text('B = A × ${buyQty < 1 ? 1 : buyQty} = ${inr(_r2(res.bVal))}', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.violet)),
                 Text('Scheme = B / ${res.totalQty} = ${inr(res.schemeRate)}', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.violet)),
               ],

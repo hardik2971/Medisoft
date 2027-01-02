@@ -176,6 +176,25 @@ class _ReportBody extends StatelessWidget {
     return t == 'date' || k == 'date' || k == 'billdate' || k == 'lastbilldate' || l.contains('date');
   }
 
+  static bool _isBillCol(Map c) {
+    final k = '${c['key'] ?? ''}'.toLowerCase();
+    final l = '${c['label'] ?? ''}'.toLowerCase();
+    return k == 'billno' ||
+        k == 'invno' ||
+        k == 'invoiceno' ||
+        k == 'bill' ||
+        k == 'vouchtype' ||
+        k == 'voucherno' ||
+        l == 'bill no' ||
+        l == 'bill no.' ||
+        l == 'inv no' ||
+        l == 'invoice no' ||
+        l == 'billno' ||
+        l == 'voucher';
+  }
+
+  static bool _isFitCol(Map c) => _isDateCol(c) || _isBillCol(c);
+
   String _fmt(dynamic v, String? type) {
     if (v == null || '$v'.isEmpty) return '—';
     if (type == 'money' && v is num) return inr(v);
@@ -308,7 +327,7 @@ class _ReportBody extends StatelessWidget {
                   child: Table(
                     columnWidths: {
                       for (var ci = 0; ci < cols.length; ci++)
-                        ci: _isDateCol(cols[ci])
+                        ci: _isFitCol(cols[ci])
                             ? const IntrinsicColumnWidth()
                             : cols[ci]['type'] == 'money' || cols[ci]['type'] == 'qty' || cols[ci]['type'] == 'num' || cols[ci]['align'] == 'right'
                                 ? const FlexColumnWidth(1.15)
@@ -327,8 +346,8 @@ class _ReportBody extends StatelessWidget {
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                               child: Text(
                                 '${c['label']}',
-                                maxLines: _isDateCol(c) ? 1 : null,
-                                softWrap: !_isDateCol(c),
+                                maxLines: _isFitCol(c) ? 1 : null,
+                                softWrap: !_isFitCol(c),
                                 textAlign: c['type'] == 'money' || c['type'] == 'qty' || c['type'] == 'num' || c['type'] == 'pct' || c['align'] == 'right'
                                     ? TextAlign.right
                                     : TextAlign.left,
@@ -371,8 +390,8 @@ class _ReportBody extends StatelessWidget {
                                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                                   child: Text(
                                     _fmt(r[c['key']], c['type']),
-                                    maxLines: _isDateCol(c) ? 1 : null,
-                                    softWrap: !_isDateCol(c),
+                                    maxLines: _isFitCol(c) ? 1 : null,
+                                    softWrap: !_isFitCol(c),
                                     textAlign: c['type'] == 'money' || c['type'] == 'qty' || c['type'] == 'num' || c['type'] == 'pct' || c['align'] == 'right'
                                         ? TextAlign.right
                                         : TextAlign.left,
@@ -437,7 +456,7 @@ class _ReportBody extends StatelessWidget {
               },
               columnWidths: {
                 for (var ci = 0; ci < cols.length; ci++)
-                  if (_isDateCol(cols[ci])) ci: const pw.IntrinsicColumnWidth(),
+                  if (_isFitCol(cols[ci])) ci: const pw.IntrinsicColumnWidth(),
               },
             ),
           ],

@@ -355,6 +355,10 @@ class _PartyDueBillsPanel extends ConsumerWidget {
           final pendingIds = ref.watch(pendingRequestPartyIdsProvider);
           final partyReqs = ref.watch(pendingRequestsByPartyProvider)[party.id] ?? const <PaymentCollectionRequest>[];
           final unpaid = effectiveUnpaidBills(orders, party.outstanding).reversed.toList();
+          final saleReturns = orders
+              .where((o) => o.isReturn && o.status.isSold && o.total.abs() > 0.01)
+              .toList()
+            ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
           final now = DateTime.now();
           final nowDay = DateTime(now.year, now.month, now.day);
           int billDaysFor(SalesOrder o) {
@@ -497,10 +501,10 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                     ),
                     child: Table(
                       columnWidths: const {
-                        0: FlexColumnWidth(1.45),
-                        1: FlexColumnWidth(2.15),
-                        2: FlexColumnWidth(0.95),
-                        3: FlexColumnWidth(1.75),
+                        0: IntrinsicColumnWidth(),
+                        1: IntrinsicColumnWidth(),
+                        2: IntrinsicColumnWidth(),
+                        3: FlexColumnWidth(),
                       },
                       border: TableBorder.symmetric(
                         inside: BorderSide(color: AppColors.line.withValues(alpha: 0.7), width: 0.8),
@@ -512,19 +516,19 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                           children: const [
                             Padding(
                               padding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                              child: Text('Date', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                              child: Text('Date', maxLines: 1, softWrap: false, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
                             ),
                             Padding(
                               padding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                              child: Text('Bill No.', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                              child: Text('Bill No.', maxLines: 1, softWrap: false, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
                             ),
                             Padding(
                               padding: EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-                              child: Text('Days', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                              child: Text('Days', maxLines: 1, softWrap: false, textAlign: TextAlign.center, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
                             ),
                             Padding(
                               padding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                              child: Text('Amount', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
+                              child: Text('Amount', maxLines: 1, softWrap: false, textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.primaryDeep)),
                             ),
                           ],
                         ),
@@ -533,6 +537,7 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                             final o = u.order;
                             final dt = fmtDateShort(o.billedAt ?? o.createdAt);
                             final days = billDaysFor(o);
+                            final adj = ((o.total - u.due) * 100).round() / 100;
                             void openBill() => context.push('/order/${o.id}');
                             return TableRow(
                               decoration: BoxDecoration(color: idx.isEven ? Colors.white : const Color(0xFFF8FAFC)),
@@ -541,7 +546,7 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                                   onTap: openBill,
                                   child: Padding(
                                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-                                    child: Text(dt, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary, fontFeatures: [FontFeature.tabularFigures()])),
+                                    child: Text(dt, maxLines: 1, softWrap: false, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary, fontFeatures: [FontFeature.tabularFigures()])),
                                   ),
                                 ),
                                 TableRowInkWell(
@@ -550,16 +555,16 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
                                       children: [
                                         Row(
+                                          mainAxisSize: MainAxisSize.min,
                                           children: [
-                                            Flexible(
-                                              child: Text(
-                                                o.invoiceNo,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep),
-                                              ),
+                                            Text(
+                                              o.invoiceNo,
+                                              maxLines: 1,
+                                              softWrap: false,
+                                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.primaryDeep),
                                             ),
                                             if ((o.billedAt ?? o.createdAt).isBefore(activeFy.startDate)) ...[
                                               const SizedBox(width: 5),
@@ -574,10 +579,17 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                                             ],
                                           ],
                                         ),
-                                        if (o.paidAmount > 0)
-                                          Text(
-                                            'Bill ${inr(o.total)} · Paid ${inr(o.paidAmount)}',
-                                            style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted),
+                                        if (adj > 0.01)
+                                          ConstrainedBox(
+                                            constraints: const BoxConstraints(maxWidth: 130),
+                                            child: Text(
+                                              o.paidAmount > 0.01
+                                                  ? (adj - o.paidAmount > 0.01
+                                                      ? 'Bill ${inr(o.total)} · Paid ${inr(o.paidAmount)} · Adj ${inr(adj - o.paidAmount)}'
+                                                      : 'Bill ${inr(o.total)} · Paid ${inr(o.paidAmount)}')
+                                                  : 'Bill ${inr(o.total)} · Adj ${inr(adj)}',
+                                              style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted),
+                                            ),
                                           ),
                                       ],
                                     ),
@@ -607,10 +619,16 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                                       mainAxisAlignment: MainAxisAlignment.end,
                                       children: [
                                         Flexible(
-                                          child: Text(
-                                            inr(u.due),
-                                            textAlign: TextAlign.right,
-                                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.danger, fontFeatures: [FontFeature.tabularFigures()]),
+                                          child: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            alignment: Alignment.centerRight,
+                                            child: Text(
+                                              inr(u.due),
+                                              maxLines: 1,
+                                              softWrap: false,
+                                              textAlign: TextAlign.right,
+                                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.danger, fontFeatures: [FontFeature.tabularFigures()]),
+                                            ),
                                           ),
                                         ),
                                         const SizedBox(width: 2),
@@ -650,6 +668,87 @@ class _PartyDueBillsPanel extends ConsumerWidget {
                           ),
                       ],
                     ),
+                  ),
+                ),
+              ],
+              if (saleReturns.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  decoration: BoxDecoration(
+                    color: AppColors.violet.withValues(alpha: 0.05),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.violet.withValues(alpha: 0.3)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 7, 10, 6),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.assignment_return_outlined, size: 14, color: AppColors.violet),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Sale Returns (${saleReturns.length})',
+                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.violet),
+                            ),
+                            const Spacer(),
+                            Text(
+                              '-${inr(saleReturns.fold<double>(0, (s, r) => s + r.total.abs()))}',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w900, color: AppColors.violet, fontFeatures: [FontFeature.tabularFigures()]),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 1),
+                      for (final ret in saleReturns)
+                        InkWell(
+                          onTap: () => context.push('/order/${ret.id}'),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            child: Row(
+                              children: [
+                                Text(
+                                  fmtDateShort(ret.billedAt ?? ret.createdAt),
+                                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.textSecondary, fontFeatures: [FontFeature.tabularFigures()]),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 6,
+                                    runSpacing: 2,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        'Return ${ret.invoiceNo}',
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.violet),
+                                      ),
+                                      if (ret.cnMode == 'manual' && ret.cnAvailable > 0.01)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                          decoration: BoxDecoration(
+                                            color: AppColors.violet.withValues(alpha: 0.14),
+                                            borderRadius: BorderRadius.circular(5),
+                                          ),
+                                          child: Text(
+                                            'Open CN ${inr(ret.cnAvailable)}',
+                                            style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: AppColors.violet),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                Text(
+                                  '-${inr(ret.total.abs())}',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.violet, fontFeatures: [FontFeature.tabularFigures()]),
+                                ),
+                                const SizedBox(width: 2),
+                                const Icon(Icons.chevron_right_rounded, size: 15, color: AppColors.violet),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ],

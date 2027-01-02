@@ -252,7 +252,6 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
       toast(context, 'Please select an area', error: true);
       return;
     }
-    final isAdmin = ref.read(currentUserProvider).valueOrNull?.isAdmin == true;
     setState(() => _busy = true);
     try {
       final id = await ref.read(repoProvider).saveDoctor(
@@ -281,7 +280,6 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
               commissionPct: _isEdit ? _commissionPct : 0,
               rewardMode: _rewardMode,
             ),
-            isAdmin: isAdmin,
             prevPartyIds: _origPartyIds,
           );
       if (!mounted) return;
@@ -290,7 +288,7 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
       if (!_isEdit) {
         ref.read(doctorFormDraftProvider.notifier).clear(_draftDocId);
       }
-      toast(context, widget.id == null ? 'Doctor & SELF party added' : 'Doctor updated');
+      toast(context, widget.id == null ? 'Doctor added' : 'Doctor updated');
       widget.id == null ? context.pushReplacement('/doctor/$id') : context.pop();
     } catch (e) {
       if (mounted) toast(context, friendlyError(e), error: true);
@@ -513,7 +511,7 @@ class _DoctorFormScreenState extends ConsumerState<DoctorFormScreen> {
                   if (widget.id == null)
                     const Padding(
                       padding: EdgeInsets.only(bottom: 4),
-                      child: Text('A default "<Dr. name> - SELF" party will be created automatically. Commission % is configured from Admin.', style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                      child: Text('Commission % is configured from Admin.', style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
                     ),
                 ]),
                 _section('Documents (Photos)', [

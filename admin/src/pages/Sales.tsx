@@ -4,7 +4,7 @@ import { motion } from "framer-motion";
 import { BellRing, CheckCircle2, ChevronDown, ChevronRight, Eye, FileText, HandCoins, MessageCircle, Pencil, Plus, Printer, Receipt, ReceiptText, RotateCcw, ShoppingCart, Trash2, Truck, Wallet, X, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import { BillPaymentModal, cnAvailOf, computeEffectiveBillDues, fetchAccountBills, fetchAvailableCNs, PendingPaymentApprovals } from "./Accounts";
+import { BillPaymentModal, cnAvailOf, computeEffectiveBillDues, fetchAccountBills, fetchAvailableCNs, fetchPartySaleReturns, PendingPaymentApprovals } from "./Accounts";
 
 import { DataTable, DateRange, type Column } from "../components/DataTable";
 import { DateInput } from "../components/DateInput";
@@ -1766,6 +1766,7 @@ export function Outstanding() {
   const [selectedParty, setSelectedParty] = useState<Doc | null>(null);
   const [partyBills, setPartyBills] = useState<Doc[] | null>(null);
   const [partyCns, setPartyCns] = useState<Doc[]>([]);
+  const [partyReturns, setPartyReturns] = useState<Doc[]>([]);
   const [payOpen, setPayOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [remParty, setRemParty] = useState<Doc | null>(null);
@@ -1920,7 +1921,7 @@ export function Outstanding() {
   }, [isClosedView, yeBalancesQ.data, selectedFy.code, data]);
 
   useEffect(() => {
-    if (!selectedParty) { setPartyBills(null); setPartyCns([]); return; }
+    if (!selectedParty) { setPartyBills(null); setPartyCns([]); setPartyReturns([]); return; }
     if (isClosedView) {
       const snapBills = ((selectedParty.openBills ?? []) as Array<Record<string, unknown>>).map((b) => ({
         id: String(b.billId || b.billNo),
@@ -1934,21 +1935,25 @@ export function Outstanding() {
       })) as Doc[];
       setPartyBills(snapBills);
       setPartyCns([]);
+      setPartyReturns([]);
       return;
     }
     let alive = true;
     setPartyBills(null);
     setPartyCns([]);
+    setPartyReturns([]);
     Promise.all([
       fetchAccountBills("party", selectedParty.id, String(selectedParty.name ?? ""), String(selectedParty.areaName ?? "")),
       fetchAvailableCNs("party", selectedParty.id, String(selectedParty.name ?? ""), String(selectedParty.areaName ?? "")).catch(() => [] as Doc[]),
+      fetchPartySaleReturns(selectedParty.id, String(selectedParty.name ?? ""), String(selectedParty.areaName ?? "")).catch(() => [] as Doc[]),
     ])
-      .then(([rows, cnRows]) => {
+      .then(([rows, cnRows, retRows]) => {
         if (!alive) return;
         setPartyBills(rows);
         setPartyCns(cnRows.filter((c) => cnAvailOf(c).avail > 0.01));
+        setPartyReturns(retRows);
       })
-      .catch(() => { if (alive) { setPartyBills([]); setPartyCns([]); } });
+      .catch(() => { if (alive) { setPartyBills([]); setPartyCns([]); setPartyReturns([]); } });
     return () => { alive = false; };
   }, [selectedParty, isClosedView]);
 
@@ -2158,6 +2163,21 @@ export function Outstanding() {
                 <button type="button" onClick={() => setPayOpen(true)} className="rounded-lg bg-violet-600 px-2.5 py-1 font-bold text-white hover:bg-violet-700">
                   Adjust CN
                 </button>
+              </div>
+            )}
+            {partyReturns.length > 0 && (
+              <div className="rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-2 text-xs text-violet-950">
+                <div className="flex items-center justify-between font-extrabold">
+                  <span>Sale Returns ({partyReturns.length})</span>
+                  <span>-{inr(partyReturns.reduce((s, r) => s + Math.abs(Number(r.total) || 0), 0))}</span>
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {partyReturns.map((r) => (
+                    <Badge key={r.id} color="violet">
+                      {fmtDate(r.billedAt ?? r.billDate ?? r.createdAt)} · {r.billNo || `#${r.orderNo}`} · -{inr(Math.abs(Number(r.total) || 0))}
+                    </Badge>
+                  ))}
+                </div>
               </div>
             )}
             {partyBills === null ? (

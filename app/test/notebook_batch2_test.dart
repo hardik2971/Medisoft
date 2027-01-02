@@ -48,6 +48,14 @@ void main() {
       expect(r.schemeRate, closeTo(90.91, 0.01));
       expect(r.finalRate, closeTo(75.67, 0.02));
     });
+
+    test('Scheme calculator defaults to Agency No and 20% fixed MRP discount', () {
+      final r = calculateSchemeRate(mrp: 100, buyQty: 10, freeQty: 0);
+      expect(r.agencyMarginAmt, 0);
+      expect(r.aVal, closeTo(80.0, 0.01));
+      expect(r.schemeRate, closeTo(80.0, 0.01));
+      expect(r.finalRate, closeTo(80.0, 0.01));
+    });
   });
 
   group('SaleControls calculator permission & product filtering', () {

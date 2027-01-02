@@ -467,4 +467,100 @@ void main() {
     await scopedContainer.read(saleControlsProvider.future);
     expect(scopedContainer.read(billScopeMrIdProvider), 'sm-03FQO');
   });
+
+  testWidgets('OutstandingScreen shows FIFO adjusted label and Sale Returns section', (tester) async {
+    const manish = AppUser(
+      id: 'mr-manish',
+      name: 'Manish',
+      username: 'manish',
+      email: 'm@test.com',
+      mobile: '',
+      role: UserRole.mr,
+      areaIds: [],
+      companyList: [],
+      active: true,
+    );
+    const party = Party(
+      id: 'p-vishal',
+      name: 'DR VISHAL ZINZALA',
+      areaName: 'Bhestan',
+      mrId: 'mr-manish',
+      mrName: 'Manish',
+      outstanding: 5847,
+    );
+    SalesOrder makeOrder({
+      required String id,
+      required int orderNo,
+      required String billNo,
+      required double total,
+      required DateTime createdAt,
+      bool isReturn = false,
+    }) =>
+        SalesOrder(
+          id: id,
+          orderNo: orderNo,
+          billNo: billNo,
+          isReturn: isReturn,
+          source: 'NeoSoft invoice',
+          partyId: 'p-vishal',
+          partyName: 'DR VISHAL ZINZALA',
+          areaName: 'Bhestan',
+          mrId: 'mr-manish',
+          mrName: 'Manish',
+          rateType: RateType.net,
+          items: const [],
+          subTotal: total,
+          discount: 0,
+          gst: 0,
+          total: total,
+          status: OrderStatus.billed,
+          remarks: '',
+          createdAt: createdAt,
+        );
+
+    final orders = [
+      makeOrder(id: 'inv-SLRETACCT-6', orderNo: 6, billNo: '6', total: -378, isReturn: true, createdAt: DateTime(2026, 5, 18)),
+      makeOrder(id: 'inv-SLTICASH-3384', orderNo: 3384, billNo: 'T-3384', total: 1407, createdAt: DateTime(2026, 9, 19)),
+      makeOrder(id: 'inv-SLTICASH-3838', orderNo: 3838, billNo: 'T-3838', total: 3518, createdAt: DateTime(2026, 10, 8)),
+      makeOrder(id: 'inv-SLTICASH-4375', orderNo: 4375, billNo: 'T-4375', total: 1300, createdAt: DateTime(2026, 10, 30)),
+    ];
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          currentUserProvider.overrideWith((_) => Stream.value(manish)),
+          usersProvider.overrideWith((_) => Stream.value(const [manish])),
+          partiesProvider.overrideWith((_) => Stream.value([party])),
+          saleControlsProvider.overrideWith((_) => Stream.value(const SaleControls())),
+          paymentCollectionRequestsProvider.overrideWith((_) => Stream.value(const [])),
+          pendingPaymentsProvider.overrideWith((_) => Stream.value(const [])),
+          partyOrdersProvider('p-vishal').overrideWith((_) => Stream.value(orders)),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const OutstandingScreen(showBack: false),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    await tester.tap(find.text('DR VISHAL ZINZALA'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('T-3384'), findsOneWidget);
+    expect(find.text('₹1,029.00'), findsOneWidget);
+    expect(find.textContaining('Bill ₹1,407.00'), findsOneWidget);
+    expect(find.textContaining('Adj ₹378.00'), findsOneWidget);
+    expect(find.text('Sale Returns (1)'), findsOneWidget);
+    expect(find.text('Return 6'), findsOneWidget);
+    expect(find.text('-₹378.00'), findsNWidgets(2));
+
+    final tbl = tester.widget<Table>(find.byType(Table));
+    expect(tbl.columnWidths?[0], isA<IntrinsicColumnWidth>());
+    expect(tbl.columnWidths?[1], isA<IntrinsicColumnWidth>());
+    expect(tbl.columnWidths?[2], isA<IntrinsicColumnWidth>());
+    expect(tbl.columnWidths?[3], isA<FlexColumnWidth>());
+  });
 }

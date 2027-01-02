@@ -9,10 +9,9 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 export function SchemeCalculator() {
   const [mrpStr, setMrpStr] = useState("100");
   const [ptrManual, setPtrManual] = useState("");
-  const [agencyOn, setAgencyOn] = useState<"no" | "yes">("yes");
+  const [agencyOn, setAgencyOn] = useState<"no" | "yes">("no");
   const [schemeBuyStr, setSchemeBuyStr] = useState("10");
   const [schemeFreeStr, setSchemeFreeStr] = useState("1");
-  const [schemeDiscStr, setSchemeDiscStr] = useState("20");
   const [drCutStr, setDrCutStr] = useState("30");
 
   const mrp = Number(mrpStr) || 0;
@@ -23,7 +22,7 @@ export function SchemeCalculator() {
 
   const buy = Math.max(1, Number(schemeBuyStr) || 0);
   const free = Math.max(0, Number(schemeFreeStr) || 0);
-  const schemeDisc = Math.min(100, Math.max(0, Number(schemeDiscStr) || 0));
+  const schemeDisc = 20;
   const drCutPct = Math.min(100, Math.max(0, Number(drCutStr) || 0));
 
   const aVal = r2(mrp * (1 - schemeDisc / 100));
@@ -69,7 +68,7 @@ export function SchemeCalculator() {
         <div className="rounded-xl border border-line bg-slate-50/70 p-2">
           <div className="mb-1 text-[11px] font-bold text-ink">Agency Margin (10% fix)</div>
           <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 p-0.5">
-            {([["yes", "Yes (−10% PTR)"], ["no", "No (0)"]] as const).map(([k, l]) => (
+            {([["no", "No (0)"], ["yes", "Yes (−10% PTR)"]] as const).map(([k, l]) => (
               <button
                 key={k}
                 type="button"
@@ -133,10 +132,10 @@ export function SchemeCalculator() {
           </div>
         </div>
         <div className="grid grid-cols-3 gap-2">
-          <label className="block">
-            <span className="text-[10px] font-semibold text-muted">MRP Disc %</span>
-            <input type="number" step="0.01" min={0} max={100} value={schemeDiscStr} onChange={(e) => setSchemeDiscStr(e.target.value)} className="input py-1 text-xs font-bold tabular-nums" />
-          </label>
+          <div className="block">
+            <span className="text-[10px] font-semibold text-muted">MRP Disc % (Fix)</span>
+            <div className="input flex items-center bg-slate-100 py-1 text-xs font-extrabold text-violet-800 tabular-nums">20%</div>
+          </div>
           <label className="block">
             <span className="text-[10px] font-semibold text-muted">Buy Qty</span>
             <input type="number" min={1} value={schemeBuyStr} onChange={(e) => setSchemeBuyStr(e.target.value)} className="input py-1 text-xs font-bold tabular-nums" />

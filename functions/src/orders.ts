@@ -34,6 +34,39 @@ function formatBillNo(
   return fyInvCfg?.resetWithPrefix ? `${prefix}${fyInvCfg.prefixYear}-${numPart}` : `${prefix}${numPart}`;
 }
 
+function parseGeneratedBillNo(
+  billNo: string,
+  fyInvCfg?: { fyCode: string; resetWithPrefix: boolean },
+): { prefix: "SLT" | "SLR"; seq: number; counterDoc: string; seriesPrefix: string; regex: RegExp } | null {
+  const s = str(billNo);
+  const resetMatch = /^(SLT|SLR)(\d+)-(\d+)$/.exec(s);
+  if (resetMatch) {
+    const p = resetMatch[1] as "SLT" | "SLR";
+    const yr = resetMatch[2];
+    const base = p.toLowerCase();
+    return {
+      prefix: p,
+      seq: Number(resetMatch[3]),
+      counterDoc: fyInvCfg ? `counters/invoices_${base}_${fyInvCfg.fyCode}` : `counters/invoices_${base}`,
+      seriesPrefix: `${p}${yr}-`,
+      regex: new RegExp(`^${p}${yr}-(\\d+)$`),
+    };
+  }
+  const stdMatch = /^(SLT|SLR)(\d+)$/.exec(s);
+  if (stdMatch) {
+    const p = stdMatch[1] as "SLT" | "SLR";
+    const base = p.toLowerCase();
+    return {
+      prefix: p,
+      seq: Number(stdMatch[2]),
+      counterDoc: fyInvCfg?.resetWithPrefix ? `counters/invoices_${base}_${fyInvCfg.fyCode}` : `counters/invoices_${base}`,
+      seriesPrefix: p,
+      regex: new RegExp(`^${p}(\\d+)$`),
+    };
+  }
+  return null;
+}
+
 /**
  * placeOrder — create or update (pending only) a sales order.
  * Rates are ALWAYS taken from the product master server-side, so a rate change in the master
@@ -1362,6 +1395,9 @@ export const deleteOrder = onCall(async (req) => {
   const preDelData = preDel.data()!;
   const preDelDate = (preDelData.billedAt as Timestamp | undefined)?.toDate?.() ?? (preDelData.createdAt as Timestamp | undefined)?.toDate?.() ?? new Date();
   await assertDateWritable(preDelDate, { stockMutation: SOLD.has(str(preDelData.status)) || Boolean(preDelData.isReturn) });
+  const fyInvCfg = await getFyInvoiceConfig(preDelDate);
+  const preBillInfo = !preDelData.isReturn ? parseGeneratedBillNo(str(preDelData.billNo), fyInvCfg) : null;
+  const preOrderNo = num(preDelData.orderNo);
 
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
@@ -1376,6 +1412,24 @@ export const deleteOrder = onCall(async (req) => {
     const batchIds = [...new Set(items.flatMap((it) => [str(it.batchId), ...((it.alloc ?? []) as Array<Record<string, any>>).map((a) => str(a.batchId))]).filter(Boolean))];
     const bSnaps = batchIds.length ? await tx.getAll(...batchIds.map((id) => db.doc(`batches/${id}`))) : [];
     const existingBatches = new Set(bSnaps.filter((s) => s.exists).map((s) => s.id));
+
+    const billInfo = !o.isReturn ? parseGeneratedBillNo(str(o.billNo), fyInvCfg) : null;
+    const invCounterRef = billInfo ? db.doc(billInfo.counterDoc) : null;
+    const seriesOrdersSnap = billInfo && preBillInfo && billInfo.seriesPrefix === preBillInfo.seriesPrefix
+      ? await tx.get(
+          db.collection("orders")
+            .where("billNo", ">=", billInfo.seriesPrefix)
+            .where("billNo", "<=", `${billInfo.seriesPrefix}\uf8ff`)
+            .select("billNo"),
+        )
+      : null;
+    const orderNoVal = num(o.orderNo);
+    const higherOrdSnap = orderNoVal > 0 && orderNoVal === preOrderNo
+      ? await tx.get(db.collection("orders").where("orderNo", ">", orderNoVal).limit(1).select("orderNo"))
+      : null;
+    const topOrdSnap = higherOrdSnap && higherOrdSnap.empty
+      ? await tx.get(db.collection("orders").orderBy("orderNo", "desc").limit(2).select("orderNo"))
+      : null;
 
     const appOrder = !o.source;
     const wasSold = SOLD.has(str(o.status));
@@ -1423,6 +1477,31 @@ export const deleteOrder = onCall(async (req) => {
       userId: me.uid,
       userName: me.name,
     });
+    if (billInfo && invCounterRef && seriesOrdersSnap) {
+      let maxRemainingSeq = 0;
+      for (const sd of seriesOrdersSnap.docs) {
+        if (sd.id === orderId) continue;
+        const m = billInfo.regex.exec(str(sd.data().billNo));
+        if (m) {
+          const q = Number(m[1]);
+          if (q > maxRemainingSeq) maxRemainingSeq = q;
+        }
+      }
+      if (billInfo.seq > maxRemainingSeq) {
+        tx.set(invCounterRef, { next: maxRemainingSeq + 1 }, { merge: true });
+      }
+    }
+    if (topOrdSnap) {
+      let maxRemainingOrd = 0;
+      for (const td of topOrdSnap.docs) {
+        if (td.id === orderId) continue;
+        const q = num(td.data().orderNo);
+        if (q > maxRemainingOrd) maxRemainingOrd = q;
+      }
+      if (orderNoVal > maxRemainingOrd) {
+        tx.set(db.doc("counters/orders"), { next: maxRemainingOrd + 1 }, { merge: true });
+      }
+    }
     tx.delete(ref);
   });
   await invalidateAdminDashboardCache();

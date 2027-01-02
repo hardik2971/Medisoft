@@ -792,8 +792,10 @@ export const decidePaymentApproval = onCall(async (req) => {
   const preSnap = await pDocRef.get();
   if (!preSnap.exists) throw new HttpsError("not-found", "Payment entry not found.");
   const preData = preSnap.data()!;
-  const prePayDate = (preData.date as Timestamp | undefined)?.toDate?.() ?? new Date();
-  await assertDateWritable(prePayDate);
+  const prePayDate = (preData.date as Timestamp | undefined)?.toDate?.() ?? (preData.createdAt as Timestamp | undefined)?.toDate?.() ?? new Date();
+  const customDateMs = num(req.data?.date);
+  const effectiveDate = customDateMs > 0 ? new Date(customDateMs) : prePayDate;
+  const effectiveFyCode = await assertDateWritable(effectiveDate);
   const book: Book = req.data?.book === "bank" ? "bank" : req.data?.book === "cash" ? "cash" : (preData.book === "bank" ? "bank" : bookOfMode(str(preData.mode)));
   const acc = approve ? await bookAccount(book, str(req.data?.accountBookId ?? preData.accountBookId)) : null;
 
@@ -829,7 +831,7 @@ export const decidePaymentApproval = onCall(async (req) => {
     const accountId = kind === "party" ? str(d.partyId) : str(d.supplierId);
     const amount = round2(num(d.amount));
     const type = d.type === "payment" || d.type === "receipt" ? d.type : (kind === "party" ? "receipt" : "payment");
-    const date = (d.date as FirebaseFirestore.Timestamp)?.toDate?.() ?? new Date();
+    const date = customDateMs > 0 ? new Date(customDateMs) : ((d.date as FirebaseFirestore.Timestamp)?.toDate?.() ?? (d.createdAt as FirebaseFirestore.Timestamp)?.toDate?.() ?? new Date());
     const accRef = db.doc(`${kind === "party" ? "parties" : "suppliers"}/${accountId}`);
     const billCol = kind === "party" ? "orders" : "purchases";
     const rawAllocs = req.data?.billAllocations !== undefined
@@ -898,6 +900,8 @@ export const decidePaymentApproval = onCall(async (req) => {
       approval: "approved",
       book,
       accountBookId: acc!.id,
+      date: Timestamp.fromDate(date),
+      fyCode: effectiveFyCode,
       ...(billAllocations.length ? { billAllocations } : {}),
       ...(cnAllocations.length ? { cnAllocations, cnTotal } : {}),
       ...(vatavAmount > 0 ? { vatavAmount } : {}),
@@ -936,7 +940,8 @@ export const decideCollectionRequest = onCall(async (req) => {
   const reqRef = db.doc(`paymentCollectionRequests/${id}`);
   const preSnap = await reqRef.get();
   if (!preSnap.exists) throw new HttpsError("not-found", "Collection request not found.");
-  const payDate = new Date();
+  const customDateMs = num(req.data?.date);
+  const payDate = customDateMs > 0 ? new Date(customDateMs) : new Date();
   if (approve) await assertDateWritable(payDate);
 
   const mode = str(req.data?.mode) || "Cash";
@@ -1031,7 +1036,7 @@ export const decideCollectionRequest = onCall(async (req) => {
       ...(billAllocations.length ? { billAllocations } : {}),
       ...(cnAllocations.length ? { cnAllocations, cnTotal } : {}),
       ...(vatavAmount > 0 ? { vatavAmount } : {}),
-      date: FieldValue.serverTimestamp(),
+      date: Timestamp.fromDate(payDate),
       mrId,
       mrName,
       bookEntryId: entryRef.id,
@@ -1059,7 +1064,7 @@ export const decideCollectionRequest = onCall(async (req) => {
       createdAt: FieldValue.serverTimestamp(),
     });
 
-    tx.update(partyRef, { outstanding: FieldValue.increment(-settledTot), lastPaymentAt: FieldValue.serverTimestamp() });
+    tx.update(partyRef, { outstanding: FieldValue.increment(-settledTot), lastPaymentAt: Timestamp.fromDate(payDate) });
     tx.update(reqRef, {
       status: "approved",
       paymentId: payRef.id,

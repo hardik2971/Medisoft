@@ -62,59 +62,11 @@ class Repo {
   Stream<List<Doctor>> doctors() => _doctors.where('active', isEqualTo: true).orderBy('nameLower').snapshots().map((s) => s.docs.map(Doctor.fromDoc).toList());
   Stream<Doctor?> doctor(String id) => _doctors.doc(id).snapshots().map((d) => d.exists ? Doctor.fromDoc(d) : null);
 
-  Future<String> saveDoctor(Doctor d, {bool isAdmin = false, List<String> prevPartyIds = const []}) async {
+  Future<String> saveDoctor(Doctor d, {List<String> prevPartyIds = const []}) async {
     final uid = auth.currentUser?.uid;
     final docRef = d.id.isEmpty ? _doctors.doc() : _doctors.doc(d.id);
     final ids = [...d.relatedPartyIds];
     final names = [...d.relatedPartyNames];
-    var selfCreatedId = '';
-
-    if (d.id.isEmpty) {
-      final selfName = '${d.name.trim()} - SELF';
-      final existing = await _parties.where('nameLower', isEqualTo: selfName.toLowerCase()).limit(1).get();
-      if (existing.docs.isNotEmpty) {
-        final ex = existing.docs.first;
-        if (!ids.contains(ex.id)) {
-          ids.insert(0, ex.id);
-          names.insert(0, (ex.data()['name'] as String?) ?? selfName);
-        }
-      } else {
-        final selfRef = _parties.doc();
-        selfCreatedId = selfRef.id;
-        await selfRef.set({
-          'name': selfName,
-          'nameLower': selfName.toLowerCase(),
-          'contactPerson': d.name.trim(),
-          'mobile': d.mobile,
-          'email': d.email,
-          'address': d.address,
-          'areaId': d.areaId,
-          'areaName': d.areaName,
-          'discountPct': 0,
-          'gstNo': '',
-          'panNo': '',
-          'dlNo1': '',
-          'dlNo2': '',
-          'rateType': 'net',
-          'scheme': '',
-          'partyType': 'Doctor',
-          'relatedDoctorId': docRef.id,
-          'relatedDoctorName': d.name.trim(),
-          'mrId': uid ?? '',
-          'mrName': '',
-          'active': true,
-          'outstanding': 0,
-          'approval': isAdmin ? 'approved' : 'pending',
-          if (isAdmin) 'approvedBy': uid,
-          if (isAdmin) 'approvedAt': FieldValue.serverTimestamp(),
-          'createdBy': uid,
-          'createdAt': FieldValue.serverTimestamp(),
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
-        ids.insert(0, selfRef.id);
-        names.insert(0, selfName);
-      }
-    }
 
     final map = Doctor(
       id: docRef.id,
@@ -149,7 +101,6 @@ class Repo {
       batch.set(docRef, map, SetOptions(merge: true));
     }
     for (final pid in ids) {
-      if (pid == selfCreatedId) continue;
       batch.update(_parties.doc(pid), {'relatedDoctorId': docRef.id, 'relatedDoctorName': d.name.trim(), 'updatedAt': FieldValue.serverTimestamp()});
     }
     for (final oldPid in prevPartyIds) {

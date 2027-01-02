@@ -980,6 +980,41 @@ export async function fetchAvailableCNs(
   );
 }
 
+/** Loads all sold Sale Returns for a party (newest first), including historical adjusted returns and open CNs. */
+export async function fetchPartySaleReturns(
+  accountId: string,
+  accountName?: string,
+  areaName?: string,
+): Promise<Doc[]> {
+  const queries: Promise<Awaited<ReturnType<typeof getDocs>> | null>[] = [
+    getDocs(query(collection(db, "orders"), where("partyId", "==", accountId))),
+  ];
+  const rawName = String(accountName ?? "").trim();
+  if (rawName) {
+    queries.push(getDocs(query(collection(db, "orders"), where("partyName", "==", rawName))).catch(() => null));
+  }
+  const snaps = await Promise.all(queries);
+  const merged = new Map<string, Doc>();
+  const targetName = normPartyText(rawName);
+  const targetArea = normPartyText(areaName);
+  for (const snap of snaps) {
+    if (!snap) continue;
+    for (const d of snap.docs) {
+      const row = { id: d.id, ...(d.data() as Record<string, unknown>) } as Doc;
+      if (!row.isReturn || !SOLD_STATUSES.has(String(row.status))) continue;
+      if (String(row.partyId ?? "") !== accountId) {
+        const rowArea = normPartyText(row.areaName);
+        if (!targetName || normPartyText(row.partyName) !== targetName) continue;
+        if (targetArea && rowArea && rowArea !== targetArea) continue;
+      }
+      merged.set(d.id, row);
+    }
+  }
+  return [...merged.values()].sort(
+    (a, b) => (toDate(b.billedAt ?? b.billDate ?? b.createdAt)?.getTime() ?? 0) - (toDate(a.billedAt ?? a.billDate ?? a.createdAt)?.getTime() ?? 0),
+  );
+}
+
 export function cnAvailOf(cn: Doc, prevUsedMap?: Map<string, number>) {
   const total = Math.round((Number(cn.cnAmount) || Math.abs(Number(cn.total) || 0)) * 100) / 100;
   const usedOther = Math.max(0, Math.round(((Number(cn.cnUsedAmount) || 0) - (prevUsedMap?.get(cn.id) ?? 0)) * 100) / 100);
@@ -1044,6 +1079,7 @@ export function PendingPaymentApprovals({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewBook, setReviewBook] = useState<Book>("cash");
   const [reviewBankId, setReviewBankId] = useState("");
+  const [reviewDate, setReviewDate] = useState(today);
   const [reviewVatav, setReviewVatav] = useState("");
   const [reviewBills, setReviewBills] = useState<Doc[] | null>(null);
   const [reviewAllocs, setReviewAllocs] = useState<Record<string, number>>({});
@@ -1109,6 +1145,8 @@ export function PendingPaymentApprovals({
     setReview(item);
     setReviewBook(item.book === "bank" ? "bank" : /^cash$/i.test(String(item.mode ?? "")) ? "cash" : "bank");
     setReviewBankId(String(item.accountBookId ?? bankAccs[0]?.id ?? ""));
+    const revDt = toDate(item.date ?? item.createdAt);
+    setReviewDate(revDt ? iso(revDt) : today());
     setReviewVatav(item.vatavAmount ? String(item.vatavAmount) : "");
     setReviewBills(null);
     setReviewCns(null);
@@ -1173,6 +1211,7 @@ export function PendingPaymentApprovals({
     accBookId?: string,
     vatavAmt?: number,
     cnAllocs?: Array<{ id: string; amount: number }>,
+    dateMs?: number,
   ) => {
     setBusyId(item.id);
     try {
@@ -1182,6 +1221,7 @@ export function PendingPaymentApprovals({
           approve,
           amount: Number(item.amount) || 0,
           mode: book === "bank" ? "Bank" : "Cash",
+          ...(dateMs ? { date: dateMs } : {}),
           ...(allocs ? { billAllocations: allocs } : {}),
           ...(cnAllocs ? { cnAllocations: cnAllocs } : {}),
           ...(book ? { book } : {}),
@@ -1193,6 +1233,7 @@ export function PendingPaymentApprovals({
           id: item.id,
           col: item._col,
           approve,
+          ...(dateMs ? { date: dateMs } : {}),
           ...(allocs ? { billAllocations: allocs } : {}),
           ...(cnAllocs ? { cnAllocations: cnAllocs } : {}),
           ...(book ? { book } : {}),
@@ -1326,7 +1367,10 @@ export function PendingPaymentApprovals({
               </div>
               <div className="rounded-xl bg-slate-50 p-3">
                 <div className="text-xs text-muted">Mode · Date</div>
-                <div className="font-bold">{review.mode} · {fmtDate(review.date ?? review.createdAt)}</div>
+                <div className="mt-1 flex items-center gap-2">
+                  <span className="shrink-0 font-bold">{review.mode}</span>
+                  <DateInput value={reviewDate} onChange={(v) => v && setReviewDate(v)} required />
+                </div>
               </div>
             </div>
             <label className="block">
@@ -1448,6 +1492,7 @@ export function PendingPaymentApprovals({
                         reviewBook === "bank" ? (reviewBankId || bankAccs[0]?.id) : undefined,
                         vAmt,
                         Object.entries(reviewCnAllocs).filter(([, v]) => v > 0).map(([id, amount]) => ({ id, amount })),
+                        new Date((reviewDate || today()) + "T12:00:00+05:30").getTime(),
                       )}
                     >
                       <CheckCircle2 className="size-4" /> Confirm &amp; clear bills

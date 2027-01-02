@@ -520,55 +520,6 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
       const finalPartyNames = selectedParties.map((p) => String(p.name));
       const docRef = initial ? doc(db, "doctors", initial.id) : doc(collection(db, "doctors"));
 
-      // Auto-create "<Dr. name> - SELF" party when adding a new doctor (if not already present).
-      let selfCreated = false;
-      if (!initial) {
-        const selfName = `${name} - SELF`;
-        const existingSelf = m.parties.find((p) => String(p.name).toLowerCase() === selfName.toLowerCase());
-        if (existingSelf) {
-          if (!finalPartyIds.includes(existingSelf.id)) {
-            finalPartyIds.unshift(existingSelf.id);
-            finalPartyNames.unshift(String(existingSelf.name));
-          }
-        } else {
-          const selfRef = await addDoc(collection(db, "parties"), {
-            name: selfName,
-            nameLower: selfName.toLowerCase(),
-            partyType: "Doctor",
-            contactPerson: name,
-            mobile: s("mobile"),
-            email: s("email"),
-            address: s("address"),
-            areaId,
-            areaName: area?.name ?? "",
-            discountPct: 0,
-            gstNo: "",
-            panNo: "",
-            dlNo1: "",
-            dlNo2: "",
-            rateType: "net",
-            scheme: "",
-            relatedDoctorId: docRef.id,
-            relatedDoctorName: name,
-            mrId: "",
-            mrName: "",
-            creditLimit: 0,
-            dueDays: 0,
-            outstanding: 0,
-            approval: "approved",
-            approvedBy: user!.uid,
-            approvedAt: serverTimestamp(),
-            active: true,
-            createdBy: user!.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          finalPartyIds.unshift(selfRef.id);
-          finalPartyNames.unshift(selfName);
-          selfCreated = true;
-        }
-      }
-
       const data = {
         name, nameLower: name.toLowerCase(), mobile: s("mobile"), degree: s("degree"), speciality: s("speciality"), address: s("address"),
         areaId, areaName: area?.name ?? "", opdCount: Number(s("opdCount")) || 0,
@@ -588,7 +539,6 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
 
       // Sync party -> doctor links for newly attached or detached parties.
       for (const pid of finalPartyIds) {
-        if (selfCreated && pid === finalPartyIds[0]) continue;
         batch.update(doc(db, "parties", pid), { relatedDoctorId: docRef.id, relatedDoctorName: name, updatedAt: serverTimestamp() });
       }
       if (initial) {
@@ -600,7 +550,7 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
       }
       await batch.commit();
       notifyChanged("doctors", "parties");
-      onDone(initial ? "Doctor updated" : `Dr. ${name} & "${name} - SELF" party added`);
+      onDone(initial ? "Doctor updated" : `Dr. ${name} added`);
     } catch (e: any) { setErr(e.message); setBusy(false); }
   };
 
@@ -648,9 +598,6 @@ function DoctorForm({ initial, preset, onClose, onDone }: FormProps) {
                 </span>
               ))}
             </div>
-          )}
-          {!initial && (
-            <span className="mt-1.5 block text-[11px] text-muted">A default party named &ldquo;&lt;Doctor name&gt; - SELF&rdquo; will be created automatically when you save.</span>
           )}
         </div>
       </Section>

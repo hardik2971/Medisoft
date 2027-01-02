@@ -584,6 +584,10 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
     final orders = ordersAsync?.valueOrNull ?? const <SalesOrder>[];
     final unpaid = p == null ? const <({SalesOrder order, double due})>[] : effectiveUnpaidBills(orders, p.outstanding);
     final openCns = orders.where((o) => o.isReturn && o.cnMode == 'manual' && o.cnAvailable > 0.01).toList();
+    final saleReturns = orders
+        .where((o) => o.isReturn && o.status.isSold && o.total.abs() > 0.01)
+        .toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
     final monthGroups = <String, ({String label, List<({SalesOrder order, double due})> bills, double total})>{};
     for (final u in unpaid) {
@@ -1097,6 +1101,59 @@ class _SettleOutstandingScreenState extends ConsumerState<SettleOutstandingScree
                 ),
                 const SizedBox(height: 12),
 
+                if (saleReturns.isNotEmpty) ...[
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: AppColors.violet.withValues(alpha: 0.06),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.violet.withValues(alpha: 0.3)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.assignment_return_outlined, size: 15, color: AppColors.violet),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Sale Returns (${saleReturns.length})',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.violet),
+                            ),
+                            const Spacer(),
+                            Text(
+                              '-${inr(saleReturns.fold<double>(0, (s, r) => s + r.total.abs()))}',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w900, color: AppColors.violet),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        for (final ret in saleReturns)
+                          InkWell(
+                            onTap: () => context.push('/order/${ret.id}'),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 3),
+                              child: Row(
+                                children: [
+                                  Text(fmtDateShort(ret.billedAt ?? ret.createdAt), style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary, fontWeight: FontWeight.w600)),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Return ${ret.invoiceNo}${ret.cnMode == 'manual' && ret.cnAvailable > 0.01 ? ' · Open CN ${inr(ret.cnAvailable)}' : ''}',
+                                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppColors.violet),
+                                    ),
+                                  ),
+                                  Text('-${inr(ret.total.abs())}', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppColors.violet)),
+                                  const Icon(Icons.chevron_right_rounded, size: 14, color: AppColors.violet),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
                 // Bills (N) + X selected header
                 Row(
                   children: [
